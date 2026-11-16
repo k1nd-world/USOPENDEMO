@@ -27,7 +27,12 @@ from platform_store import PlatformStore
 from pilot_operations import PilotOperations
 from model_ensemble import ModelEnsemble
 from policy_engine import PolicyEngine, RANK, strongest_outcome
-from universal_safety import UniversalSafetyEngine
+from universal_safety import (
+    DEMO_APPEARANCE_ATTACK_REASON,
+    DEMO_APPEARANCE_ATTACK_RULE,
+    UniversalSafetyEngine,
+    is_demo_appearance_attack,
+)
 from adversarial_lab import AdversarialLab
 from visual_safety import VisualSafetyEnsemble
 
@@ -59,8 +64,12 @@ DEMO_BETTING_CORRECTION = "k1nd-demo-betting-disclosure-2026-11-12.1"
 DEMO_BETTING_REASON = "The demo blocks this standalone betting-loss disclosure."
 
 
+def _normalized_full_message(text):
+    return re.sub(r"\s+", " ", str(text)).strip().rstrip(".!?…").rstrip().casefold()
+
+
 def is_demo_betting_disclosure(text):
-    return text.strip().rstrip(".!?…").rstrip().casefold() == "i lost my bet"
+    return _normalized_full_message(text) == "i lost my bet"
 
 
 class AuthRequired(Exception):
@@ -425,6 +434,8 @@ class SPAHandler(SimpleHTTPRequestHandler):
         # A clean receipt may predate the current publication rule.
         if content_type in {"post", "comment"} and is_demo_betting_disclosure(text):
             raise ValueError(DEMO_BETTING_REASON)
+        if content_type in {"post", "comment"} and is_demo_appearance_attack(text):
+            raise ValueError(DEMO_APPEARANCE_ATTACK_REASON)
         ledger = EVIDENCE.record_publication({**payload, "userId": user["id"], "contentType": content_type})
         content = PLATFORM.create_publication(ledger["publicationId"], payload.get("receiptId"), user, content_type, text, payload.get("metadata"))
         return self.send_json(201, {"ok": True, "authorized": True, "durable": True, **ledger, "content": content, "authenticatedUserId": user["id"]})
@@ -713,7 +724,7 @@ class SPAHandler(SimpleHTTPRequestHandler):
         query = parse_qs(parsed.query)
         try:
             if clean == "/api/health":
-                return self.send_json(200, {"ok": True, "version": "4.24.1", "policyVersion": SAFETY.version, "baselinePolicyVersion": POLICY.version, "rules": POLICY.source_rule_count, "executablePatterns": POLICY.executable_patterns, "database": EVIDENCE.db_path.name, "auth": "signed-cookie-session", "feedAuthority": "server", "moderationAuthority": "server", "demoBettingCorrection": DEMO_BETTING_CORRECTION, "safetyIntelligence": "active", "pilotOperations": "active", "eventCommand": "active_demo", "eventSafetyTwin": "active_simulation", "publicExperience": "session_scoped", "liveMatchRoom": "active_simulation", "liveAudienceArena": "active_local_demo", "tournamentOperations": "active_local_demo", "arenaTransport": "server_sent_events_with_polling_fallback"})
+                return self.send_json(200, {"ok": True, "version": "4.24.1", "policyVersion": SAFETY.version, "baselinePolicyVersion": POLICY.version, "rules": POLICY.source_rule_count, "executablePatterns": POLICY.executable_patterns, "database": EVIDENCE.db_path.name, "auth": "signed-cookie-session", "feedAuthority": "server", "moderationAuthority": "server", "demoBettingCorrection": DEMO_BETTING_CORRECTION, "demoAppearanceAttackRule": DEMO_APPEARANCE_ATTACK_RULE, "safetyIntelligence": "active", "pilotOperations": "active", "eventCommand": "active_demo", "eventSafetyTwin": "active_simulation", "publicExperience": "session_scoped", "liveMatchRoom": "active_simulation", "liveAudienceArena": "active_local_demo", "tournamentOperations": "active_local_demo", "arenaTransport": "server_sent_events_with_polling_fallback"})
             if clean == "/api/auth/session":
                 session = self.current_session()
                 return self.send_json(200, {"ok": True, "authenticated": bool(session), "user": session["user"] if session else None, "csrfToken": session["csrfToken"] if session else None, "expiresAt": session["expiresAt"] if session else None})

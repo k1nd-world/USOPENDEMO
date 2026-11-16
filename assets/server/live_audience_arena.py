@@ -13,6 +13,7 @@ from evidence_store import now_iso
 ARENA_ID = "arena_k1nd_centre_court"
 ARENA_CODE = "K1ND23"
 ARENA_VERSION = "live-audience-arena-4.24.1"
+REMOVED_REACTION_SENTINEL = "[Reaction removed at the author’s request]"
 
 ARENA_DEFINITIONS = (
     {
@@ -492,6 +493,8 @@ class LiveAudienceArena:
                 FROM arena_events WHERE arena_id=? ORDER BY revision DESC LIMIT 16""", (arena_id,))]
         messages = [self._serialize_message(row) for row in rows]
         delivered = [row for row in messages if row["deliveredToAthlete"]]
+        visible_messages = [row for row in messages if row["safePreview"] != REMOVED_REACTION_SENTINEL]
+        visible_delivered = [row for row in delivered if row["safePreview"] != REMOVED_REACTION_SENTINEL]
         counts = {
             "received": len(messages), "delivered": len(delivered),
             "withheld": len(messages) - len(delivered),
@@ -547,14 +550,14 @@ class LiveAudienceArena:
             return {
                 **common,
                 "athlete": {"displayName": arena_definition["player"], "handle": arena_definition["handle"], "protected": True},
-                "athleteInbox": delivered[-14:],
+                "athleteInbox": visible_delivered[-14:],
             }
         if view == "fan":
             participant = next((row for row in participant_rows if row["participant_id"] == participant_id), None)
             return {
                 **common, "participant": participant,
-                "roomStream": messages[-18:],
-                "ownActivity": [row for row in messages if row["participantId"] == participant_id][-8:],
+                "roomStream": visible_messages[-18:],
+                "ownActivity": [row for row in visible_messages if row["participantId"] == participant_id][-8:],
             }
         return {
             **common, "roomCode": arena_definition["code"], "joinPath": f"/arena?room={arena_definition['code']}",

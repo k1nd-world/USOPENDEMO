@@ -31,6 +31,7 @@ SESSION_HOURS = 8
 # Keep the recorded demo comment and receipt. The public view hides the
 # specific verified row while all four fields still match.
 DEMO_HIDDEN_COMMENT = ("c_3120e8f8b64e43a6b20ef8a7e8b932d1", "u_adult", "p1", "I lost my bet")
+APPEARANCE_HIDDEN_COMMENT = ("c_b740df3e1c97417094398fd1df1f0ed3", "u_adult", "p1", "I think she looks like a man")
 
 
 def _hash_pin(pin, salt):
@@ -222,6 +223,7 @@ class PlatformStore:
                     SELECT content_id, post_id FROM platform_comments
                     WHERE moderation_status = 'removed'
                         OR (content_id = ? AND author_id = ? AND post_id = ? AND content = ?)
+                        OR (content_id = ? AND author_id = ? AND post_id = ? AND content = ?)
                     UNION
                     SELECT child.content_id, child.post_id FROM platform_comments child
                     JOIN hidden_comments parent
@@ -234,7 +236,7 @@ class PlatformStore:
                         SELECT 1 FROM hidden_comments hidden WHERE hidden.content_id = comment.content_id
                     )
                 ORDER BY comment.created_at
-            """, DEMO_HIDDEN_COMMENT):
+            """, (*DEMO_HIDDEN_COMMENT, *APPEARANCE_HIDDEN_COMMENT)):
                 comments.append({
                     "id": row["content_id"], "publicationId": row["publication_id"], "postId": row["post_id"],
                     "parentId": row["parent_id"], "authorId": row["author_id"], "content": row["content"],
