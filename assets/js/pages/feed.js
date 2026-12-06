@@ -99,7 +99,8 @@ export function renderFeed(outlet) {
     openThreads.clear();
     feedViewer = viewer?.id;
   }
-  const allPosts = [...s.posts].filter((p) => p.moderationStatus !== "removed").sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
+  const allPosts = [...s.posts].filter((p) => p.moderationStatus !== "removed")
+    .sort((a, b) => new Date(b.sampleDisplayAt || b.createdAt) - new Date(a.sampleDisplayAt || a.createdAt));
   const posts = feedMode === "following"
     ? allPosts.filter((post) => viewer && (post.authorId === viewer.id || isFollowing(viewer.id, post.authorId)))
     : allPosts;
@@ -213,7 +214,7 @@ function renderPost(p, viewer, s, publicMode) {
             ${authorBadges(a, { hideRole: publicMode })}
             ${miniFollowButton(viewer, a)}
           </div>
-          <span class="post-time">@${escapeHtml(a.handle || a.id)} · ${timeAgo(p.createdAt)} ago · ${escapeHtml(p.sport)}</span>
+          <span class="post-time">@${escapeHtml(a.handle || a.id)} · ${timeAgo(p.sampleDisplayAt || p.createdAt)} ago · ${escapeHtml(p.sport)}${p.sampleDisplayAt ? " · Sample post" : ""}</span>
         </div>
         <div class="topbar-spacer"></div>
         ${publicMode ? "" : `<button class="trust-icon-btn" data-action="trust" data-type="post" data-id="${p.id}" title="Open K1ND.WORLD Trust Trail">🛡</button>`}
@@ -276,7 +277,7 @@ function renderComment(c, replies = [], user, publicMode) {
           <div class="c-top">
             <a class="c-name user-link" data-link href="${profilePath(a)}">${escapeHtml(a.displayName)}</a>
             ${authorBadges(a, { hideRole: publicMode })}
-            <span class="c-time">· ${timeAgo(c.createdAt)} ago</span>
+            <span class="c-time">· ${timeAgo(c.sampleDisplayAt || c.createdAt)} ago</span>
           </div>
           <div class="c-text">${escapeHtml(c.content)}</div>
           ${canComment(user) ? `<button class="reply-action" data-action="reply" data-id="${c.id}" data-post="${c.postId}" data-author="${c.authorId}">Reply</button>` : ""}
@@ -292,7 +293,7 @@ function renderReply(c, user, publicMode) {
   const a = getProfile(c.authorId) || { displayName: "Unknown", avatarUrl: "" };
   return `<div class="comment reply-comment">
     <a class="avatar-link" data-link href="${profilePath(a)}"><img class="avatar avatar-sm" src="${a.avatarUrl}" alt=""></a>
-    <div class="body"><div class="c-top"><a class="c-name user-link" data-link href="${profilePath(a)}">${escapeHtml(a.displayName)}</a>${authorBadges(a, { hideRole: publicMode })}<span class="c-time">· ${timeAgo(c.createdAt)} ago</span></div><div class="c-text">${escapeHtml(c.content)}</div></div>
+    <div class="body"><div class="c-top"><a class="c-name user-link" data-link href="${profilePath(a)}">${escapeHtml(a.displayName)}</a>${authorBadges(a, { hideRole: publicMode })}<span class="c-time">· ${timeAgo(c.sampleDisplayAt || c.createdAt)} ago</span></div><div class="c-text">${escapeHtml(c.content)}</div></div>
     ${publicMode ? "" : `<button class="trust-icon-btn" data-action="trust" data-type="comment" data-id="${c.id}" title="Open K1ND.WORLD Trust Trail">🛡</button>`}
   </div>`;
 }

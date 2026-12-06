@@ -13,7 +13,58 @@ let postDraft = "";
 let postPhoto = null;
 let postSport = "tennis";
 let uploadedMedia = null;
+let uploadError = "";
+let postError = "";
+let postDraftInvalid = false;
+let uploadVersion = 0;
 const SPORTS = ["tennis", "football", "rugby", "cricket", "motorsport", "athletics", "basketball"];
+const IMAGE_TYPES = new Set(["image/png", "image/jpeg", "image/webp", "image/gif"]);
+
+function uploadPreviewHtml() {
+  return uploadedMedia ? `<img src="${escapeHtml(uploadedMedia.dataUrl)}" alt="Uploaded preview"><span><b>${escapeHtml(uploadedMedia.name)}</b><small>Ready to attach</small></span>` : "";
+}
+
+function syncErrors(root) {
+  for (const [selector, message] of [["[data-upload-error]", uploadError], ["[data-post-error]", postError]]) {
+    const node = root.querySelector(selector);
+    if (node) { node.textContent = message; node.hidden = !message; }
+  }
+  const upload = root.querySelector("[data-photo-upload]");
+  upload?.setAttribute("aria-invalid", String(!!uploadError));
+  if (uploadError) upload?.setAttribute("aria-describedby", "post-upload-error");
+  else upload?.removeAttribute("aria-describedby");
+  const text = root.querySelector("[data-post-input]");
+  text?.setAttribute("aria-invalid", String(postDraftInvalid));
+  if (postDraftInvalid) text?.setAttribute("aria-describedby", "post-action-error");
+  else text?.removeAttribute("aria-describedby");
+  const action = root.querySelector("[data-post-submit]");
+  if (postError) action?.setAttribute("aria-describedby", "post-action-error");
+  else action?.removeAttribute("aria-describedby");
+}
+
+function setUploadError(root, message = "") { uploadError = message; syncErrors(root); }
+function setPostError(root, message = "", invalidDraft = false) {
+  postError = message; postDraftInvalid = !!message && invalidDraft; syncErrors(root);
+}
+
+async function readImage(file) {
+  const dataUrl = await new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(reader.result);
+    reader.onerror = reader.onabort = () => reject(new Error("We couldn’t read this image. Try choosing it again."));
+    try { reader.readAsDataURL(file); }
+    catch (_) { reject(new Error("We couldn’t read this image. Try choosing it again.")); }
+  });
+  if (typeof dataUrl !== "string" || !dataUrl.startsWith("data:image/"))
+    throw new Error("We couldn’t open this image. Choose a PNG, JPEG, WebP or GIF image.");
+  await new Promise((resolve, reject) => {
+    const image = new Image();
+    image.onload = resolve;
+    image.onerror = () => reject(new Error("We couldn’t open this image. Try another image file."));
+    image.src = dataUrl;
+  });
+  return dataUrl;
+}
 
 export function renderCreate(outlet) {
   const user = useCurrentUser();
@@ -49,19 +100,21 @@ function fullComposer(user) {
         </div>
       </div>
       <div class="composer-meta-row"><label>Sport <select data-post-sport>${SPORTS.map((sp) => `<option value="${sp}" ${postSport === sp ? "selected" : ""}>${sp[0].toUpperCase()+sp.slice(1)}</option>`).join("")}</select></label></div>
-      <textarea data-post-input aria-label="Write your post" placeholder="Share something about the match, athlete or moment…">${escapeHtml(postDraft)}</textarea>
+      <textarea data-post-input aria-label="Write your post" aria-invalid="${postDraftInvalid}" ${postDraftInvalid ? 'aria-describedby="post-action-error"' : ""} placeholder="Share something about the match, athlete or moment…">${escapeHtml(postDraft)}</textarea>
       <div class="composer-photos">
         <span class="cp-label">${photoIcon()} Add a photo</span>
         <details class="composer-samples"><summary>Choose a sample photo</summary><div class="cp-thumbs">
           ${PHOTO_KEYS.map((k) => `<button type="button" class="cp-thumb ${postPhoto === k ? "sel" : ""}" data-photo="${k}" aria-pressed="${postPhoto === k}" aria-label="${PHOTO_LABELS[k]}"><img src="${DEMO_PHOTOS[k]}" alt="${PHOTO_ALTS[k]}"></button>`).join("")}
         </div></details>
-        <label class="composer-upload">${photoIcon()} Upload your own image<input type="file" accept="image/png,image/jpeg,image/webp,image/gif" data-photo-upload></label>
-        <div class="composer-upload-preview" data-upload-preview></div>
+        <label class="composer-upload">${photoIcon()} Upload your own image<input type="file" accept="image/png,image/jpeg,image/webp,image/gif" data-photo-upload aria-invalid="${!!uploadError}" ${uploadError ? 'aria-describedby="post-upload-error"' : ""}></label>
+        <p class="action-error" id="post-upload-error" data-upload-error role="alert" aria-atomic="true" ${uploadError ? "" : "hidden"}>${escapeHtml(uploadError)}</p>
+        <div class="composer-upload-preview" data-upload-preview>${uploadPreviewHtml()}</div>
       </div>
       <div class="composer-foot">
         <span class="hint">${sealSvg(13)} Checked before it appears in the feed.</span>
-        <button class="btn btn-teal" data-post-submit>Publish</button>
+        <button class="btn btn-teal" data-post-submit ${postError ? 'aria-describedby="post-action-error"' : ""}>Publish</button>
       </div>
+      <p class="action-error" id="post-action-error" data-post-error role="alert" aria-atomic="true" ${postError ? "" : "hidden"}>${escapeHtml(postError)}</p>
     </div>`;
 }
 
@@ -111,10 +164,10 @@ function attachComposer(root, user) {
   const ta = root.querySelector("[data-post-input]");
   const btn = root.querySelector("[data-post-submit]");
   const sportSel = root.querySelector("[data-post-sport]");
-  if (sportSel) sportSel.addEventListener("change", () => { postSport = sportSel.value; });
+  if (sportSel) sportSel.addEventListener("change", () => { postSport = sportSel.value; setPostError(root); });
   if (ta) {
     attachLiveSafetyGuard(ta, {
-      onSafeInput: (value) => { postDraft = value; },
+      onSafeInput: (value) => { postDraft = value; setPostError(root); },
     });
   }
 
@@ -128,6 +181,10 @@ function attachComposer(root, user) {
 
   root.querySelectorAll("[data-photo]").forEach((th) => {
     th.addEventListener("click", () => {
+      uploadVersion++;
+      readingUpload = false;
+      setUploadError(root);
+      setPostError(root);
       const k = th.dataset.photo;
       if (postPhoto === k) { postPhoto = null; }
       else {
@@ -144,27 +201,48 @@ function attachComposer(root, user) {
 
   const uploadInput = root.querySelector("[data-photo-upload]");
   const uploadPreview = root.querySelector("[data-upload-preview]");
+  let readingUpload = false;
   uploadInput?.addEventListener("change", async () => {
+    const version = ++uploadVersion;
     const file = uploadInput.files?.[0];
-    if (!file) { uploadedMedia = null; uploadPreview.innerHTML = ""; return; }
-    if (file.size > 1.5 * 1024 * 1024) { toast("Choose an image smaller than 1.5 MB."); uploadInput.value = ""; return; }
-    postPhoto = null;
-    showSelectedPhoto();
-    const dataUrl = await new Promise((resolve, reject) => { const reader = new FileReader(); reader.onload = () => resolve(reader.result); reader.onerror = reject; reader.readAsDataURL(file); });
-    uploadedMedia = { file, dataUrl, name:file.name };
-    uploadPreview.innerHTML = `<img src="${dataUrl}" alt="Uploaded preview"><span><b>${escapeHtml(file.name)}</b><small>Ready to attach</small></span>`;
+    readingUpload = false;
+    if (!file) { uploadedMedia = null; uploadPreview.innerHTML = ""; setUploadError(root); setPostError(root); return; }
+    if (!IMAGE_TYPES.has(file.type)) { setUploadError(root, "Choose a PNG, JPEG, WebP or GIF image."); uploadInput.value = ""; return; }
+    if (file.size > 1.5 * 1024 * 1024) { setUploadError(root, "Choose an image smaller than 1.5 MB."); uploadInput.value = ""; return; }
+    setUploadError(root);
+    readingUpload = true;
+    try {
+      const dataUrl = await readImage(file);
+      if (version !== uploadVersion) return;
+      postPhoto = null;
+      uploadedMedia = { file, dataUrl, name:file.name };
+      showSelectedPhoto();
+      uploadPreview.innerHTML = uploadPreviewHtml();
+      setPostError(root);
+    } catch (error) {
+      if (version !== uploadVersion) return;
+      uploadInput.value = "";
+      setUploadError(root, error.message || "We couldn’t read this image. Try choosing it again.");
+    } finally {
+      if (version === uploadVersion) readingUpload = false;
+    }
   });
 
   if (btn) btn.addEventListener("click", async () => {
     const text = ta ? ta.value : postDraft;
-    if (!text.trim() && !postPhoto && !uploadedMedia) { toast("Write something or add a photo first"); return; }
+    if (readingUpload) { setPostError(root, "Wait for your image to finish opening, then try Publish again."); return; }
+    if (!text.trim() && !postPhoto && !uploadedMedia) { setPostError(root, "Write something or add a photo first.", true); return; }
+    setPostError(root);
+    postDraft = text;
     const selectedPhoto = postPhoto;
     const selectedSport = postSport;
+    const selectedUpload = uploadedMedia;
+    const sameDraft = () => useCurrentUser().id === user.id && postDraft === text && postPhoto === selectedPhoto
+      && postSport === selectedSport && uploadedMedia === selectedUpload;
     const caption = text.trim() || "📷";
     btn.disabled = true;
     btn.textContent = "Checking…";
     try {
-      const selectedUpload = uploadedMedia;
       const imageAnalysis = selectedUpload ? await analyseUploadedMedia(selectedUpload.file, caption) : analysePhoto(selectedPhoto, caption);
       await submitWithModeration({
         user, contentType: "post", text: caption, sport:selectedSport,
@@ -173,6 +251,7 @@ function attachComposer(root, user) {
         photoKey: selectedPhoto,
         imageAnalysis,
         guardIncident: getLiveGuardIncident(ta),
+        onActionError: (message) => { if (sameDraft()) setPostError(root, message); },
         onPublish: (finalText, meta = {}) => {
           const saved = addPost(user, finalText, {
             sport: postSport,
@@ -184,14 +263,16 @@ function attachComposer(root, user) {
             intervention:meta.intervention,
             serverReceipt:meta.serverReceipt,
           });
-          if (!saved.ok) { toast(saved.error || "The post was not published"); return; }
+          if (!saved.ok) { if (sameDraft()) setPostError(root, "We couldn’t confirm this post in the feed. Your draft is still here."); return; }
           postDraft = ""; postPhoto = null; postSport = "tennis"; uploadedMedia = null;
+          setUploadError(root); setPostError(root);
           toast("Posted to the feed");
           navigate("/feed");
         },
         onEditRequest: () => { if (ta) ta.focus(); },
         onReviewSubmitted: (submission) => {
           if (useCurrentUser().id !== user.id) return;
+          setPostError(root);
           if (postDraft === text && postPhoto === selectedPhoto && postSport === selectedSport && uploadedMedia === selectedUpload) {
             postDraft = ""; postPhoto = null; postSport = "tennis"; uploadedMedia = null;
             if (root.isConnected) navigate(`/submissions?sent=${encodeURIComponent(submission.id)}`);
@@ -201,7 +282,7 @@ function attachComposer(root, user) {
         },
       });
     } catch {
-      toast("We couldn’t finish the check. Your draft is still here.");
+      if (sameDraft()) setPostError(root, "We couldn’t finish the check. Your draft is still here. Try Publish again.");
     } finally {
       btn.disabled = false;
       btn.textContent = "Publish";

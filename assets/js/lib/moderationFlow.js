@@ -6,7 +6,7 @@ import { moderateContent } from "../moderation.js?v=4.24.1.brand1";
 import { logModerationEvent, submitForEnhancedReview, getBehaviourProfile } from "../store.js?v=4.24.1.brand1";
 import { openModal } from "./modal.js";
 import { navigate } from "./router.js";
-import { moderationGuidance } from "./moderationCopy.js";
+import { moderationGuidance, publicModerationMessage } from "./moderationCopy.js";
 import { sealSvg, toast } from "./ui.js";
 import { escapeHtml } from "./util.js";
 import { enforceOnServer, commitPublicationOnServer } from "../serverEvidence.js?v=4.24.1.brand1";
@@ -33,10 +33,16 @@ function auditTextForBlockedAttempt(text, category) {
 export async function submitWithModeration({
   user, contentType, text, postId, parentId, sport, imageUrl, imageAlt, photoKey, imageAnalysis, guardIncident,
   moderationContext,
-  onPublish, onEditRequest, onReviewSubmitted,
+  onPublish, onEditRequest, onReviewSubmitted, onActionError,
 }) {
   const trimmed = (text || "").trim();
   if (!trimmed) return;
+  const item = contentType === "comment" ? "comment" : "post";
+  const itemTitle = item === "comment" ? "Comment" : "Post";
+  const actionError = (message, stage) => {
+    if (onActionError) onActionError(message, { stage });
+    else toast(message);
+  };
   const publicationMetadata = contentType === "post"
     ? { sport:sport || "tennis", imageUrl, imageAlt, photoKey }
     : { postId, parentId:parentId || null };
@@ -120,6 +126,7 @@ export async function submitWithModeration({
 
   // The browser decision is advisory. Publication proceeds only after the
   // independent server policy records a signed, durable enforcement receipt.
+  const beforeServer = result;
   try {
     enforcement = await enforceOnServer({
       userId:user.id, contentType, text:trimmed,
@@ -142,17 +149,47 @@ export async function submitWithModeration({
       rewriteSuggestion:undefined,
       rewrite:{ status:"server_required", suggestion:undefined, rationale:String(error?.message || error) },
     };
+    actionError("The safety check is unavailable. Your draft is still here. Try Publish again in a moment.", "check");
   }
 
+  const mediaUnavailable = ["media_service_unavailable", "media_evidence_unavailable"].includes(imageAnalysis?.category);
+  if (mediaUnavailable && result.category !== "server_enforcement_unavailable") {
+    actionError("We couldn’t check the image. Your draft and photo are still here. Try Publish again in a moment.", "check");
+  }
+  const publicResult = () => {
+    // A generic context adapter label can mask a specific allegation or image
+    // decision even when that adapter explicitly made no escalation. Preserve
+    // the clear underlying explanation only; never alter the signed decision.
+    const context = enforcement?.contextDecision;
+    const unchangedContext = context?.outcome === "clean" || (
+      context?.baseOutcome && context.outcome === context.baseOutcome && beforeServer.outcome === result.outcome
+    );
+    if (["warning", "review"].includes(result.outcome) && result.category === "contextual_targeting" &&
+        unchangedContext && beforeServer.category &&
+        !["clean", "empty", "contextual_targeting"].includes(beforeServer.category)) {
+      return { ...result, category:beforeServer.category };
+    }
+    return result;
+  };
+
   const enforceCandidate = async (candidate) => {
+    let receipt;
     try {
       const clientDecision = moderateContent(candidate, moderationContext || {});
-      const receipt = await enforceOnServer({
+      receipt = await enforceOnServer({
         userId:user.id, contentType, text:candidate,
         clientDecision:{ outcome:clientDecision.outcome, category:clientDecision.category, reason:clientDecision.reason },
         mediaSha256:imageAnalysis?.sha256 || null, photoKey, context:eventContext(),
       });
-      if (receipt.outcome !== "clean") { toast("The server did not clear that draft for publication"); return null; }
+      if (receipt.outcome !== "clean") {
+        actionError(`${moderationGuidance(receipt)} The suggested draft was not published. Edit it before trying again.`, "check");
+        return null;
+      }
+    } catch (_) {
+      actionError("We couldn’t check the suggested draft. Your original draft is still here. Try again in a moment.", "check");
+      return null;
+    }
+    try {
       const publication = await commitPublicationOnServer({
         userId:user.id, contentType, text:candidate,
         receiptId:receipt.receiptId, signature:receipt.signature,
@@ -160,7 +197,8 @@ export async function submitWithModeration({
       });
       return { ...receipt, publicationId:publication.publicationId, publicationAuthorized:publication.authorized, publicationRecord:publication.content };
     } catch (_) {
-      toast("Server confirmation is required before publication"); return null;
+      actionError("We couldn’t confirm whether the suggested draft was published. Your original draft is still here. Check the feed before trying again.", "publish");
+      return null;
     }
   };
 
@@ -185,6 +223,7 @@ export async function submitWithModeration({
         rewriteSuggestion:undefined,
         rewrite:{ status:"server_required", rationale:String(error?.message || error) },
       };
+      actionError(`We couldn’t confirm whether your ${item} was published. Your draft is still here. Check the feed before trying again.`, "publish");
     }
   }
 
@@ -197,25 +236,25 @@ export async function submitWithModeration({
     return;
   }
 
-  const item = contentType === "comment" ? "comment" : "post";
-  const itemTitle = item === "comment" ? "Comment" : "Post";
-  const editButton = { label:`Edit ${item}`, class:"btn-primary", onClick:onEditRequest };
+  const technicalFailure = ["server_enforcement_unavailable", "publication_commit_unavailable"].includes(result.category) || (mediaUnavailable && result.outcome !== "block");
+  const editButton = { label:technicalFailure ? "Back to draft" : `Edit ${item}`, class:"btn-primary", onClick:onEditRequest };
 
   if (result.outcome === "block") {
     logModerationEvent(user.id, contentType, auditTextForBlockedAttempt(trimmed, result.category), "block", result.reason, eventContext());
     const safeDraft = result.safeDraftSuggestion || "";
     const safeDraftCard = safeDraft ? `<div class="mod-rewrite"><b>Suggested draft</b><p>${escapeHtml(safeDraft)}</p></div>` : "";
+    const message = publicModerationMessage(result, { item, hasSuggestedDraft:!!safeDraft });
     const mediaEvidence = imageAnalysis ? `<div class="modal-media-evidence"><span class="mini-kicker">Media evidence</span><div><b>${escapeHtml(imageAnalysis.ocr?.text ? (imageAnalysis.category === "slur" ? "[prohibited embedded text withheld]" : imageAnalysis.ocr.text) : "No readable embedded text")}</b><small>${imageAnalysis.ocr?.confidence ? `${Math.round(imageAnalysis.ocr.confidence * 100)}% OCR confidence · ` : ""}${escapeHtml(imageAnalysis.ocr?.engine || "evidence service")}</small></div><p>${escapeHtml(imageAnalysis.productionBoundary || "")}</p></div>` : "";
     openModal({
       tone: "block",
       title: `${itemTitle} blocked`,
-      bodyHtml: `<p>${escapeHtml(moderationGuidance(result))}</p>${safeDraftCard}
+      bodyHtml: `<p>${escapeHtml(message.reason)}</p><p class="muted">${escapeHtml(message.nextAction)}</p>${safeDraftCard}
         <details><summary>Decision details</summary><p>${escapeHtml(result.reason)}</p>${serverProof}${mediaEvidence}</details>`,
       buttons: [
         editButton,
         ...(safeDraft ? [{ label:"Publish suggested draft", class:"btn-ghost", onClick:async () => {
           const draftCheck = moderateContent(safeDraft, moderationContext || {});
-          if (draftCheck.outcome !== "clean") { toast("That new draft still needs editing"); return false; }
+          if (draftCheck.outcome !== "clean") { actionError("The suggested draft still needs an edit. Your original draft is still here.", "check"); return false; }
           const receipt = await enforceCandidate(safeDraft);
           if (!receipt) return false;
           logModerationEvent(user.id, contentType, safeDraft, "rewrite_accepted", "User accepted source-backed draft after original hard block", eventContext());
@@ -254,7 +293,7 @@ export async function submitWithModeration({
   const rewriteOptions = Array.isArray(result.rewrite?.options) && result.rewrite.options.length
     ? result.rewrite.options.filter((option) => option.validatedClean)
     : (rewrite ? [{ id:"direct", label:"Direct", suggestion:rewrite, stance:"Source-backed rewrite", validatedClean:true }] : []);
-  const availableRewrites = rewrite && !behaviourEscalated ? rewriteOptions.slice(0, 2) : [];
+  const availableRewrites = rewrite && !behaviourEscalated && !technicalFailure ? rewriteOptions.slice(0, 2) : [];
   const drafts = availableRewrites.map((option) => `<div class="mod-rewrite"><b>${
     availableRewrites.length > 1 ? escapeHtml(option.label) + " draft" : "Suggested draft"
   }</b><p>${escapeHtml(option.suggestion)}</p></div>`).join("");
@@ -267,9 +306,9 @@ export async function submitWithModeration({
         ${reasons.rationale && reasons.status !== "server_required" ? `<span>${escapeHtml(reasons.rationale)}</span>` : ""}
       </div>` : "";
 
-  const canSendForReview = contentType !== "post" || (
+  const canSendForReview = !technicalFailure && (contentType !== "post" || (
     enforcement?.receiptId && enforcement.signature && ["warning", "review"].includes(enforcement.outcome)
-  );
+  ));
   const submitReview = async (button) => {
     if (contentType === "post") {
       const error = button?.closest("[role=dialog]")?.querySelector("[data-post-review-error]");
@@ -293,7 +332,9 @@ export async function submitWithModeration({
         if (error) {
           error.textContent = message;
           error.scrollIntoView({ block: "nearest" });
-        } else toast(message);
+        }
+        if (onActionError) onActionError(message, { stage:"review" });
+        else if (!error) toast(message);
         if (button) button.textContent = "Try sending again";
         return false;
       }
@@ -307,21 +348,23 @@ export async function submitWithModeration({
       contextEvidence:eventContext(),
     });
     if (!res.ok) {
-      toast(res.error || "Could not submit for review");
+      actionError("We couldn’t save this comment for review on this device. Your draft is still here. Try again.", "review");
       return false;
     }
-    toast("Sent for review");
+    toast("Comment saved for review on this device");
     if (onReviewSubmitted) onReviewSubmitted(res.review);
   };
 
+  const presentation = mediaUnavailable && !publicationUnconfirmed && result.category !== "server_enforcement_unavailable"
+    ? { ...result, category:imageAnalysis.category } : publicResult();
+  const message = publicModerationMessage(presentation, { item, canSendForReview, hasSuggestedDraft:availableRewrites.length > 0 });
   openModal({
     tone: isReview ? "review" : "warn",
-    title: publicationUnconfirmed ? "Publication unconfirmed" : isReview ? `${itemTitle} needs review` : `Edit your ${item}`,
+    title: publicationUnconfirmed ? "Publication unconfirmed" : result.category === "server_enforcement_unavailable" ? "Safety check unavailable"
+      : mediaUnavailable ? "Image check unavailable" : isReview ? `${itemTitle} needs review` : `Edit your ${item}`,
     bodyHtml: `
-      <p>${escapeHtml(moderationGuidance(result))}</p>
-      ${publicationUnconfirmed ? "" : canSendForReview
-        ? '<p class="muted">Your original stays private. You can edit it or send it to a moderator.</p>'
-        : '<p class="muted">Your draft is still here. Try Publish again when the safety check is available.</p>'}
+      <p>${escapeHtml(message.reason)}</p>
+      <p class="muted">${escapeHtml(message.nextAction)}</p>
       ${contentType === "post" && canSendForReview ? '<p class="form-error" role="alert" data-post-review-error></p>' : ""}
       ${drafts}
       <details><summary>Decision details</summary><p>${escapeHtml(result.reason)}</p>
@@ -340,7 +383,7 @@ export async function submitWithModeration({
         onClick: async () => {
           const rewriteCheck = moderateContent(option.suggestion, moderationContext || {});
           if (rewriteCheck.outcome !== "clean") {
-            toast("That rewrite still needs editing or review");
+            actionError("The suggested draft still needs an edit or review. Your original draft is still here.", "check");
             return false;
           }
           const receipt = await enforceCandidate(option.suggestion);
@@ -351,6 +394,7 @@ export async function submitWithModeration({
         },
       })),
       ...(canSendForReview ? [{ label:"Send for review", class:"btn-ghost", onClick:submitReview }] : []),
+      ...(publicationUnconfirmed ? [{ label:"Check feed", class:"btn-ghost", onClick:() => navigate(postId ? `/feed?post=${encodeURIComponent(postId)}` : "/feed") }] : []),
       { label:"Close", class:"btn-quiet" },
     ],
   });

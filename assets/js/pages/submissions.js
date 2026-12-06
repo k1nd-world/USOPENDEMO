@@ -3,9 +3,9 @@ import { serverRequest } from "../serverPlatform.js?v=4.24.1.brand1";
 import { escapeHtml } from "../lib/util.js";
 
 const statuses = {
-  pending: { label: "Under review", className: "badge-review", message: "Your post is private while a moderator reviews it." },
-  approved: { label: "Published", className: "badge-ok", message: "A moderator approved your post." },
-  declined: { label: "Not published", className: "badge-warn", message: "A moderator declined this post." },
+  pending: { label: "Under review", className: "badge-review", message: "Your post has been received and is private while a moderator reviews it. Check My submissions again for the decision." },
+  approved: { label: "Published", className: "badge-ok", message: "A moderator approved your post and it was published. Choose View post to open it." },
+  declined: { label: "Not published", className: "badge-warn", message: "A moderator declined this post. Use the reason below when writing a new post." },
 };
 const dateAndTime = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
 
@@ -35,6 +35,7 @@ function submissionCard(item, highlighted) {
     ${item.status !== "pending" && reason ? `<p>${escapeHtml(reason)}</p>` : ""}
     ${resolved ? `<p class="muted">Decided <time datetime="${escapeHtml(item.resolvedAt)}">${escapeHtml(resolved)}</time></p>` : ""}
     ${publicationLink}
+    ${item.status === "declined" && canPublish(useCurrentUser()) ? '<a class="btn btn-ghost" data-link href="/create">Write a new post</a>' : ""}
   </article></li>`;
 }
 

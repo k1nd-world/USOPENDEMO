@@ -20,6 +20,8 @@ let fanSource = null;
 let fanPoll = null;
 let fanConnection = "connecting";
 let fanVisit = 0;
+let fanPassEnded = false;
+let fanJoinDetails = { displayName:"", roomCode:"" };
 let athleteArena = null;
 let athleteSource = null;
 let athletePoll = null;
@@ -38,6 +40,7 @@ function stopControlLive() { if (controlSource) controlSource.close(); controlSo
 export async function renderAudienceArena(outlet) {
   stopAthleteLive(); stopControlLive(); stopFanLive();
   const visit = ++fanVisit;
+  fanPassEnded = false;
   const active = () => visit === fanVisit && isMatchdayOutlet(outlet);
   outlet.innerHTML = loading("Opening Matchday…", "Checking your match access.");
   let preview;
@@ -53,7 +56,10 @@ export async function renderAudienceArena(outlet) {
       fanArena = result.arena;
     }
   } catch (error) {
-    if (active()) outlet.innerHTML = errorCard("Matchday is unavailable", error.message);
+    if (active()) {
+      if (preview && expiredFanPass(error)) paintJoin(outlet, preview, true);
+      else paintFanUnavailable(outlet);
+    }
     return;
   }
   if (!getArenaSessionState().authenticated || !fanArena) {
@@ -64,9 +70,16 @@ export async function renderAudienceArena(outlet) {
   connectFan(outlet);
 }
 
-function paintJoin(outlet, preview) {
+function paintFanUnavailable(outlet) {
+  outlet.innerHTML = `<section class="card card-pad stack"><h1>Matchday is unavailable</h1>
+    <div class="action-error" role="alert" aria-atomic="true"><p>We couldn’t open Matchday. Check your connection and retry.</p></div>
+    <div><button class="btn btn-teal" type="button" data-matchday-retry aria-label="Retry opening Matchday">Retry</button></div></section>`;
+  outlet.querySelector("[data-matchday-retry]")?.addEventListener("click", () => renderAudienceArena(outlet));
+}
+
+function paintJoin(outlet, preview, rejoining=false) {
   const visit = fanVisit;
-  const code = new URLSearchParams(window.location.search).get("room") || "";
+  const code = fanJoinDetails.roomCode || new URLSearchParams(window.location.search).get("room") || "";
   outlet.innerHTML = `
     <div class="arena-wrap arena-join-wrap">
       <section class="arena-join-hero product-matchday">
@@ -76,32 +89,65 @@ function paintJoin(outlet, preview) {
           <p class="product-match-disclosure">Product preview with a sample match.</p>
         </div>
         <form class="arena-join-card" data-arena-join>
-          <h2>Join the conversation</h2>
+          <h2>${rejoining ? "Rejoin Matchday" : "Join the conversation"}</h2>
           <p>Enter the room code you were given. The pass is valid for this match only.</p>
-          <label>Display name<input name="displayName" maxlength="30" autocomplete="nickname" placeholder="Your first name" required></label>
-          <label>Room code<input name="roomCode" value="${escapeHtml(code)}" maxlength="12" autocomplete="off" placeholder="Room code" required></label>
-          <button class="btn btn-teal" type="submit">Join Matchday</button>
+          ${rejoining ? '<p role="status">Your previous match pass has ended. Your unsent draft is kept while you rejoin.</p>' : ""}
+          <label>Display name<input name="displayName" value="${escapeHtml(fanJoinDetails.displayName)}" minlength="2" maxlength="30" autocomplete="nickname" placeholder="Your first name" aria-describedby="matchday-join-error" required></label>
+          <label>Room code<input name="roomCode" value="${escapeHtml(code)}" maxlength="12" autocomplete="off" placeholder="Room code" aria-describedby="matchday-join-error" required></label>
+          <div class="action-error" id="matchday-join-error" role="alert" aria-atomic="true" data-arena-join-error hidden><p data-join-error-copy></p><button class="btn btn-ghost btn-sm" type="button" data-join-retry aria-label="Retry joining Matchday">Retry</button></div>
+          <button class="btn btn-teal" type="submit">${rejoining ? "Rejoin Matchday" : "Join Matchday"}</button>
         </form>
       </section>
     </div>`;
-  outlet.querySelector("[data-arena-join]")?.addEventListener("submit", async (event) => {
-    event.preventDefault(); const button = event.currentTarget.querySelector("button");
-    const form = new FormData(event.currentTarget); button.disabled = true; button.textContent = "Joining…";
+  const joinForm = outlet.querySelector("[data-arena-join]");
+  const joinError = outlet.querySelector("[data-arena-join-error]");
+  let joinInvalidField = "";
+  const clearJoinError = (editedField="") => {
+    if (editedField && joinInvalidField && editedField !== joinInvalidField) return;
+    joinError.hidden = true;
+    joinForm.querySelectorAll("[aria-invalid]").forEach(input => input.removeAttribute("aria-invalid"));
+    joinInvalidField = "";
+  };
+  for (const name of ["displayName", "roomCode"]) {
+    joinForm?.querySelector(`[name="${name}"]`)?.addEventListener("input", () => clearJoinError(name));
+  }
+  outlet.querySelector("[data-join-retry]")?.addEventListener("click", () => joinForm.requestSubmit());
+  joinForm?.addEventListener("submit", async (event) => {
+    event.preventDefault(); const button = event.currentTarget.querySelector('button[type="submit"]');
+    if (button.disabled) return;
+    clearJoinError();
+    const form = new FormData(event.currentTarget);
+    fanJoinDetails = { displayName:String(form.get("displayName") || ""), roomCode:String(form.get("roomCode") || "") };
+    button.disabled = true; button.textContent = "Joining…";
     try {
       const result = await joinAudienceArena(form.get("displayName"), form.get("roomCode"));
       if (visit !== fanVisit || !isMatchdayOutlet(outlet)) return;
-      fanArena = result.arena; fanDecision = null; fanDraft = "";
+      fanArena = result.arena; fanDecision = null;
       paintFan(outlet); connectFan(outlet);
     } catch (error) {
       if (visit !== fanVisit || !isMatchdayOutlet(outlet)) return;
-      toast(error.message || "The event pass could not be issued"); button.disabled = false; button.textContent = "Join Matchday";
+      const badCode = /room code.*(?:not active|invalid|incorrect)/i.test(error.message || "");
+      const badName = error.status === 400 && /(?:display name|event name)/i.test(error.message || "");
+      const copy = badCode ? "That room code isn’t active. Check the code from your host and try again."
+        : badName ? "Use 2–30 letters, numbers, spaces, hyphens or apostrophes for your display name."
+        : /paused/i.test(error.message || "") ? "Joining is paused for this room. Try again when the host reopens it."
+        : "We couldn’t join Matchday. Your details are still here. Check your connection and retry.";
+      joinError.querySelector("[data-join-error-copy]").textContent = copy; joinError.hidden = false;
+      if (badCode || badName) {
+        joinInvalidField = badCode ? "roomCode" : "displayName";
+        joinForm.querySelector(`[name="${joinInvalidField}"]`).setAttribute("aria-invalid", "true");
+      }
+      outlet.querySelector("[data-join-retry]").hidden = badCode || badName;
+      button.disabled = false; button.textContent = rejoining ? "Rejoin Matchday" : "Join Matchday";
     }
   });
 }
 
 function paintFan(outlet) {
   if (!isMatchdayOutlet(outlet)) return;
+  fanPassEnded = false;
   const session = getArenaSessionState();
+  fanJoinDetails = { displayName:session.displayName || fanJoinDetails.displayName, roomCode:session.roomCode || fanJoinDetails.roomCode };
   const athlete = fanArena.event.score.player;
   outlet.innerHTML = `
     <div class="arena-wrap arena-fan-wrap">
@@ -113,20 +159,63 @@ function paintFan(outlet) {
         </div>
         ${scoreCard(fanArena.event, "data-fan-score")}
       </section>
-      <section class="arena-stream"><div><h2>Match conversation</h2></div><div class="arena-stream-list" data-fan-stream>${fanStreamHtml()}</div></section>
+      <section class="arena-stream"><div><h2>Match conversation</h2></div>${fanActionErrorHtml("sync")}<div class="arena-stream-list" data-fan-stream>${fanStreamHtml()}</div></section>
       <section class="arena-fan-grid product-arena-conversation">
         <div class="arena-compose-card">
-          <div class="arena-person-row"><span>${escapeHtml(initials(session.displayName))}</span><div><b>${escapeHtml(session.displayName)}</b><small>${escapeHtml(session.badge)} · temporary</small></div><button type="button" data-arena-leave>Leave</button></div>
-          <form data-arena-message><textarea name="message" aria-label="Write a match reaction" rows="2" maxlength="700" placeholder="React to the match…" required>${escapeHtml(fanDraft)}</textarea>
+          <div class="arena-person-row"><span>${escapeHtml(initials(session.displayName))}</span><div><b>${escapeHtml(session.displayName)}</b><small>${escapeHtml(session.badge)} · temporary</small></div><button type="button" data-arena-leave aria-describedby="matchday-leave-error">Leave</button></div>
+          ${fanActionErrorHtml("leave")}
+          <form data-arena-message><textarea name="message" aria-label="Write a match reaction" aria-describedby="matchday-send-error" rows="2" maxlength="700" placeholder="React to the match…" required>${escapeHtml(fanDraft)}</textarea>
             <div class="arena-submit-row"><span data-fan-room-status>${fanRoomStatusHtml()}</span><button class="btn btn-teal" type="submit">Send reaction</button></div>
+            ${fanActionErrorHtml("send")}
           </form>
           <div data-fan-decision ${fanDecision ? "" : "hidden"}>${renderFanDecision()}</div>
+          ${fanActionErrorHtml("rewrite")}
         </div>
       </section>
 
 
     </div>`;
   attachFan(outlet);
+}
+
+function fanActionErrorHtml(action) {
+  const label = { send:"Retry sending reaction", rewrite:"Retry sending suggested version", sync:"Retry match connection", leave:"Retry leaving Matchday" }[action];
+  return `<div class="action-error" id="matchday-${action}-error" data-fan-error="${action}" role="alert" aria-atomic="true" hidden>
+    <p data-fan-error-copy></p><button class="btn btn-ghost btn-sm" type="button" data-fan-retry="${action}" aria-label="${label}">Retry</button>
+    <button class="btn btn-ghost btn-sm" type="button" data-fan-rejoin hidden>Rejoin Matchday</button></div>`;
+}
+function expiredFanPass(error) {
+  return error.status === 401 || /(?:pass.*(?:expired|missing|invalid)|join.*(?:arena|matchday).*first|join the arena before)/i.test(error.message || "");
+}
+function clearFanError(outlet, action, editing=false) {
+  const region = outlet.querySelector(`[data-fan-error="${action}"]`);
+  if (region && !(editing && region.dataset.expired === "true")) region.hidden = true;
+}
+function showFanError(outlet, action, error) {
+  const region = outlet.querySelector(`[data-fan-error="${action}"]`);
+  if (!region) return;
+  const expired = expiredFanPass(error);
+  const copy = expired ? "Your match pass has expired. Rejoin Matchday to continue. Your draft is still here."
+    : /paused/i.test(error.message || "") ? "This room is paused. Your draft is still here. Try again when it reopens."
+    : error.status === 429 ? `${error.message || "Please wait before trying again."}${error.retryAfter ? ` Try again in ${error.retryAfter} seconds.` : ""} Your draft is still here.`
+    : ({
+      sync:"The match connection is unavailable. Your draft is still here. Retry to reconnect.",
+      leave:"We couldn’t confirm that you left the room. Retry to leave.",
+      rewrite:"We couldn’t confirm this version. Your original draft is still here. Check the conversation before retrying.",
+      send:"We couldn’t confirm your reaction. Your draft is still here. Check the conversation before retrying.",
+    }[action]);
+  region.querySelector("[data-fan-error-copy]").textContent = copy;
+  region.dataset.expired = String(expired);
+  region.querySelector("[data-fan-retry]").hidden = expired;
+  region.querySelector("[data-fan-rejoin]").hidden = !expired;
+  region.hidden = false;
+  if (expired) { fanPassEnded = true; stopFanLive(); }
+}
+function rejoinFan(outlet) {
+  fanDraft = outlet.querySelector('[name="message"]')?.value || fanDraft;
+  const preview = { event:fanArena.event };
+  fanVisit++; stopFanLive();
+  paintJoin(outlet, preview, true);
 }
 
 function fanStreamHtml() {
@@ -175,7 +264,7 @@ function updateFanLive(outlet) {
 }
 
 function acceptFanRevision(outlet, next, visit) {
-  if (visit !== fanVisit || !isMatchdayOutlet(outlet) || !next) return false;
+  if (visit !== fanVisit || fanPassEnded || !isMatchdayOutlet(outlet) || !next) return false;
   if (fanArena && (next.event.id !== fanArena.event.id || next.revision < fanArena.revision)) return false;
   fanArena = next;
   updateFanLive(outlet);
@@ -192,7 +281,7 @@ function renderFanDecision() {
   if (!fanDecision) return "";
   const d = fanDecision;
   const rewrite = ["warning", "review"].includes(d.outcome) && fanRewrite?.suggestion
-    ? `<div class="arena-rewrite"><span>Suggested draft</span><blockquote>${escapeHtml(fanRewrite.suggestion)}</blockquote><button class="btn btn-ghost btn-sm" type="button" data-arena-rewrite>Send this version</button></div>` : "";
+    ? `<div class="arena-rewrite"><span>Suggested draft</span><blockquote>${escapeHtml(fanRewrite.suggestion)}</blockquote><button class="btn btn-ghost btn-sm" type="button" data-arena-rewrite aria-describedby="matchday-rewrite-error">Send this version</button></div>` : "";
   return `<div class="arena-decision outcome-${escapeHtml(d.outcome)}" role="status">
     <div class="arena-decision-head"><b>${reactionHeading(d)}</b></div>
     ${d.deliveredToAthlete ? "" : `<p>${escapeHtml(moderationGuidance(d))}</p>
@@ -207,12 +296,39 @@ function attachFan(outlet) {
   const input = outlet.querySelector('[name="message"]');
   const submit = outlet.querySelector('[data-arena-message] button[type="submit"]');
   let sending = false;
-  outlet.querySelector('[name="message"]')?.addEventListener("input", (event) => { fanDraft = event.target.value; });
+  const form = outlet.querySelector("[data-arena-message]");
+  input?.addEventListener("input", (event) => {
+    fanDraft = event.target.value;
+    clearFanError(outlet, "send", true); clearFanError(outlet, "rewrite", true);
+  });
+  for (const action of ["send", "rewrite", "sync", "leave"]) {
+    outlet.querySelector(`[data-fan-error="${action}"]`)?.addEventListener("click", async (event) => {
+      if (!active()) return;
+      if (event.target.closest("[data-fan-rejoin]")) { rejoinFan(outlet); return; }
+      const retry = event.target.closest("[data-fan-retry]");
+      if (!retry) return;
+      if (action === "send") { form.requestSubmit(); return; }
+      if (action === "rewrite") { outlet.querySelector("[data-arena-rewrite]")?.click(); return; }
+      if (action === "leave") { outlet.querySelector("[data-arena-leave]")?.click(); return; }
+      retry.disabled = true;
+      try {
+        const result = await getAudienceArenaSummary("fan");
+        if (!active() || fanPassEnded) return;
+        acceptFanRevision(outlet, result.arena, visit); clearFanError(outlet, "sync");
+        connectFan(outlet);
+      } catch (error) { if (active()) showFanError(outlet, "sync", error); }
+      finally { if (active()) retry.disabled = false; }
+    });
+  }
   outlet.querySelector("[data-arena-message]")?.addEventListener("submit", async (event) => {
     event.preventDefault(); const button = event.currentTarget.querySelector('button[type="submit"]');
     if (sending) return;
+    if (fanPassEnded) { showFanError(outlet, "send", {status:401}); return; }
     const submittedDraft = input.value;
     const text = String(new FormData(event.currentTarget).get("message") || "").trim(); if (!text) return;
+    clearFanError(outlet, "send");
+    clearFanError(outlet, "rewrite");
+    fanDecision = null; fanRewrite = null; updateFanDecision(outlet);
     sending = true;
     button.disabled = true; button.textContent = "Sending…";
     try {
@@ -225,8 +341,9 @@ function attachFan(outlet) {
       if (fanDecision.outcome === "clean" && input.value === submittedDraft) input.value = "";
       fanDraft = input.value;
       updateFanDecision(outlet);
+      clearFanError(outlet, "send"); clearFanError(outlet, "rewrite");
     } catch (error) {
-      if (active()) toast(error.retryAfter ? `${error.message} Try again in ${error.retryAfter}s.` : error.message);
+      if (active()) showFanError(outlet, "send", error);
     } finally {
       if (active()) { sending = false; button.disabled = false; button.textContent = "Send reaction"; }
     }
@@ -235,11 +352,13 @@ function attachFan(outlet) {
   // result panel can change after the author's own submission.
   outlet.querySelector("[data-fan-decision]")?.addEventListener("click", async (event) => {
     if (!active()) return;
-    if (event.target.closest("[data-edit-reaction]")) { input.focus(); return; }
+    if (event.target.closest("[data-edit-reaction]")) { clearFanError(outlet, "rewrite", true); input.focus(); return; }
     const rewriteButton = event.target.closest("[data-arena-rewrite]");
     if (!rewriteButton || !fanRewrite?.suggestion || sending) return;
+    if (fanPassEnded) { showFanError(outlet, "rewrite", {status:401}); return; }
     const suggestion = fanRewrite.suggestion;
     const submittedDraft = input.value;
+    clearFanError(outlet, "rewrite");
     sending = true; submit.disabled = true; rewriteButton.disabled = true;
     try {
       const result = await sendAudienceArenaMessage(suggestion, "accepted_rewrite");
@@ -248,22 +367,27 @@ function attachFan(outlet) {
       if (input.value === submittedDraft) input.value = fanDecision.deliveredToAthlete ? "" : suggestion;
       fanDraft = input.value;
       fanRewrite = null; updateFanDecision(outlet);
+      clearFanError(outlet, "rewrite"); clearFanError(outlet, "send");
       toast(result.fanDecision.deliveredToAthlete ? `Your safer version reached ${fanArena.event.score.player}` : "The new draft needs another check");
-    } catch (error) { if (active()) toast(error.message); }
+    } catch (error) { if (active()) showFanError(outlet, "rewrite", error); }
     finally { if (active()) { sending = false; submit.disabled = false; rewriteButton.disabled = false; } }
   });
-  outlet.querySelector("[data-arena-leave]")?.addEventListener("click", async () => {
+  outlet.querySelector("[data-arena-leave]")?.addEventListener("click", async (event) => {
+    const button = event.currentTarget;
+    if (button.disabled) return;
+    button.disabled = true; clearFanError(outlet, "leave");
     try {
       await leaveAudienceArena();
       if (!active()) return;
-      fanVisit++; stopFanLive(); fanArena = null; fanDecision = null; fanRewrite = null;
+      fanVisit++; stopFanLive(); fanArena = null; fanDecision = null; fanRewrite = null; fanDraft = "";
       renderAudienceArena(outlet);
-    } catch (error) { if (active()) toast(error.message); }
+    } catch (error) { if (active()) showFanError(outlet, "leave", error); }
+    finally { if (active()) button.disabled = false; }
   });
 }
 
 function connectFan(outlet) {
-  if (!isMatchdayOutlet(outlet)) return;
+  if (fanPassEnded || !isMatchdayOutlet(outlet)) return;
   const visit = fanVisit;
   scheduleFanPoll(outlet, visit);
   if (fanSource || !window.EventSource) { fanConnection = "timed fallback"; return; }
@@ -272,22 +396,27 @@ function connectFan(outlet) {
   fanSource = source;
   source.addEventListener("arena", (event) => {
     if (fanSource !== source || visit !== fanVisit || !isMatchdayOutlet(outlet)) return;
-    try { acceptFanRevision(outlet, JSON.parse(event.data).arena, visit); fanConnection = "live stream + fallback"; }
+    try { acceptFanRevision(outlet, JSON.parse(event.data).arena, visit); fanConnection = "live stream + fallback"; clearFanError(outlet, "sync"); }
     catch (_) {}
   });
   source.onerror = () => { if (visit === fanVisit && fanSource === source) { source.close(); fanSource = null; fanConnection = "timed fallback"; } };
 }
 
 function scheduleFanPoll(outlet, visit) {
-  if (visit !== fanVisit || !isMatchdayOutlet(outlet)) return;
+  if (visit !== fanVisit || fanPassEnded || !isMatchdayOutlet(outlet)) return;
   clearTimeout(fanPoll);
   fanPoll = setTimeout(async () => {
-    if (visit !== fanVisit || !isMatchdayOutlet(outlet)) return;
+    if (visit !== fanVisit || fanPassEnded || !isMatchdayOutlet(outlet)) return;
     try {
       const next = (await getAudienceArenaSummary("fan")).arena;
-      if (visit !== fanVisit || !isMatchdayOutlet(outlet)) return;
+      if (visit !== fanVisit || fanPassEnded || !isMatchdayOutlet(outlet)) return;
       if (next.revision !== fanArena.revision) acceptFanRevision(outlet, next, visit);
-    } catch (_) {}
+      clearFanError(outlet, "sync");
+    } catch (error) {
+      if (visit !== fanVisit || fanPassEnded || !isMatchdayOutlet(outlet)) return;
+      showFanError(outlet, "sync", error);
+      if (expiredFanPass(error)) return;
+    }
     scheduleFanPoll(outlet, visit);
   }, 1250);
 }

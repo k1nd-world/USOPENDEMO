@@ -5,7 +5,7 @@ import { beforeEach, mock, test } from "node:test";
 // Exercise the public page lifecycle with a small DOM double. Browser QA checks
 // actual layout/virtual keyboards; these checks catch accidental composer
 // remounts, duplicate handlers and stale network callbacks without a service.
-let path, outlet, latest, summary, send, timers, sources, messages, joined;
+let path, outlet, latest, summary, send, timers, sources, messages, joined, previewRequest, joinRequest, leaveRequest;
 const pages = new URL("../assets/js/pages/", import.meta.url);
 function stub(path, exports) { mock.module(new URL(path, pages), { exports }); }
 stub("../store.js?v=4.24.1.brand1", { isAdmin:() => false, useCurrentUser:() => ({}) });
@@ -19,12 +19,12 @@ stub("../lib/ui.js", { toast:message => messages.push(message) });
 stub("../lib/router.js", { current:() => path });
 stub("../arenaPlatform.js?v=4.24.1.brand1", {
   audienceArenaEventsUrl:() => "/fictional-events",
-  getArenaPublicPreview:async () => ({arena:latest}),
-  getArenaSessionState:() => ({authenticated:joined, displayName:"River", badge:"Event verified"}),
+  getArenaPublicPreview:() => previewRequest(),
+  getArenaSessionState:() => ({authenticated:joined, displayName:"River", badge:"Event verified",roomCode:"K1ND23"}),
   getAudienceArenaSummary:() => summary(),
   hydrateArenaSession:async () => {},
-  joinAudienceArena:async () => ({arena:latest}),
-  leaveAudienceArena:async () => { joined=false; },
+  joinAudienceArena:(...args) => joinRequest(...args),
+  leaveAudienceArena:() => leaveRequest(),
   resetAudienceArena:async () => {}, runAudienceArenaRehearsal:async () => {},
   updateAudienceArenaControls:async () => {},
   sendAudienceArenaMessage:(...args) => send(...args),
@@ -43,14 +43,24 @@ class Node {
     this.owner=owner; this.kind=kind; this.listeners={}; this._html="";
     this.value=""; this.disabled=false; this.textContent=""; this.isConnected=true;
     this.selectionStart=0; this.selectionEnd=0; this.selectionDirection="none";
-    this.scrollTop=0; this.scrollLeft=0; this.dataset={}; this.rows=[];
+    this.scrollTop=0; this.scrollLeft=0; this.dataset={}; this.rows=[]; this.children={}; this.attributes={};
   }
   addEventListener(name, fn) { (this.listeners[name] ||= []).push(fn); }
   async fire(name, target=this) {
     for (const fn of this.listeners[name] || []) await fn({currentTarget:this,target,preventDefault(){}});
   }
-  querySelector(selector) { return this.owner.querySelector(selector); }
-  querySelectorAll() { return this.rows; }
+  querySelector(selector) { return this.children[selector] || this.owner.querySelector(selector); }
+  querySelectorAll(selector) {
+    if (this.kind==="joinForm") return [this.owner.nodes.name,this.owner.nodes.roomCode].filter(node => selector!=="[aria-invalid]" || node.attributes["aria-invalid"]);
+    return this.rows;
+  }
+  setAttribute(name,value) { this.attributes[name]=value; }
+  removeAttribute(name) { delete this.attributes[name]; }
+  requestSubmit() { return this.fire("submit"); }
+  click() {
+    if (this.kind==="rewriteButton") return this.owner.nodes.decision.fire("click",{closest:selector => selector==="[data-arena-rewrite]" ? this : null});
+    return this.fire("click");
+  }
   focus() { document.activeElement=this; }
   getBoundingClientRect() {
     const count=this.owner.nodes.stream?.rows.length || 0;
@@ -59,6 +69,10 @@ class Node {
   }
   set innerHTML(value) {
     this._html=value;
+    if (this.kind==="decision") {
+      if (value.includes("data-arena-rewrite")) this.owner.nodes.rewriteButton=new Node(this.owner,"rewriteButton");
+      else delete this.owner.nodes.rewriteButton;
+    }
     if (this.kind==="stream") {
       this.rows.forEach(row => { row.isConnected=false; });
       this.rows=[...value.matchAll(/data-arena-message-id="([^"]*)"/g)].map((match,order) => {
@@ -74,9 +88,23 @@ class Outlet {
     Object.values(this.nodes).forEach(node => { node.isConnected=false; });
     if (Object.values(this.nodes).includes(document.activeElement)) document.activeElement={};
     this.nodes={}; this._html=value;
+    if (value.includes("data-matchday-retry")) this.nodes.pageRetry=new Node(this,"pageRetry");
+    if (value.includes("data-arena-join>")) {
+      for (const name of ["joinForm","submit","name","roomCode","joinError","joinErrorCopy","joinRetry"]) this.nodes[name]=new Node(this,name);
+      this.nodes.name.value=value.match(/name="displayName" value="([^"]*)"/)?.[1] || "";
+      this.nodes.roomCode.value=value.match(/name="roomCode" value="([^"]*)"/)?.[1] || "";
+      this.nodes.joinError.children["[data-join-error-copy]"]=this.nodes.joinErrorCopy;
+      this.nodes.joinError.hidden=true;
+    }
     if (!value.includes("data-arena-message>")) return;
     this.mounts++;
     for (const name of ["input","form","submit","stream","score","court","intro","status","decision","leave"]) this.nodes[name]=new Node(this,name);
+    this.nodes.input.value=value.match(/<textarea[^>]*>([\s\S]*?)<\/textarea>/)?.[1] || "";
+    for (const action of ["sync","send","rewrite","leave"]) {
+      const region=new Node(this,`${action}Error`); region.hidden=true;
+      for (const selector of ["[data-fan-error-copy]","[data-fan-retry]","[data-fan-rejoin]"]) region.children[selector]=new Node(this,selector);
+      this.nodes[`${action}Error`]=region;
+    }
     this.nodes.stream.innerHTML=value.match(/data-fan-stream>([\s\S]*?)<\/div><\/section>/)?.[1] || "";
   }
   get innerHTML() { return this._html; }
@@ -88,8 +116,13 @@ class Outlet {
       '[data-fan-stream]':"stream", '[data-fan-score]':"score", '[data-fan-court]':"court",
       '[data-fan-intro]':"intro", '[data-fan-room-status]':"status", '[data-fan-decision]':"decision",
       '[data-arena-leave]':"leave",
+      '[data-arena-rewrite]':"rewriteButton", '[data-matchday-retry]':"pageRetry",
+      '[data-arena-join]':"joinForm", '[data-arena-join-error]':"joinError",
+      '[data-join-error-copy]':"joinErrorCopy", '[data-join-retry]':"joinRetry",
+      '[name="displayName"]':"name", '[name="roomCode"]':"roomCode",
     }[selector];
-    return this.nodes[key] || null;
+    const action=selector.match(/^\[data-fan-error="(\w+)"\]$/)?.[1];
+    return this.nodes[key || (action && `${action}Error`)] || null;
   }
 }
 class Source {
@@ -104,6 +137,9 @@ for (const name of ["window","document","EventSource"]) {
 beforeEach(t => {
   closeMatchdayView();
   path="/arena"; joined=true; latest=snapshot(1); summary=async () => ({arena:latest});
+  previewRequest=async () => ({arena:latest});
+  joinRequest=async () => { joined=true; return {arena:latest}; };
+  leaveRequest=async () => { joined=false; };
   timers=[]; sources=[]; messages=[];
   const viewport={location:{search:""},scrollX:0,scrollY:600,innerHeight:900,EventSource:Source,
     scrollTo({left,top}) { this.scrollX=left; this.scrollY=top; }};
@@ -112,7 +148,10 @@ beforeEach(t => {
   t.mock.property(globalThis,"EventSource",Source);
   t.mock.method(globalThis,"setTimeout",fn => { const timer={fn,cancelled:false}; timers.push(timer); return timer; });
   t.mock.method(globalThis,"clearTimeout",timer => { if (timer) timer.cancelled=true; });
-  t.mock.property(globalThis,"FormData",class { constructor(form) { this.form=form; } get() { return this.form.owner.nodes.input.value; } });
+  t.mock.property(globalThis,"FormData",class {
+    constructor(form) { this.form=form; }
+    get(name) { return this.form.owner.nodes[this.form.kind==="joinForm" ? name==="displayName" ? "name" : "roomCode" : "input"].value; }
+  });
   outlet=new Outlet();
   send=async () => ({arena:snapshot(2,1),fanDecision:{outcome:"clean",deliveredToAthlete:true}});
 });
@@ -232,4 +271,128 @@ test("edit and rewrite controls remain active, and Leave invalidates the old str
   assert.match(outlet.innerHTML,/Join the conversation/);
   source.emit(snapshot(9,9));
   assert.match(outlet.innerHTML,/Join the conversation/);
+});
+
+function failure(status,message) { return Object.assign(new Error(message),{status}); }
+function errorCopy(region) { return region.children["[data-fan-error-copy]"].textContent; }
+async function recover(region, rejoin=false) {
+  const selector=rejoin ? "[data-fan-rejoin]" : "[data-fan-retry]";
+  await region.fire("click",{closest:key => key===selector ? region.children[selector] : null});
+  await Promise.resolve();
+}
+
+test("invalid room code stays beside its input and clears when edited", async () => {
+  joined=false; await renderAudienceArena(outlet);
+  outlet.nodes.name.value="River"; outlet.nodes.roomCode.value="WRONG";
+  joinRequest=async () => { throw failure(403,"That Arena room code is not active."); };
+  await outlet.nodes.joinForm.fire("submit");
+  assert.equal(outlet.nodes.joinError.hidden,false);
+  assert.match(outlet.nodes.joinErrorCopy.textContent,/code isn’t active/);
+  assert.equal(outlet.nodes.roomCode.attributes["aria-invalid"],"true");
+  assert.equal(outlet.nodes.name.attributes["aria-invalid"],undefined);
+  assert.match(outlet.innerHTML,/name="roomCode"[^>]*aria-describedby="matchday-join-error"/);
+  assert.match(outlet.innerHTML,/id="matchday-join-error" role="alert"/);
+  assert.equal(outlet.nodes.roomCode.value,"WRONG");
+  await outlet.nodes.name.fire("input");
+  assert.equal(outlet.nodes.joinError.hidden,false,"editing another field does not dismiss the room-code error");
+  await outlet.nodes.roomCode.fire("input");
+  assert.equal(outlet.nodes.joinError.hidden,true);
+  assert.equal(outlet.nodes.roomCode.attributes["aria-invalid"],undefined);
+  assert.deepEqual(messages,[],"failure does not depend on a toast");
+});
+
+test("initial service and join failures offer Retry and keep entered details", async () => {
+  previewRequest=async () => {throw failure(503,"Unavailable");};
+  await renderAudienceArena(outlet);
+  assert.match(outlet.innerHTML,/Matchday is unavailable/);
+  assert.doesNotMatch(outlet.innerHTML,/Sign in/);
+  previewRequest=async () => ({arena:latest}); joined=false;
+  await outlet.nodes.pageRetry.fire("click");
+  outlet.nodes.name.value="River"; outlet.nodes.roomCode.value="K1ND23";
+  joinRequest=async () => {throw failure(503,"Unavailable");};
+  await outlet.nodes.joinForm.fire("submit");
+  assert.equal(outlet.nodes.joinError.hidden,false);
+  assert.match(outlet.nodes.joinErrorCopy.textContent,/details are still here/);
+  assert.equal(outlet.nodes.joinRetry.hidden,false);
+  assert.equal(outlet.nodes.name.value,"River"); assert.equal(outlet.nodes.roomCode.value,"K1ND23");
+  joinRequest=async () => {joined=true; return {arena:latest};};
+  await outlet.nodes.joinRetry.fire("click");
+  assert.ok(outlet.nodes.input);
+});
+
+test("send failure survives live updates, preserves draft and can be retried", async () => {
+  await renderAudienceArena(outlet);
+  const input=outlet.nodes.input; input.value="Unsent reaction"; input.focus();
+  input.selectionStart=3; input.selectionEnd=8;
+  send=async () => {throw failure(503,"Unavailable");};
+  await outlet.nodes.form.fire("submit");
+  const region=outlet.nodes.sendError;
+  assert.equal(region.hidden,false); assert.match(errorCopy(region),/couldn’t confirm your reaction/);
+  assert.match(outlet.innerHTML,/aria-describedby="matchday-send-error"/);
+  sources[0].emit(snapshot(2,1));
+  assert.equal(region.hidden,false); assert.equal(document.activeElement,input);
+  assert.equal(input.value,"Unsent reaction"); assert.deepEqual([input.selectionStart,input.selectionEnd],[3,8]);
+  send=async () => ({arena:snapshot(3,2),fanDecision:{outcome:"clean",deliveredToAthlete:true}});
+  await recover(region);
+  assert.equal(region.hidden,true); assert.equal(input.value,"");
+  assert.match(outlet.nodes.decision.innerHTML,/Reaction sent/);
+});
+
+test("rewrite and Leave failures stay near their own controls", async () => {
+  await renderAudienceArena(outlet);
+  outlet.nodes.input.value="Original reaction";
+  send=async () => ({arena:snapshot(2),fanDecision:{outcome:"review",deliveredToAthlete:false}});
+  await outlet.nodes.form.fire("submit");
+  send=async () => {throw failure(503,"Unavailable");};
+  await outlet.nodes.rewriteButton.click();
+  assert.equal(outlet.nodes.rewriteError.hidden,false);
+  assert.equal(outlet.nodes.sendError.hidden,true);
+  assert.match(errorCopy(outlet.nodes.rewriteError),/original draft is still here/);
+  assert.equal(outlet.nodes.input.value,"Original reaction");
+  send=async () => ({arena:snapshot(3,1),fanDecision:{outcome:"clean",deliveredToAthlete:true}});
+  await recover(outlet.nodes.rewriteError);
+  assert.equal(outlet.nodes.rewriteError.hidden,true);
+  assert.equal(outlet.nodes.input.value,"");
+  leaveRequest=async () => {throw failure(503,"Unavailable");};
+  await outlet.nodes.leave.fire("click");
+  assert.equal(outlet.nodes.leaveError.hidden,false);
+  assert.match(errorCopy(outlet.nodes.leaveError),/confirm that you left/);
+  assert.equal(outlet.nodes.leave.disabled,false);
+});
+
+test("expired pass offers Rejoin and carries the draft into the new pass", async () => {
+  await renderAudienceArena(outlet);
+  outlet.nodes.input.value="Keep this reaction"; await outlet.nodes.input.fire("input");
+  send=async () => {throw failure(401,"Join the Live Audience Arena first.");};
+  await outlet.nodes.form.fire("submit");
+  const region=outlet.nodes.sendError;
+  assert.equal(region.hidden,false); assert.match(errorCopy(region),/pass has expired/);
+  assert.equal(region.children["[data-fan-retry]"].hidden,true);
+  assert.equal(region.children["[data-fan-rejoin]"].hidden,false);
+  assert.equal(sources[0].closed,true);
+  await outlet.nodes.input.fire("input");
+  assert.equal(region.hidden,false,"editing cannot recover an expired pass");
+  await recover(region,true);
+  assert.match(outlet.innerHTML,/Rejoin Matchday/);
+  assert.equal(outlet.nodes.name.value,"River"); assert.equal(outlet.nodes.roomCode.value,"K1ND23");
+  await outlet.nodes.joinForm.fire("submit");
+  assert.equal(outlet.nodes.input.value,"Keep this reaction");
+});
+
+test("sync failure has local recovery and a paused room is not reported as expiry", async () => {
+  await renderAudienceArena(outlet);
+  const input=outlet.nodes.input; input.value="Draft survives connection loss";
+  summary=async () => {throw failure(503,"Unavailable");};
+  await timers.find(timer => !timer.cancelled).fn();
+  assert.equal(outlet.nodes.syncError.hidden,false);
+  assert.match(errorCopy(outlet.nodes.syncError),/connection is unavailable/);
+  summary=async () => ({arena:snapshot(2,1)});
+  await recover(outlet.nodes.syncError);
+  assert.equal(outlet.nodes.syncError.hidden,true); assert.equal(outlet.nodes.input,input);
+  send=async () => {throw failure(403,"The presenter has paused new Arena messages.");};
+  await outlet.nodes.form.fire("submit");
+  assert.match(errorCopy(outlet.nodes.sendError),/room is paused/);
+  assert.equal(outlet.nodes.sendError.children["[data-fan-retry]"].hidden,false);
+  assert.equal(outlet.nodes.sendError.children["[data-fan-rejoin]"].hidden,true);
+  assert.equal(input.value,"Draft survives connection loss");
 });

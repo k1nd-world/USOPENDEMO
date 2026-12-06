@@ -2,14 +2,14 @@
 import assert from "node:assert/strict";
 import { beforeEach, mock, test } from "node:test";
 
-let dialog, published, reviewed, events, edited, route, server, commit, deliverReview;
+let dialog, published, reviewed, events, edited, route, server, commit, deliverReview, toasts;
 const fixtureUser = { id:"synthetic-author" };
 const lib = new URL("../assets/js/lib/", import.meta.url);
 function stub(path, namedExports) {
   mock.module(new URL(path, lib), { exports:namedExports });
 }
 stub("./modal.js", { openModal: (value) => { dialog = value; } });
-stub("./ui.js", { toast: () => {}, sealSvg: () => "" });
+stub("./ui.js", { toast: (message) => toasts.push(message), sealSvg: () => "" });
 stub("./router.js", { navigate: (value) => { route = value; } });
 stub("../store.js?v=4.24.1.brand1", {
   getBehaviourProfile: () => ({ count:0 }),
@@ -24,18 +24,19 @@ stub("../serverPlatform.js?v=4.24.1.brand1", {
   serverRequest: (path, options) => deliverReview(path, JSON.parse(options.body)),
 });
 const { submitWithModeration } = await import(new URL("./moderationFlow.js", lib));
-function submit(text, contentType="post") {
+function submit(text, contentType="post", options={}) {
   return submitWithModeration({
     text, contentType, user:fixtureUser,
     onEditRequest: () => { edited = true; },
     onPublish: (text) => published.push(text),
+    ...options,
   });
 }
 function button(label) { return dialog.buttons.find(b => b.label === label); }
 beforeEach(() => {
   dialog = route = undefined;
   edited = false;
-  published = []; reviewed = []; events = [];
+  published = []; reviewed = []; events = []; toasts = [];
   server = ({clientDecision}) => clientDecision;
   commit = async () => ({authorized:true, publicationId:"fictional"});
   deliverReview = async (path, body) => {
@@ -93,7 +94,7 @@ test("warning and technical failure stay distinct from a hard block", async () =
   assert.equal(dialog.tone, "warn");
   server = () => { throw new Error("fixture unavailable"); };
   await submit("Juniper chose to receive in the third.");
-  assert.equal(dialog.title, "Post needs review");
+  assert.equal(dialog.title, "Safety check unavailable");
   assert.match(dialog.bodyHtml, /safety check is unavailable/);
   assert.equal(button("Send for review"), undefined);
   assert.deepEqual([published, reviewed], [[], []]);
@@ -132,7 +133,8 @@ test("server-only block has precedence; arbitrary reason text is escaped", async
   server = () => ({outcome:"block",category:"new_policy",reason:"Fixture <tag>"});
   await submit("Juniper chose to receive in the third.");
   assert.equal(dialog.title, "Post blocked");
-  assert.match(dialog.bodyHtml, /Fixture &lt;tag&gt;\./);
+  assert.doesNotMatch(dialog.bodyHtml.split("<details>")[0], /Fixture/);
+  assert.match(dialog.bodyHtml, /<details><summary>Decision details<\/summary><p>Fixture &lt;tag&gt;<\/p>/);
   assert.doesNotMatch(dialog.bodyHtml, /<tag>/);
   assert.deepEqual([published, reviewed], [[], []]);
 });
@@ -184,4 +186,94 @@ test("a clearly reported bribery quote can post, while added endorsement still n
   await submit(report + " I agree.");
   assert.equal(dialog.tone, "review");
   assert.deepEqual(published, [report]);
+});
+
+test("unavailable safety checks report one persistent action error and never pretend review was sent", async () => {
+  const failures = [];
+  server = () => { throw new Error("private diagnostic fixture"); };
+  await submit("A useful match observation.", "post", {onActionError:(message, info) => failures.push({message, ...info})});
+  assert.equal(failures.length, 1);
+  assert.equal(failures[0].stage, "check");
+  assert.match(failures[0].message, /draft is still here/);
+  assert.doesNotMatch(failures[0].message, /diagnostic/);
+  assert.deepEqual(toasts, []);
+  assert.equal(dialog.title, "Safety check unavailable");
+  assert.ok(button("Back to draft"));
+  assert.equal(button("Send for review"), undefined);
+  assert.deepEqual(reviewed, []);
+});
+
+test("unavailable image checks keep the attachment and report a check error without an unusable review action", async () => {
+  const failures = [];
+  await submit("A useful match observation.", "post", {
+    imageUrl:"data:image/png;base64,Zml4dHVyZQ==",
+    imageAnalysis:{outcome:"review",category:"media_service_unavailable",reason:"Private image-adapter diagnostic"},
+    onActionError:(message, info) => failures.push({message, ...info}),
+  });
+  assert.equal(failures[0].stage, "check");
+  assert.match(failures[0].message, /draft and photo are still here/);
+  assert.equal(dialog.title, "Image check unavailable");
+  assert.equal(button("Send for review"), undefined);
+  assert.doesNotMatch(dialog.bodyHtml.split("<details>")[0], /adapter diagnostic/);
+  assert.deepEqual(published, []);
+  assert.deepEqual(toasts, []);
+});
+
+test("uncertain publication directs the author to check the feed and preserves the publication error stage", async () => {
+  const failures = [];
+  commit = () => { throw new Error("lost publication response"); };
+  await submit("A useful match observation.", "post", {onActionError:(message, info) => failures.push({message, ...info})});
+  assert.equal(failures[0].stage, "publish");
+  assert.match(failures[0].message, /Check the feed before trying again/);
+  assert.doesNotMatch(dialog.bodyHtml.split("<details>")[0], /not published|stays private/);
+  button("Check feed").onClick();
+  assert.equal(route, "/feed");
+  assert.deepEqual(toasts, []);
+});
+
+test("failed review delivery reports a review-stage error and leaves the dialog open", async () => {
+  const failures = [];
+  deliverReview = () => { throw new Error("private delivery diagnostic"); };
+  await submit("I think the umpire took a bribe on the North Bay tie-break.", "post", {
+    onActionError:(message, info) => failures.push({message, ...info}),
+  });
+  assert.equal(await button("Send for review").onClick(), false);
+  assert.equal(failures[0].stage, "review");
+  assert.match(failures[0].message, /draft is still here/);
+  assert.deepEqual(toasts, []);
+  assert.deepEqual(published, []);
+});
+
+test("suggested-draft check and publication failures report the correct persistent error stages", async () => {
+  const failures = [];
+  const options = {onActionError:(message, info) => failures.push({message, ...info})};
+  await submit("That backhand missed the line. You are an idiot.", "post", options);
+  let action = dialog.buttons.find(item => item.label.startsWith("Publish "));
+  server = () => ({outcome:"review",category:"contextual_targeting",reason:"private diagnostic"});
+  assert.equal(await action.onClick(), false);
+  assert.equal(failures.at(-1).stage, "check");
+  server = ({clientDecision}) => clientDecision;
+  await submit("That backhand missed the line. You are an idiot.", "post", options);
+  action = dialog.buttons.find(item => item.label.startsWith("Publish "));
+  commit = () => { throw new Error("lost publication response"); };
+  assert.equal(await action.onClick(), false);
+  assert.equal(failures.at(-1).stage, "publish");
+  assert.match(failures.at(-1).message, /Check the feed/);
+  assert.deepEqual(published, []);
+  assert.deepEqual(toasts, []);
+});
+
+test("a generic server context label without escalation keeps the specific allegation explanation for a standalone post", async () => {
+  const diagnostic = "No contextual escalation signal; base policy retained";
+  server = ({clientDecision}) => ({...clientDecision, category:"contextual_targeting", reason:diagnostic,
+    contextDecision:{baseOutcome:"review",outcome:"review",signals:[],reason:diagnostic}});
+  await submit("I think the umpire took a bribe on the North Bay tie-break.");
+  const primary = dialog.bodyHtml.split("<details>")[0];
+  assert.equal(dialog.title, "Post needs review");
+  assert.match(primary, /allegation/);
+  assert.doesNotMatch(primary, /pattern of replies|No contextual escalation/);
+  assert.match(dialog.bodyHtml, /<details><summary>Decision details<\/summary><p>No contextual escalation signal; base policy retained<\/p>/);
+  assert.deepEqual(events, ["review_required"]);
+  assert.deepEqual(published, []);
+  assert.ok(button("Send for review"));
 });

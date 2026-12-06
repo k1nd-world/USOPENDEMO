@@ -32,7 +32,7 @@ export function renderPublicProfile(outlet, params = {}) {
 
   const posts = state.posts
     .filter((post) => post.authorId === profile.id && post.moderationStatus !== "removed")
-    .sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
+    .sort((a, b) => new Date(b.sampleDisplayAt || b.createdAt) - new Date(a.sampleDisplayAt || a.createdAt));
   const replies = state.comments
     .filter((comment) => comment.authorId === profile.id && comment.moderationStatus !== "removed")
     .sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
@@ -116,7 +116,7 @@ function renderPosts(posts, viewer, state) {
     const likeCount = state.likes.filter((like) => like.postId === post.id).length;
     const commentCount = state.comments.filter((comment) => comment.postId === post.id && comment.moderationStatus !== "removed").length;
     return `<article class="post profile-post">
-      <div class="post-time">${timeAgo(post.createdAt)} ago · ${escapeHtml(post.sport || "sport")}</div>
+      <div class="post-time">${timeAgo(post.sampleDisplayAt || post.createdAt)} ago · ${escapeHtml(post.sport || "sport")}${post.sampleDisplayAt ? " · Sample post" : ""}</div>
       <div class="post-body">${escapeHtml(post.content)}</div>
       ${post.imageUrl ? `<div class="post-image"><img src="${post.imageUrl}" alt="${escapeHtml(post.imageAlt || "Post image")}" loading="lazy"></div>` : ""}
       <div class="post-actions">
@@ -133,7 +133,7 @@ function renderReplies(replies, state) {
     const post = state.posts.find((item) => item.id === reply.postId);
     const postAuthor = post ? getProfile(post.authorId) : null;
     return `<article class="profile-reply-card">
-      <div class="post-time">Replying on ${postAuthor ? `<a data-link href="${profilePath(postAuthor)}">${escapeHtml(postAuthor.displayName)}</a>` : "a post"} · ${timeAgo(reply.createdAt)} ago</div>
+      <div class="post-time">Replying on ${postAuthor ? `<a data-link href="${profilePath(postAuthor)}">${escapeHtml(postAuthor.displayName)}</a>` : "a post"} · ${timeAgo(reply.sampleDisplayAt || reply.createdAt)} ago</div>
       <div class="profile-reply-text">${escapeHtml(reply.content)}</div>
       ${post ? `<div class="quoted-post">${escapeHtml(post.content)}</div>` : ""}
       <a class="text-link" data-link href="/feed">View feed</a>

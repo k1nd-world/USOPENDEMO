@@ -578,6 +578,20 @@ body.public-experience-active {
 .submission-legacy { margin-top: 16px; }
 .post[id] { scroll-margin-top: 90px; }
 .appeals-wrap [data-retry-appeal] { min-height: 44px; }
+.action-error:not(:empty) {
+  margin: 8px 0 0;
+  padding: 10px 12px;
+  border: 1px solid #e9c0b9;
+  border-radius: 8px;
+  background: #fff2ef;
+  color: #792720;
+  font-size: .9rem;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+.action-error p { margin: 0; }
+.action-error .btn { min-height: 44px; margin-top: 6px; }
+.action-error[hidden], .action-error [hidden] { display: none; }
 @media (max-width: 540px), (max-height: 480px) {
   .modal-dialog .modal-head { padding: 8px 12px; }
   .modal-dialog .modal-title { font-size: 1.1rem; }

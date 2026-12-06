@@ -33,6 +33,21 @@ SESSION_HOURS = 8
 # specific verified row while all four fields still match.
 DEMO_HIDDEN_COMMENT = ("c_3120e8f8b64e43a6b20ef8a7e8b932d1", "u_adult", "p1", "I lost my bet")
 APPEARANCE_HIDDEN_COMMENT = ("c_b740df3e1c97417094398fd1df1f0ed3", "u_adult", "p1", "I think she looks like a man")
+# Shift the August sample conversation into the December preview, keeping its
+# original spacing. Real publications and evidence keep their recorded dates.
+DEMO_FEED_REFRESH_OFFSET = timedelta(days=97)
+
+
+def _sample_display_date(row, fixtures):
+    fixture = fixtures.get(row["content_id"])
+    if not fixture or row["publication_id"] is not None or row["moderation_json"] is not None:
+        return {}
+    if (row["author_id"], row["content"], row["created_at"]) != (
+        fixture["authorId"], fixture["content"], fixture["createdAt"],
+    ):
+        return {}
+    original = datetime.fromisoformat(row["created_at"].replace("Z", "+00:00"))
+    return {"sampleDisplayAt": (original + DEMO_FEED_REFRESH_OFFSET).isoformat()}
 
 
 def _hash_pin(pin, salt):
@@ -72,7 +87,10 @@ class PlatformStore:
         self.evidence = evidence
         self.db_path = evidence.db_path
         self.lock = evidence.lock
-        self.seed_path = self.root / "assets" / "server" / "platform_seed.json"
+        seed_path = self.root / "assets" / "server" / "platform_seed.json"
+        self.seed = json.loads(seed_path.read_text(encoding="utf-8"))
+        self.sample_posts = {post["id"]: post for post in self.seed["posts"]}
+        self.sample_comments = {comment["id"]: comment for comment in self.seed["comments"]}
         self._initialize()
 
     def connect(self):
@@ -145,7 +163,7 @@ class PlatformStore:
             )
 
     def _seed(self, db):
-        seed = json.loads(self.seed_path.read_text(encoding="utf-8"))
+        seed = self.seed
         for profile in seed["profiles"]:
             pin = DEMO_PINS.get(profile["id"])
             salt = secrets.token_bytes(16) if pin else None
@@ -291,6 +309,7 @@ class PlatformStore:
                     "moderationStatus": row["moderation_status"],
                     "moderationEvidence": json.loads(row["moderation_json"]) if row["moderation_json"] else None,
                     "createdAt": row["created_at"],
+                    **_sample_display_date(row, self.sample_posts),
                 })
             comments = []
             # The feed renders replies within their parent thread. Omit hidden
@@ -320,6 +339,7 @@ class PlatformStore:
                     "moderationStatus": row["moderation_status"],
                     "moderationEvidence": json.loads(row["moderation_json"]) if row["moderation_json"] else None,
                     "createdAt": row["created_at"],
+                    **_sample_display_date(row, self.sample_comments),
                 })
             return {"posts": posts, "comments": comments}
 

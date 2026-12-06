@@ -107,6 +107,13 @@ def main():
     check("Clean receipt creates authoritative server post", status == 201 and publication.get("content", {}).get("authorId") == "u_trusted" and publication.get("content", {}).get("content") == clean_text)
     status, bootstrap = public.call("/api/platform/bootstrap")
     check("Public bootstrap includes committed server post", status == 200 and any(item.get("id") == publication.get("content", {}).get("id") for item in bootstrap.get("posts", [])))
+    published = publication.get("content", {})
+    public_posts = {item["id"]: item for item in bootstrap.get("posts", [])}
+    sample = public_posts.get("p1", {})
+    live = public_posts.get(published.get("id"), {})
+    check("Preview dates apply only to sample content", sample.get("createdAt", "").startswith("2026-08-31")
+          and sample.get("sampleDisplayAt", "").startswith("2026-12-06")
+          and live.get("createdAt") == published.get("createdAt") and "sampleDisplayAt" not in live)
 
     status, warning = trusted.call("/api/moderation/enforce", enforcement("You are an idiot."))
     check("Personal attack intervened and case created", status == 200 and warning.get("outcome") in {"warning", "review", "block"} and bool(warning.get("caseId")))

@@ -92,3 +92,18 @@ test("only a matching durable server acknowledgment counts as delivery", async (
   globalThis.fetch = async () => ({ ok:true, status:200, json:async () => ({ ok:true, durable:true, appealId:appeal.id, status:"pending", idempotent:true }) });
   assert.equal((await persistAppealOnServer(payload)).idempotent, true);
 });
+
+test("public appeal reasons use plain category copy while diagnostics stay in details and outcomes do not promise publication", () => {
+  store.getState().moderationEvents.push({id:"fixture-public-copy",userId:owner.id,eventType:"block",contentType:"post",
+    context:{category:"personal_contact"},reason:"Private adapter diagnostic fixture",createdAt:new Date(Date.now() + 60_000).toISOString()});
+  const outlet = {innerHTML:"",querySelector:() => null,querySelectorAll:() => []};
+  renderAppeals(outlet);
+  assert.match(outlet.innerHTML.split("<details>")[0], /This includes personal contact details/);
+  assert.doesNotMatch(outlet.innerHTML.split("<details>")[0], /Private adapter diagnostic fixture/);
+  assert.match(outlet.innerHTML, /<details><summary>Decision details<\/summary><p>Private adapter diagnostic fixture<\/p>/);
+  appeal.status = "overturned";
+  appeal.durableStatus = "stored";
+  renderAppeals(outlet);
+  assert.match(outlet.innerHTML, /does not automatically publish your original contribution/);
+  assert.match(outlet.innerHTML, /Delivery confirmed/);
+});
