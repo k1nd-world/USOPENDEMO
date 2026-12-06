@@ -2,12 +2,15 @@
 import importlib.util
 from concurrent.futures import ThreadPoolExecutor
 import hashlib
+import http.client
+import json
 import os
 import sys
 import tempfile
 import threading
 import unittest
 from pathlib import Path
+from urllib.parse import urlsplit
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from server_contract_test import Client
@@ -123,6 +126,28 @@ class PersonalProfileTest(unittest.TestCase):
         reserved = issue(database)
         self.assertEqual(form.call("/api/profile/create", {**payload, "invitation":reserved, "handle":added["handle"]})[0], 400)
         self.assertEqual(form.call("/api/profile/create", {**payload, "invitation":reserved, "handle":"Freecourt"})[0], 201)
+
+    def test_signing_out_and_in_on_the_same_connection(self):
+        connection = http.client.HTTPConnection(urlsplit(self.base).netloc, timeout=5)
+        self.addCleanup(connection.close)
+
+        def post(path, body, **headers):
+            connection.request("POST", path, body=json.dumps(body),
+                               headers={"Content-Type": "application/json", **headers})
+            response = connection.getresponse()
+            return response.status, response.headers, response.read()
+
+        status, headers, body = post("/api/auth/login", {"userId": "u_trusted", "pin": "6253"})
+        self.assertEqual(status, 200)
+        original_connection = connection.sock
+        status, _, _ = post("/api/auth/logout", {},
+                            Cookie=headers["Set-Cookie"].split(";", 1)[0],
+                            **{"X-K1ND-CSRF": json.loads(body)["csrfToken"]})
+        self.assertEqual(status, 200)
+        self.assertIs(connection.sock, original_connection)
+        status, _, body = post("/api/auth/login", {"userId": "u_fan", "pin": "6253"})
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(body)["user"]["id"], "u_fan")
 
 
 if __name__ == "__main__":

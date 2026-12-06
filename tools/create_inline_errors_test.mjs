@@ -6,14 +6,28 @@ const pages = new URL("../assets/js/pages/", import.meta.url);
 const stub = (path, exports) => mock.module(new URL(path, pages), { exports });
 const user = { id:"fictional-author", displayName:"Fictional Author", avatarUrl:"" };
 let renderCreate, root, outlet, moderate, saved, calls, toasts, destination, sequence = 0;
+let drafts, revisionSequence, storageStatus, currentUser, readers;
 stub("../store.js?v=4.24.1.brand1", {
-  useCurrentUser:() => user, canPublish:() => true, canComment:() => true, isServerAuthenticated:() => true,
+  useCurrentUser:() => currentUser, canPublish:() => true, canComment:() => true, isServerAuthenticated:() => true,
   addPost:() => saved,
 });
 stub("../lib/moderationFlow.js?v=4.24.1.brand1", { submitWithModeration:async value => { calls.push(value); await moderate(value); } });
 stub("../lib/liveGuard.js?v=4.24.1.brand1", { attachLiveSafetyGuard:(input, options) => { input.safeInput = options.onSafeInput; }, getLiveGuardIncident:() => null });
 stub("../lib/ui.js", { toast:message => toasts.push(message), sealSvg:() => "" });
-stub("../lib/router.js", { navigate:path => { destination = path; } });
+stub("../lib/router.js", { navigate:path => { destination = path; }, current:() => "/create" });
+stub("../lib/postDraftStore.js", {
+  createPostDraftRevision:() => `revision-${++revisionSequence}`,
+  loadPostDraft:async owner => ({ok:true,status:"saved",...drafts.get(owner.id)}),
+  savePostDraft:async (owner,draft,revision) => {
+    drafts.set(owner.id,{draft:{...draft,upload:draft.upload ? {...draft.upload} : null},revision});
+    return {ok:storageStatus==="saved",status:storageStatus,revision};
+  },
+  clearPostDraft:async (owner,expected) => {
+    const stored=drafts.get(owner.id);
+    if (expected && stored?.revision && stored.revision!==expected) return {ok:true,cleared:false,reason:"changed"};
+    drafts.delete(owner.id); return {ok:true,cleared:true,revision:`revision-${++revisionSequence}`};
+  },
+});
 stub("../lib/photos.js", {
   DEMO_PHOTOS:{ sample:"data:image/png;base64,U0FNUExF" }, PHOTO_KEYS:["sample"], PHOTO_LABELS:{ sample:"Sample" }, PHOTO_ALTS:{ sample:"Fictional sample" },
   analysePhoto:() => ({ outcome:"clean" }),
@@ -23,19 +37,33 @@ stub("../mediaIntelligence.js?v=4.24.1.brand1", { analyseUploadedMedia:async () 
 class Node {
   constructor() { this.value = ""; this.files = []; this.attrs = new Map(); this.events = new Map(); this.hidden = true; this.textContent = ""; this.innerHTML = ""; this.disabled = false; this.dataset = {}; this.classList = { toggle:() => {} }; }
   setAttribute(key, value) { this.attrs.set(key, value); }
+  getAttribute(key) { return this.attrs.get(key) || null; }
   removeAttribute(key) { this.attrs.delete(key); }
   addEventListener(type, callback) { this.events.set(type, [...this.events.get(type) || [], callback]); }
-  async fire(type) { for (const callback of this.events.get(type) || []) await callback({ target:this, currentTarget:this }); }
-  focus() {}
+  async fire(type, target=this) { for (const callback of this.events.get(type) || []) await callback({ target, currentTarget:this }); }
+  focus() { this.focused=true; }
+  click() { return this.fire("click"); }
 }
 class Root {
-  constructor() { this.isConnected = true; this.nodes = new Map(); this.sample = new Node(); this.sample.dataset.photo = "sample"; }
+  constructor() { this.isConnected = true; this.nodes = new Map(); this.sample = new Node(); this.sample.dataset.photo = "sample"; this.events=new Map(); }
   querySelector(selector) { if (!this.nodes.has(selector)) this.nodes.set(selector, new Node()); return this.nodes.get(selector); }
   querySelectorAll(selector) { return selector === "[data-photo]" ? [this.sample] : []; }
+  addEventListener(type, callback) { this.events.set(type,callback); }
+  contains(node) { return [...this.nodes.values()].includes(node) || node===this.sample; }
 }
 class Outlet {
-  constructor() { this.root = new Root(); this.innerHTML = ""; }
+  constructor() { this.root = new Root(); this.html = ""; }
+  set innerHTML(value) {
+    this.html=value;
+    if (value.includes("data-post-input")) {
+      this.root.querySelector("[data-post-input]").value=value.match(/<textarea[^>]*>([\s\S]*?)<\/textarea>/)?.[1] || "";
+      this.root.querySelector("[data-post-sport]").value=value.match(/value="([^"]+)" selected/)?.[1] || "tennis";
+    }
+  }
+  get innerHTML() { return this.html; }
   querySelector() { return this.root; }
+  contains(node) { return this.root===node; }
+  replaceChildren(node) { this.root=node; }
 }
 const input = () => root.querySelector("[data-post-input]");
 const upload = () => root.querySelector("[data-photo-upload]");
@@ -49,9 +77,12 @@ async function choose(file) { upload().files = [file]; await upload().fire("chan
 function stillVisible(node) { const before = node.textContent; mock.timers.tick(5000); assert.equal(node.hidden, false); assert.equal(node.textContent, before); }
 
 beforeEach(async () => {
+  drafts=new Map(); revisionSequence=0; storageStatus="saved"; currentUser=user; readers=[];
   calls = []; toasts = []; destination = null; saved = { ok:true }; moderate = async () => {};
   globalThis.FileReader = class {
     readAsDataURL(file) {
+      readers.push(this);
+      if (file.deferred) { this.file=file; return; }
       queueMicrotask(() => {
         if (file.readError) this.onerror();
         else { this.result = file.corrupt ? "data:image/png;base64,BROKEN" : "data:image/png;base64,RklDVElPTkFM"; this.onload(); }
@@ -63,7 +94,7 @@ beforeEach(async () => {
   };
   mock.timers.enable({ apis:["setTimeout"] });
   ({ renderCreate } = await import(new URL(`create.js?inline-fixture=${++sequence}`, pages)));
-  outlet = new Outlet(); root = outlet.root; renderCreate(outlet);
+  outlet = new Outlet(); root = outlet.root; await renderCreate(outlet);
 });
 afterEach(() => mock.timers.reset());
 
@@ -73,7 +104,7 @@ test("upload size/type errors remain beside the control and preserve the previou
   await choose(photo({ size:2 * 1024 * 1024 }));
   assert.match(uploadError().textContent, /smaller than 1.5 MB/);
   assert.equal(upload().attrs.get("aria-invalid"), "true");
-  assert.equal(upload().attrs.get("aria-describedby"), "post-upload-error");
+  assert.equal(upload().attrs.get("aria-describedby"), "post-photo-help post-upload-error");
   stillVisible(uploadError());
   assert.equal(preview().innerHTML, previous);
   await choose(photo({ name:"fictional.txt", type:"text/plain" }));
@@ -136,9 +167,10 @@ test("unexpected check and local publication failures recover without clearing t
   moderate = async () => { throw new Error("fictional network failure"); };
   await action().fire("click");
   assert.match(error().textContent, /couldn’t finish the check/); stillVisible(error());
-  const rerendered = new Outlet(); renderCreate(rerendered);
-  assert.match(rerendered.innerHTML, /couldn’t finish the check/);
-  assert.match(rerendered.innerHTML, /fictional.png/);
+  const rerendered = new Outlet(); await renderCreate(rerendered);
+  assert.equal(rerendered.root,root);
+  assert.match(error().textContent, /couldn’t finish the check/);
+  assert.match(preview().innerHTML, /fictional.png/);
   saved = { ok:false }; moderate = async options => options.onPublish(options.text);
   await action().fire("click");
   assert.match(error().textContent, /couldn’t confirm this post/); stillVisible(error());
@@ -147,7 +179,7 @@ test("unexpected check and local publication failures recover without clearing t
   await action().fire("click");
   assert.equal(error().hidden, true);
   assert.equal(destination, "/feed");
-  assert.deepEqual(toasts, ["Posted to the feed"]);
+  assert.deepEqual(toasts, ["Posted to the feed."]);
 });
 
 test("a late failure does not overwrite a corrected draft's error state", async () => {
@@ -161,4 +193,118 @@ test("a late failure does not overwrite a corrected draft's error state", async 
   release(); await pending;
   assert.equal(error().textContent, "");
   assert.equal(input().value, "A newer fictional draft.");
+});
+
+async function photoAction(name) {
+  await preview().fire("click",{closest:selector => selector===`[data-photo-${name}]` ? {} : null});
+}
+async function reopen() {
+  ({renderCreate}=await import(new URL(`create.js?inline-fixture=${++sequence}`,pages)));
+  outlet=new Outlet(); root=outlet.root; await renderCreate(outlet);
+}
+
+test("sample and uploaded photos have one visible current preview and explicit removal", async () => {
+  write("A caption stays through photo changes.");
+  await root.sample.fire("click");
+  assert.match(preview().innerHTML,/Selected sample photo/);
+  assert.match(preview().innerHTML,/Remove photo/);
+  assert.match(preview().innerHTML,/Replace photo/);
+  await choose(photo());
+  assert.match(preview().innerHTML,/Your uploaded photo/);
+  assert.doesNotMatch(preview().innerHTML,/Selected sample photo/);
+  await choose(undefined);
+  assert.match(preview().innerHTML,/fictional.png/);
+  await photoAction("remove");
+  assert.equal(preview().innerHTML,"");
+  assert.equal(input().value,"A caption stays through photo changes.");
+  assert.equal(drafts.get(user.id).draft.upload,null);
+  assert.equal(upload().focused,true);
+});
+
+test("an old file read cannot bring back a removed photo or override a sample selection", async () => {
+  await choose(photo());
+  upload().files=[photo({name:"late.png",deferred:true})];
+  const pending=upload().fire("change"), reader=readers.at(-1);
+  await photoAction("remove");
+  reader.result="data:image/png;base64,TEFURQ=="; reader.onload(); await pending;
+  assert.equal(preview().innerHTML,"");
+  upload().files=[photo({name:"second-late.png",deferred:true})];
+  const second=upload().fire("change"), next=readers.at(-1);
+  await root.sample.fire("click");
+  next.result="data:image/png;base64,TEFURQ=="; next.onload(); await second;
+  assert.match(preview().innerHTML,/Selected sample photo/);
+  assert.doesNotMatch(preview().innerHTML,/second-late/);
+});
+
+test("discard and account changes invalidate a pending first upload", async () => {
+  upload().files=[photo({deferred:true})];
+  const pending=upload().fire("change"), reader=readers.at(-1);
+  assert.equal(root.querySelector("[data-draft-discard]").disabled,false);
+  await root.querySelector("[data-draft-discard]").fire("click");
+  reader.result="data:image/png;base64,TEFURQ=="; reader.onload(); await pending;
+  assert.equal(preview().innerHTML,"");
+  upload().files=[photo({deferred:true})];
+  const second=upload().fire("change"), next=readers.at(-1);
+  currentUser={...user,id:"another-fictional-author"};
+  outlet=new Outlet(); root=outlet.root; await renderCreate(outlet);
+  next.result="data:image/png;base64,TEFURQ=="; next.onload(); await second;
+  assert.equal(preview().innerHTML,""); assert.equal(input().value,"");
+  assert.equal(drafts.has(currentUser.id),false);
+});
+
+test("reload restores text, sport and photo while switching accounts reveals no previous draft", async () => {
+  write("A saved fictional caption.");
+  root.querySelector("[data-post-sport]").value="football";
+  await root.querySelector("[data-post-sport]").fire("change");
+  await choose(photo()); await reopen();
+  assert.equal(input().value,"A saved fictional caption.");
+  assert.equal(root.querySelector("[data-post-sport]").value,"football");
+  assert.match(preview().innerHTML,/fictional.png/);
+  assert.match(root.querySelector("[data-draft-status]").textContent,/restored/);
+  currentUser={...user,id:"another-fictional-author"};
+  outlet=new Outlet(); root=outlet.root; await renderCreate(outlet);
+  assert.equal(input().value,""); assert.equal(preview().innerHTML,"");
+  currentUser=user; outlet=new Outlet(); root=outlet.root; await renderCreate(outlet);
+  assert.equal(input().value,"A saved fictional caption.");
+});
+
+test("ordinary remount reuses the composer input and attachment controls", async () => {
+  write("An in-progress caption."); await choose(photo());
+  const oldInput=input(), oldUpload=upload();
+  oldInput.selectionStart=2; oldInput.selectionEnd=6;
+  const replacement=new Outlet(); await renderCreate(replacement);
+  assert.equal(replacement.root,root); assert.equal(input(),oldInput); assert.equal(upload(),oldUpload);
+  assert.deepEqual([input().selectionStart,input().selectionEnd],[2,6]);
+  assert.equal(input().value,"An in-progress caption.");
+});
+
+test("save failure is visible and retry recovers without losing the in-tab draft", async () => {
+  storageStatus="unavailable"; write("Keep this in the tab."); await Promise.resolve();
+  const status=root.querySelector("[data-draft-status]");
+  assert.match(status.textContent,/this tab only/);
+  assert.equal(root.querySelector("[data-draft-save-retry]").hidden,false);
+  storageStatus="saved"; await root.querySelector("[data-draft-save-retry]").fire("click");
+  assert.match(status.textContent,/saved on this device/);
+  assert.equal(input().value,"Keep this in the tab.");
+});
+
+test("discard is explicit and newer edits survive an older publication or review result", async () => {
+  write("Discard this draft."); await choose(photo());
+  await root.querySelector("[data-draft-discard]").fire("click");
+  assert.equal(input().value,""); assert.equal(preview().innerHTML,"");
+  assert.equal(drafts.has(user.id),false);
+  assert.match(root.querySelector("[data-draft-status]").textContent,/discarded/);
+  for (const outcome of ["publish","review"]) {
+    write(`An older ${outcome} draft.`);
+    let release, options;
+    moderate=value => {options=value; return new Promise(resolve => {release=resolve;});};
+    const pending=action().fire("click"); await Promise.resolve();
+    write(`A newer ${outcome} draft.`);
+    if (outcome==="publish") await options.onPublish(options.text);
+    else await options.onReviewSubmitted({id:"fictional-held-post"});
+    release(); await pending;
+    assert.equal(input().value,`A newer ${outcome} draft.`);
+    assert.equal(drafts.get(user.id).draft.text,`A newer ${outcome} draft.`);
+    assert.equal(destination,null);
+  }
 });

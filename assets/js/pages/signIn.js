@@ -34,55 +34,73 @@ export function renderSignIn(outlet) {
   }
   outlet.innerHTML = `<section class="auth-shell product-auth">
     <div class="auth-intro"><span class="eyebrow">Your account</span><h1>Sign in</h1>
-      <p>Sign in with your personal handle or a supplied preview account.</p>
+      <p>Use the public handle and password you chose for your personal profile.</p>
     </div>
     <form class="auth-card card card-pad stack" data-auth-form>
-      <label>Account<select name="userId" required>
-        <optgroup label="Invited preview accounts">${PREVIEW_ACCOUNTS.map((a) => `<option value="${a.id}">${escapeHtml(a.name)}</option>`).join("")}</optgroup>
-        <option value="personal">My personal profile</option>
-      </select></label>
-      <div data-handle-field hidden><label>Public handle<input name="handle" autocomplete="username" autocapitalize="none" spellcheck="false" maxlength="24" disabled></label></div>
-      <label><span data-secret-label>PIN</span><input name="pin" type="password" inputmode="numeric" pattern="[0-9]{4}" maxlength="4" autocomplete="current-password" required placeholder="4-digit PIN"></label>
+      <div id="preview-account-field" data-preview-account-field hidden>
+        <p class="product-auth-note">Use the preview account and four-digit PIN supplied to you.</p>
+        <label>Preview account<select name="userId" disabled>
+          ${PREVIEW_ACCOUNTS.map((a) => `<option value="${a.id}">${escapeHtml(a.name)}</option>`).join("")}
+        </select></label>
+      </div>
+      <div data-handle-field><label>Public handle<input name="handle" autocomplete="username" autocapitalize="none" spellcheck="false" maxlength="24" required></label></div>
+      <label><span data-secret-label>Password</span><input name="pin" type="password" inputmode="text" maxlength="128" autocomplete="current-password" required placeholder="Your password"></label>
       <button class="btn btn-teal" type="submit">Sign in</button>
       <p class="form-error" data-auth-error role="alert" hidden></p>
+      <button class="btn btn-quiet" type="button" data-auth-mode-toggle aria-expanded="false" aria-controls="preview-account-field">Use a supplied preview account</button>
     </form>
     <p class="product-auth-note">Have an invitation code? <a data-link class="text-link" href="/profile">Create a profile</a>.</p>
   </section>`;
   const form = outlet.querySelector("[data-auth-form]");
-  const chooseAccount = () => {
-    const personal = form.elements.userId.value === "personal";
-    form.querySelector("[data-handle-field]").hidden = !personal;
-    form.elements.handle.disabled = !personal;
-    form.elements.handle.required = personal;
-    form.querySelector("[data-secret-label]").textContent = personal ? "Password" : "PIN";
+  const modeToggle = form.querySelector("[data-auth-mode-toggle]");
+  const error = form.querySelector("[data-auth-error]");
+  let previewMode = false;
+  let signingIn = false;
+  const chooseMode = (preview, focus = false) => {
+    previewMode = preview;
+    form.querySelector("[data-preview-account-field]").hidden = !preview;
+    form.querySelector("[data-handle-field]").hidden = preview;
+    form.elements.userId.disabled = !preview;
+    form.elements.userId.required = preview;
+    form.elements.handle.disabled = preview;
+    form.elements.handle.required = !preview;
+    form.querySelector("[data-secret-label]").textContent = preview ? "PIN" : "Password";
     const pin = form.elements.pin;
     pin.value = "";
-    pin.placeholder = personal ? "Your password" : "4-digit PIN";
-    pin.maxLength = personal ? 128 : 4;
-    pin.inputMode = personal ? "text" : "numeric";
-    if (personal) pin.removeAttribute("pattern");
-    else pin.pattern = "[0-9]{4}";
+    pin.placeholder = preview ? "4-digit PIN" : "Your password";
+    pin.maxLength = preview ? 4 : 128;
+    pin.inputMode = preview ? "numeric" : "text";
+    if (preview) pin.pattern = "[0-9]{4}";
+    else pin.removeAttribute("pattern");
+    modeToggle.textContent = preview ? "Use my personal profile instead" : "Use a supplied preview account";
+    modeToggle.setAttribute("aria-expanded", String(preview));
+    error.textContent = ""; error.hidden = true;
+    if (focus) (preview ? form.elements.userId : form.elements.handle).focus();
   };
-  form.elements.userId.addEventListener("change", chooseAccount);
-  if (new URLSearchParams(window.location.search).get("account") === "personal") {
-    form.elements.userId.value = "personal";
-    chooseAccount();
-  }
+  modeToggle.addEventListener("click", () => { if (!signingIn) chooseMode(!previewMode, true); });
+  form.elements.userId.addEventListener("change", () => {
+    form.elements.pin.value = ""; error.textContent = ""; error.hidden = true;
+  });
+  chooseMode(false);
   form.addEventListener("submit", async (event) => {
     event.preventDefault();
+    if (signingIn) return;
+    signingIn = true;
     const submit = form.querySelector("button[type=submit]");
-    const error = form.querySelector("[data-auth-error]");
-    submit.disabled = true; submit.textContent = "Signing in…"; error.hidden = true;
+    submit.disabled = true; modeToggle.disabled = true; submit.textContent = "Signing in…"; error.hidden = true;
+    form.setAttribute("aria-busy", "true");
+    const destination = signInDestination();
     try {
-      const selected = form.elements.userId.value;
-      const account = selected === "personal" ? "member_" + form.elements.handle.value.trim().toLowerCase() : selected;
+      const account = previewMode ? form.elements.userId.value : "member_" + form.elements.handle.value.trim().toLowerCase();
       await loginServerSession(account, form.elements.pin.value);
       toast("Signed in");
-      navigate(signInDestination());
+      navigate(destination);
     } catch (problem) {
       error.textContent = problem.message || "Sign-in failed"; error.hidden = false;
     } finally {
-      submit.disabled = false; submit.textContent = "Sign in";
+      signingIn = false;
+      submit.disabled = false; modeToggle.disabled = false; submit.textContent = "Sign in";
+      form.setAttribute("aria-busy", "false");
     }
   });
 }

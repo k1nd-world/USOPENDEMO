@@ -5,7 +5,8 @@ import { submitWithModeration } from "../lib/moderationFlow.js?v=4.24.1.brand1";
 import { attachLiveSafetyGuard, getLiveGuardIncident } from "../lib/liveGuard.js?v=4.24.1.brand1";
 import { toast, sealSvg } from "../lib/ui.js";
 import { escapeHtml } from "../lib/util.js";
-import { navigate } from "../lib/router.js";
+import { navigate, current } from "../lib/router.js";
+import { createPostDraftRevision, savePostDraft, loadPostDraft, clearPostDraft } from "../lib/postDraftStore.js";
 import { DEMO_PHOTOS, PHOTO_KEYS, PHOTO_LABELS, PHOTO_ALTS, analysePhoto } from "../lib/photos.js";
 import { analyseUploadedMedia } from "../mediaIntelligence.js?v=4.24.1.brand1";
 
@@ -17,11 +18,96 @@ let uploadError = "";
 let postError = "";
 let postDraftInvalid = false;
 let uploadVersion = 0;
+let readingUpload = false;
+let draftOwner = null;
+let draftRevision = null;
+let draftLoad = null;
+let draftLoaded = false;
+let draftStatus = "empty";
+let renderVersion = 0;
+let composerView = null;
+let composerFocus = null;
+let navigationListener = false;
+let publicationInFlight = false;
 const SPORTS = ["tennis", "football", "rugby", "cricket", "motorsport", "athletics", "basketball"];
 const IMAGE_TYPES = new Set(["image/png", "image/jpeg", "image/webp", "image/gif"]);
 
 function uploadPreviewHtml() {
-  return uploadedMedia ? `<img src="${escapeHtml(uploadedMedia.dataUrl)}" alt="Uploaded preview"><span><b>${escapeHtml(uploadedMedia.name)}</b><small>Ready to attach</small></span>` : "";
+  const src = uploadedMedia?.dataUrl || (postPhoto ? DEMO_PHOTOS[postPhoto] : "");
+  if (!src) return "";
+  const name = uploadedMedia?.name || PHOTO_LABELS[postPhoto];
+  const alt = uploadedMedia ? `Selected image: ${name}` : PHOTO_ALTS[postPhoto];
+  return `<figure class="composer-current-photo"><img src="${escapeHtml(src)}" alt="${escapeHtml(alt)}">
+    <figcaption><b>${escapeHtml(name)}</b><span>${uploadedMedia ? "Your uploaded photo" : "Selected sample photo"}</span></figcaption>
+    <div class="composer-photo-actions"><button class="btn btn-ghost btn-sm" type="button" data-photo-remove>Remove photo</button>
+      <button class="btn btn-ghost btn-sm" type="button" data-photo-replace>Replace photo</button></div></figure>`;
+}
+
+function ownerMatches(owner = draftOwner) {
+  return !!owner && isServerAuthenticated() && useCurrentUser().id === owner.id;
+}
+function draftSnapshot() {
+  return { text:postDraft, sport:postSport, photoKey:postPhoto, upload:uploadedMedia ? {
+    dataUrl:uploadedMedia.dataUrl, name:uploadedMedia.name, type:uploadedMedia.type || uploadedMedia.file?.type,
+    size:uploadedMedia.size ?? uploadedMedia.file?.size, file:uploadedMedia.file,
+  } : null };
+}
+function hasDraft() { return !!(postDraft || postPhoto || uploadedMedia || readingUpload || postSport !== "tennis"); }
+function saveStatusCopy() {
+  if (draftStatus === "saving") return "Saving draft on this device…";
+  if (draftStatus === "saved") return "Draft saved on this device for this account.";
+  if (draftStatus === "restored") return "Saved draft restored on this device.";
+  if (draftStatus === "partial") return uploadedMedia ? "Text and sport saved. This photo is kept in this tab only and may be lost on reload." : "Text and sport restored, but the saved photo could not be restored. Choose it again.";
+  if (draftStatus === "unavailable") return "Draft kept in this tab only. It may be lost when you close or reload.";
+  if (draftStatus === "load-unavailable") return "We couldn’t open your saved draft on this device. Retry before starting a new one.";
+  if (draftStatus === "clear-unavailable") return "Draft cleared in this tab. Device storage could not be fully cleared; an older copy may return after reload.";
+  if (draftStatus === "discarded") return "Draft discarded.";
+  return "Drafts are saved only on this device for this account.";
+}
+function syncDraftStatus(root = composerView?.root) {
+  if (!root) return;
+  const status = root.querySelector("[data-draft-status]");
+  if (status) status.textContent = saveStatusCopy();
+  const retry = root.querySelector("[data-draft-save-retry]");
+  if (retry) { retry.hidden = !["partial", "unavailable", "load-unavailable", "clear-unavailable"].includes(draftStatus); retry.textContent = draftStatus === "clear-unavailable" ? "Retry clearing saved draft" : draftStatus === "load-unavailable" ? "Retry opening saved draft" : "Retry saving draft"; }
+  const discard = root.querySelector("[data-draft-discard]");
+  if (discard) discard.disabled = !hasDraft();
+  const read = root.querySelector("[data-photo-read-status]");
+  if (read) { read.textContent = readingUpload ? "Opening image… Your current photo is kept until the replacement is ready." : ""; read.hidden = !readingUpload; }
+}
+async function persistDraft(root, freshRevision = true) {
+  if (!ownerMatches()) return;
+  const owner = draftOwner;
+  if (freshRevision || !draftRevision) draftRevision = createPostDraftRevision();
+  const revision = draftRevision;
+  draftStatus = "saving"; syncDraftStatus(root);
+  let result;
+  try { result = await savePostDraft(owner, draftSnapshot(), revision); }
+  catch (_) { result = {status:"unavailable"}; }
+  if (!ownerMatches(owner) || draftOwner?.id !== owner.id || draftRevision !== revision) return;
+  draftStatus = result.status || (result.ok ? "saved" : "unavailable"); syncDraftStatus(composerView?.root || root);
+}
+function resetDraftMemory() {
+  postDraft = ""; postPhoto = null; postSport = "tennis"; uploadedMedia = null;
+  uploadError = ""; postError = ""; postDraftInvalid = false;
+  readingUpload = false; uploadVersion++;
+}
+function restoreUploadFile(upload) {
+  if (upload.file) return upload.file;
+  const base64 = upload.dataUrl.split(",")[1];
+  const bytes = Uint8Array.from(atob(base64), character => character.charCodeAt(0));
+  return new File([bytes], upload.name, {type:upload.type});
+}
+function installLoadedDraft(loaded) {
+  const restored = loaded.draft || {};
+  postDraft = restored.text || "";
+  postSport = SPORTS.includes(restored.sport) ? restored.sport : "tennis";
+  postPhoto = PHOTO_KEYS.includes(restored.photoKey) ? restored.photoKey : null;
+  uploadedMedia = restored.upload || null;
+  if (uploadedMedia) postPhoto = null;
+  draftRevision = loaded.revision || null;
+  draftStatus = loaded.ok === false && !loaded.draft ? "load-unavailable"
+    : loaded.status === "saved" ? loaded.draft ? "restored" : "empty" : loaded.status || "empty";
 }
 
 function syncErrors(root) {
@@ -31,11 +117,13 @@ function syncErrors(root) {
   }
   const upload = root.querySelector("[data-photo-upload]");
   upload?.setAttribute("aria-invalid", String(!!uploadError));
-  if (uploadError) upload?.setAttribute("aria-describedby", "post-upload-error");
-  else upload?.removeAttribute("aria-describedby");
+  upload?.setAttribute("aria-describedby", uploadError ? "post-photo-help post-upload-error" : "post-photo-help");
   const text = root.querySelector("[data-post-input]");
   text?.setAttribute("aria-invalid", String(postDraftInvalid));
-  if (postDraftInvalid) text?.setAttribute("aria-describedby", "post-action-error");
+  const descriptions = new Set((text?.getAttribute?.("aria-describedby") || "").split(/\s+/).filter(Boolean));
+  descriptions.delete("post-action-error");
+  if (postDraftInvalid) descriptions.add("post-action-error");
+  if (descriptions.size) text?.setAttribute("aria-describedby", [...descriptions].join(" "));
   else text?.removeAttribute("aria-describedby");
   const action = root.querySelector("[data-post-submit]");
   if (postError) action?.setAttribute("aria-describedby", "post-action-error");
@@ -66,8 +154,42 @@ async function readImage(file) {
   return dataUrl;
 }
 
-export function renderCreate(outlet) {
+export async function renderCreate(outlet) {
   const user = useCurrentUser();
+  const visit = ++renderVersion;
+  if (!navigationListener && typeof window !== "undefined") {
+    window.addEventListener("k1nd:navigate", () => { composerFocus = null; });
+    document.addEventListener("focusin", event => {
+      if (event.target === document.body || event.target === document.documentElement) return;
+      if (composerView && !composerView.root.contains(event.target)) composerFocus = null;
+    });
+    navigationListener = true;
+  }
+
+  if (draftOwner?.id !== user.id || !isServerAuthenticated()) {
+    draftOwner = isServerAuthenticated() ? {id:user.id, authenticated:true, canPost:canPublish(user)} : null;
+    resetDraftMemory(); draftRevision = null; draftLoaded = false; draftLoad = null;
+    composerView = null; composerFocus = null; draftStatus = "empty"; publicationInFlight = false;
+  }
+  if (canPublish(user) && isServerAuthenticated()) {
+    if (!draftLoaded) {
+      const owner = draftOwner;
+      outlet.innerHTML = '<div class="create-wrap"><h1>Create a post</h1><p role="status">Opening your saved draft…</p></div>';
+      draftLoad ||= loadPostDraft(owner).catch(() => ({ok:false,status:"unavailable"}));
+      const loaded = await draftLoad;
+      if (visit !== renderVersion || !ownerMatches(owner) || current() !== "/create") return;
+      installLoadedDraft(loaded);
+      draftLoaded = true;
+    }
+    if (composerView?.ownerId === user.id && typeof outlet.replaceChildren === "function") {
+      if (!outlet.contains(composerView.root)) outlet.replaceChildren(composerView.root);
+      syncDraftStatus();
+      if (composerFocus?.ownerId === user.id && composerView.root.contains(composerFocus.node)) composerFocus.node.focus({preventScroll:true});
+      return;
+    }
+  } else {
+    composerView = null; composerFocus = null;
+  }
 
   let inner;
   if (canPublish(user)) inner = fullComposer(user);
@@ -82,7 +204,11 @@ export function renderCreate(outlet) {
       ${inner}
     </div>`;
 
-  if (canPublish(user)) attachComposer(outlet.querySelector(".create-wrap"), user);
+  if (canPublish(user)) {
+    const root = outlet.querySelector(".create-wrap");
+    composerView = {ownerId:user.id, root};
+    attachComposer(root, user);
+  }
 
 }
 
@@ -100,13 +226,18 @@ function fullComposer(user) {
         </div>
       </div>
       <div class="composer-meta-row"><label>Sport <select data-post-sport>${SPORTS.map((sp) => `<option value="${sp}" ${postSport === sp ? "selected" : ""}>${sp[0].toUpperCase()+sp.slice(1)}</option>`).join("")}</select></label></div>
+      <div class="composer-draft-state"><p data-draft-status role="status" aria-live="polite">${escapeHtml(saveStatusCopy())}</p>
+        <button class="btn btn-ghost btn-sm" type="button" data-draft-save-retry ${["partial", "unavailable"].includes(draftStatus) ? "" : "hidden"}>Retry saving draft</button>
+        <button class="btn btn-quiet btn-sm" type="button" data-draft-discard ${hasDraft() ? "" : "disabled"}>Discard draft</button></div>
       <textarea data-post-input aria-label="Write your post" aria-invalid="${postDraftInvalid}" ${postDraftInvalid ? 'aria-describedby="post-action-error"' : ""} placeholder="Share something about the match, athlete or moment…">${escapeHtml(postDraft)}</textarea>
       <div class="composer-photos">
         <span class="cp-label">${photoIcon()} Add a photo</span>
         <details class="composer-samples"><summary>Choose a sample photo</summary><div class="cp-thumbs">
           ${PHOTO_KEYS.map((k) => `<button type="button" class="cp-thumb ${postPhoto === k ? "sel" : ""}" data-photo="${k}" aria-pressed="${postPhoto === k}" aria-label="${PHOTO_LABELS[k]}"><img src="${DEMO_PHOTOS[k]}" alt="${PHOTO_ALTS[k]}"></button>`).join("")}
         </div></details>
-        <label class="composer-upload">${photoIcon()} Upload your own image<input type="file" accept="image/png,image/jpeg,image/webp,image/gif" data-photo-upload aria-invalid="${!!uploadError}" ${uploadError ? 'aria-describedby="post-upload-error"' : ""}></label>
+        <label class="composer-upload">${photoIcon()} ${uploadedMedia || postPhoto ? "Replace with your own image" : "Upload your own image"}<input type="file" accept="image/png,image/jpeg,image/webp,image/gif" data-photo-upload aria-label="Upload or replace photo" aria-invalid="${!!uploadError}" aria-describedby="post-photo-help${uploadError ? " post-upload-error" : ""}"></label>
+        <p class="composer-photo-help" id="post-photo-help">PNG, JPEG, WebP or GIF, up to 1.5 MB. One photo per post. Choosing a replacement keeps the current photo until the new one is ready.</p>
+        <p class="composer-photo-read" data-photo-read-status role="status" aria-live="polite" ${readingUpload ? "" : "hidden"}>${readingUpload ? "Opening image… Your current photo is kept until the replacement is ready." : ""}</p>
         <p class="action-error" id="post-upload-error" data-upload-error role="alert" aria-atomic="true" ${uploadError ? "" : "hidden"}>${escapeHtml(uploadError)}</p>
         <div class="composer-upload-preview" data-upload-preview>${uploadPreviewHtml()}</div>
       </div>
@@ -161,131 +292,193 @@ function observerState(signedIn) {
 
 function attachComposer(root, user) {
   if (!root) return;
+  const owner = draftOwner;
+  const sameOwner = () => ownerMatches(owner) && draftOwner?.id === owner.id;
+  const activeRoot = () => composerView?.ownerId === user.id ? composerView.root : root;
   const ta = root.querySelector("[data-post-input]");
   const btn = root.querySelector("[data-post-submit]");
   const sportSel = root.querySelector("[data-post-sport]");
-  if (sportSel) sportSel.addEventListener("change", () => { postSport = sportSel.value; setPostError(root); });
-  if (ta) {
-    attachLiveSafetyGuard(ta, {
-      onSafeInput: (value) => { postDraft = value; setPostError(root); },
-    });
-  }
+  const uploadInput = root.querySelector("[data-photo-upload]");
+  const uploadPreview = root.querySelector("[data-upload-preview]");
+  root.addEventListener("focusin", event => { composerFocus = {ownerId:user.id, node:event.target}; });
 
-  function showSelectedPhoto() {
-    root.querySelectorAll("[data-photo]").forEach((item) => {
+  function showSelectedPhoto(target = root) {
+    target.querySelectorAll("[data-photo]").forEach(item => {
       const selected = item.dataset.photo === postPhoto;
       item.classList.toggle("sel", selected);
       item.setAttribute("aria-pressed", String(selected));
     });
+    target.querySelector("[data-upload-preview]").innerHTML = uploadPreviewHtml();
+    syncDraftStatus(target);
   }
-
-  root.querySelectorAll("[data-photo]").forEach((th) => {
-    th.addEventListener("click", () => {
-      uploadVersion++;
-      readingUpload = false;
-      setUploadError(root);
-      setPostError(root);
-      const k = th.dataset.photo;
-      if (postPhoto === k) { postPhoto = null; }
-      else {
-        postPhoto = k;
-        uploadedMedia = null;
-        const input = root.querySelector("[data-photo-upload]");
-        if (input) input.value = "";
-        const preview = root.querySelector("[data-upload-preview]");
-        if (preview) preview.innerHTML = "";
-      }
-      showSelectedPhoto();
-    });
+  function showDraft() {
+    const target = activeRoot();
+    target.querySelector("[data-post-input]").value = postDraft;
+    target.querySelector("[data-post-sport]").value = postSport;
+    target.querySelector("[data-photo-upload]").value = "";
+    showSelectedPhoto(target); syncErrors(target);
+  }
+  function edited() {
+    setPostError(root);
+    void persistDraft(root);
+  }
+  if (sportSel) sportSel.addEventListener("change", () => { postSport = sportSel.value; edited(); });
+  if (ta) attachLiveSafetyGuard(ta, {
+    onSafeInput:value => { postDraft = value; edited(); },
   });
 
-  const uploadInput = root.querySelector("[data-photo-upload]");
-  const uploadPreview = root.querySelector("[data-upload-preview]");
-  let readingUpload = false;
+  async function discardDraft() {
+    if (!sameOwner()) return;
+    const expected = draftRevision;
+    uploadVersion++; readingUpload = false; syncDraftStatus(root);
+    let result;
+    try { result = await clearPostDraft(owner, expected || undefined); }
+    catch (_) { result = {ok:false,cleared:false}; }
+    if (!sameOwner() || draftRevision !== expected) return;
+    if (result.cleared) {
+      resetDraftMemory(); draftRevision = result.revision || null;
+      draftStatus = result.ok ? "discarded" : "clear-unavailable";
+      showDraft();
+      ta?.focus({preventScroll:true});
+    } else {
+      draftStatus = "unavailable";
+      setPostError(root, "We couldn’t discard the saved draft. Your current draft is still here. Try again.");
+    }
+    syncDraftStatus(root);
+  }
+  root.querySelector("[data-draft-discard]")?.addEventListener("click", discardDraft);
+  root.querySelector("[data-draft-save-retry]")?.addEventListener("click", async () => {
+    if (draftStatus === "clear-unavailable") return discardDraft();
+    if (draftStatus !== "load-unavailable") return persistDraft(root);
+    const expected = draftRevision;
+    let loaded;
+    try { loaded = await loadPostDraft(owner); }
+    catch (_) { loaded = {ok:false,status:"unavailable"}; }
+    if (!sameOwner() || draftRevision !== expected || hasDraft()) return;
+    installLoadedDraft(loaded); showDraft();
+  });
+
+  root.querySelectorAll("[data-photo]").forEach(th => {
+    th.addEventListener("click", () => {
+      if (!sameOwner()) return;
+      uploadVersion++; readingUpload = false;
+      postPhoto = postPhoto === th.dataset.photo ? null : th.dataset.photo;
+      uploadedMedia = null;
+      uploadInput.value = "";
+      setUploadError(root); showSelectedPhoto(); edited();
+    });
+  });
+  uploadPreview?.addEventListener("click", event => {
+    if (!sameOwner()) return;
+    if (event.target.closest("[data-photo-remove]")) {
+      uploadVersion++; readingUpload = false; postPhoto = null; uploadedMedia = null;
+      uploadInput.value = "";
+      setUploadError(root); showSelectedPhoto(); edited();
+      uploadInput.focus({preventScroll:true});
+    } else if (event.target.closest("[data-photo-replace]")) {
+      uploadInput.value = "";
+      uploadInput.click();
+    }
+  });
   uploadInput?.addEventListener("change", async () => {
+    if (!sameOwner()) return;
     const version = ++uploadVersion;
     const file = uploadInput.files?.[0];
     readingUpload = false;
-    if (!file) { uploadedMedia = null; uploadPreview.innerHTML = ""; setUploadError(root); setPostError(root); return; }
+    syncDraftStatus(root);
+    // A cancelled chooser is not a request to remove the current photo.
+    if (!file) { setUploadError(root); syncDraftStatus(root); return; }
     if (!IMAGE_TYPES.has(file.type)) { setUploadError(root, "Choose a PNG, JPEG, WebP or GIF image."); uploadInput.value = ""; return; }
     if (file.size > 1.5 * 1024 * 1024) { setUploadError(root, "Choose an image smaller than 1.5 MB."); uploadInput.value = ""; return; }
-    setUploadError(root);
-    readingUpload = true;
+    setUploadError(root); readingUpload = true; syncDraftStatus(root);
     try {
       const dataUrl = await readImage(file);
-      if (version !== uploadVersion) return;
+      if (!sameOwner() || version !== uploadVersion) return;
       postPhoto = null;
-      uploadedMedia = { file, dataUrl, name:file.name };
-      showSelectedPhoto();
-      uploadPreview.innerHTML = uploadPreviewHtml();
-      setPostError(root);
+      uploadedMedia = {file, dataUrl, name:file.name, type:file.type, size:file.size};
+      showSelectedPhoto(); edited();
     } catch (error) {
-      if (version !== uploadVersion) return;
+      if (!sameOwner() || version !== uploadVersion) return;
       uploadInput.value = "";
       setUploadError(root, error.message || "We couldn’t read this image. Try choosing it again.");
     } finally {
-      if (version === uploadVersion) readingUpload = false;
+      if (sameOwner() && version === uploadVersion) { readingUpload = false; syncDraftStatus(root); }
     }
   });
 
-  if (btn) btn.addEventListener("click", async () => {
+  async function completed(revision, destination, message) {
+    if (!sameOwner()) return;
+    let result;
+    try { result = await clearPostDraft(owner, revision); }
+    catch (_) { result = {ok:false,cleared:false}; }
+    if (!sameOwner()) return;
+    if (result.cleared && draftRevision === revision) {
+      resetDraftMemory(); draftRevision = result.revision || null;
+      draftStatus = result.ok ? "empty" : "clear-unavailable";
+      showDraft();
+      if (!result.ok) {
+        setPostError(activeRoot(), `${message} We couldn’t fully clear its saved copy. Retry clearing the saved draft before reloading.`);
+        return;
+      }
+      toast(message);
+      if (activeRoot().isConnected && current() === "/create") navigate(destination);
+    } else if (draftRevision === revision) {
+      draftStatus = "unavailable";
+      setPostError(activeRoot(), `${message} We couldn’t clear its saved draft. Discard it before starting another post.`);
+      syncDraftStatus(activeRoot());
+    } else {
+      toast(`${message} Your newer draft is still here.`);
+    }
+  }
+
+  btn?.addEventListener("click", async () => {
+    if (!sameOwner() || publicationInFlight) return;
     const text = ta ? ta.value : postDraft;
     if (readingUpload) { setPostError(root, "Wait for your image to finish opening, then try Publish again."); return; }
     if (!text.trim() && !postPhoto && !uploadedMedia) { setPostError(root, "Write something or add a photo first.", true); return; }
-    setPostError(root);
-    postDraft = text;
-    const selectedPhoto = postPhoto;
-    const selectedSport = postSport;
-    const selectedUpload = uploadedMedia;
-    const sameDraft = () => useCurrentUser().id === user.id && postDraft === text && postPhoto === selectedPhoto
-      && postSport === selectedSport && uploadedMedia === selectedUpload;
+    setPostError(root); postDraft = text;
+    if (!draftRevision) await persistDraft(root);
+    if (!sameOwner()) return;
+    const selectedPhoto = postPhoto, selectedSport = postSport, selectedUpload = uploadedMedia;
+    const selectedRevision = draftRevision;
+    const sameDraft = () => sameOwner() && draftRevision === selectedRevision;
     const caption = text.trim() || "📷";
-    btn.disabled = true;
-    btn.textContent = "Checking…";
+    let completion;
+    publicationInFlight = true; btn.disabled = true; btn.textContent = "Checking…";
     try {
-      const imageAnalysis = selectedUpload ? await analyseUploadedMedia(selectedUpload.file, caption) : analysePhoto(selectedPhoto, caption);
+      const file = selectedUpload ? restoreUploadFile(selectedUpload) : null;
+      const imageAnalysis = file ? await analyseUploadedMedia(file, caption) : analysePhoto(selectedPhoto, caption);
+      if (!sameOwner()) return;
       await submitWithModeration({
-        user, contentType: "post", text: caption, sport:selectedSport,
-        imageUrl: selectedUpload?.dataUrl || (selectedPhoto ? DEMO_PHOTOS[selectedPhoto] : undefined),
-        imageAlt: selectedUpload ? `User uploaded image: ${selectedUpload.name}` : (selectedPhoto ? PHOTO_ALTS[selectedPhoto] : undefined),
-        photoKey: selectedPhoto,
-        imageAnalysis,
-        guardIncident: getLiveGuardIncident(ta),
-        onActionError: (message) => { if (sameDraft()) setPostError(root, message); },
-        onPublish: (finalText, meta = {}) => {
+        user, contentType:"post", text:caption, sport:selectedSport,
+        imageUrl:selectedUpload?.dataUrl || (selectedPhoto ? DEMO_PHOTOS[selectedPhoto] : undefined),
+        imageAlt:selectedUpload ? `User uploaded image: ${selectedUpload.name}` : (selectedPhoto ? PHOTO_ALTS[selectedPhoto] : undefined),
+        photoKey:selectedPhoto, imageAnalysis, guardIncident:getLiveGuardIncident(ta),
+        onActionError:message => { if (sameDraft()) setPostError(activeRoot(), message); },
+        onPublish:(finalText, meta = {}) => {
+          if (!sameOwner()) return;
           const saved = addPost(user, finalText, {
-            sport: postSport,
-            moderationStatus: meta.status || "clean",
-            imageUrl: selectedUpload?.dataUrl || (selectedPhoto ? DEMO_PHOTOS[selectedPhoto] : undefined),
-            imageAlt: selectedUpload ? `User uploaded image: ${selectedUpload.name}` : (selectedPhoto ? PHOTO_ALTS[selectedPhoto] : undefined),
-            photoKey: selectedPhoto,
-            imageAnalysis,
-            intervention:meta.intervention,
-            serverReceipt:meta.serverReceipt,
+            sport:selectedSport, moderationStatus:meta.status || "clean",
+            imageUrl:selectedUpload?.dataUrl || (selectedPhoto ? DEMO_PHOTOS[selectedPhoto] : undefined),
+            imageAlt:selectedUpload ? `User uploaded image: ${selectedUpload.name}` : (selectedPhoto ? PHOTO_ALTS[selectedPhoto] : undefined),
+            photoKey:selectedPhoto, imageAnalysis, intervention:meta.intervention, serverReceipt:meta.serverReceipt,
           });
-          if (!saved.ok) { if (sameDraft()) setPostError(root, "We couldn’t confirm this post in the feed. Your draft is still here."); return; }
-          postDraft = ""; postPhoto = null; postSport = "tennis"; uploadedMedia = null;
-          setUploadError(root); setPostError(root);
-          toast("Posted to the feed");
-          navigate("/feed");
+          if (!saved.ok) { if (sameDraft()) setPostError(activeRoot(), "We couldn’t confirm this post in the feed. Your draft is still here."); return; }
+          completion = completed(selectedRevision, "/feed", "Posted to the feed.");
+          return completion;
         },
-        onEditRequest: () => { if (ta) ta.focus(); },
-        onReviewSubmitted: (submission) => {
-          if (useCurrentUser().id !== user.id) return;
-          setPostError(root);
-          if (postDraft === text && postPhoto === selectedPhoto && postSport === selectedSport && uploadedMedia === selectedUpload) {
-            postDraft = ""; postPhoto = null; postSport = "tennis"; uploadedMedia = null;
-            if (root.isConnected) navigate(`/submissions?sent=${encodeURIComponent(submission.id)}`);
-          } else {
-            toast("Post sent for review. Track it in My submissions.");
-          }
+        onEditRequest:() => { if (sameOwner() && ta?.isConnected) ta.focus({preventScroll:true}); },
+        onReviewSubmitted:submission => {
+          completion = completed(selectedRevision, `/submissions?sent=${encodeURIComponent(submission.id)}`, "Post sent for review.");
+          return completion;
         },
       });
-    } catch {
-      if (sameDraft()) setPostError(root, "We couldn’t finish the check. Your draft is still here. Try Publish again.");
+      if (completion) await completion;
+    } catch (_) {
+      if (sameDraft()) setPostError(activeRoot(), "We couldn’t finish the check. Your draft is still here. Try Publish again.");
     } finally {
-      btn.disabled = false;
-      btn.textContent = "Publish";
+      if (sameOwner()) { publicationInFlight = false; btn.disabled = false; btn.textContent = "Publish"; }
     }
   });
+  showSelectedPhoto(); syncDraftStatus(root);
 }

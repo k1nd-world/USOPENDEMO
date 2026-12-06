@@ -593,6 +593,28 @@ body.public-experience-active {
 .action-error p { margin: 0; }
 .action-error .btn { min-height: 44px; margin-top: 6px; }
 .action-error[hidden], .action-error [hidden] { display: none; }
+.create-wrap .composer-draft-state { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 12px 0; padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--soft); }
+.create-wrap .composer-draft-state p { flex: 1 1 260px; margin: 0; font-size: .86rem; line-height: 1.45; }
+.create-wrap .composer-draft-state .btn { min-height: 44px; }
+.create-wrap .composer-photo-help, .create-wrap .composer-photo-read { margin: 8px 0; color: var(--muted); font-size: .86rem; line-height: 1.5; }
+.create-wrap .composer-current-photo { display: grid; grid-template-columns: 100px minmax(0, 1fr); align-items: center; gap: 12px; width: 100%; margin: 0; padding: 12px; border: 1px solid var(--line); border-radius: 9px; background: white; }
+.create-wrap .composer-current-photo > img { width: 100%; height: 80px; object-fit: cover; border-radius: 6px; }
+.create-wrap .composer-current-photo figcaption { display: grid; gap: 4px; min-width: 0; overflow-wrap: anywhere; }
+.create-wrap .composer-current-photo figcaption span { color: var(--muted); font-size: .84rem; }
+.create-wrap .composer-photo-actions { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 8px; }
+.create-wrap .composer-photo-actions .btn { min-height: 44px; }
+.create-wrap .composer-upload { min-height: 44px; line-height: 1.4; }
+.create-wrap .composer-upload:focus-within { outline: 3px solid var(--brand-accent-ink); outline-offset: 3px; }
+.create-wrap .composer-samples summary { display: flex; align-items: center; min-height: 44px; }
+.create-wrap [data-draft-save-retry][hidden], .create-wrap [data-photo-read-status][hidden] { display: none; }
+@media (max-width: 720px) {
+  .create-wrap .composer textarea { font-size: 1rem; }
+  .create-wrap .composer-foot { flex-wrap: wrap; }
+  .create-wrap .composer-foot .hint { flex: 1 1 100%; }
+  .create-wrap .composer-foot [data-post-submit] { min-height: 44px; }
+  .create-wrap .composer-current-photo { grid-template-columns: 84px minmax(0, 1fr); padding: 10px; }
+  .create-wrap .composer-photo-actions .btn { flex: 1 1 auto; }
+}
 
 /* Matchday keeps a short reading area and a direct route to composing on phones. */
 .matchday-phone-jump, .matchday-reaction-heading { display: none; }
