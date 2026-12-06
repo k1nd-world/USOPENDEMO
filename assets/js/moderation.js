@@ -431,6 +431,9 @@ const GAMBLING_ATTACK = [
   /\b(?:you|u|he|she|they)\s+(?:owe|owes)\s+me\s+(?:money|cash|\d+)\b/,
   /\bcost\s+me\s+(?:£|\$|€)?\s*\d+\b/,
 ];
+// An attributed quotation consisting solely of the reported words is not
+// the author's allegation. Further claims or endorsements still enter review.
+const REPORTED_BRIBERY_QUOTE = /^(?:the (?:[\p{L}-]+ ){0,2}report quoted|(?:i(?: am|[’']m) reporting|please stop repeating)(?: this (?:message|claim))?)[\s:]+(?:"[^"]+"|“[^”]+”|‘[^’]+’|'[^']+')[.!?]*$/iu;
 const INTEGRITY_ALLEGATION = [
   /\b(?:fixed|fixing|threw|throwing|rigged|rigging)\s+(?:the|that|this|a)?\s*(?:match|game|set|point)\b/,
   /\b(?:decision|call|line\s+call|result|match|game|set|point)\s+(?:looked|was|is|seems?)\s+(?:fixed|rigged|corrupt)\b/,
@@ -886,7 +889,8 @@ function moderateContentBase(text) {
     return review("coordinated_harassment", "Coordinated targeting / pile-on", reviewRewrite("coordinated_harassment"));
   if (GAMBLING_ATTACK.some((re) => re.test(norm)))
     return review("gambling_attack", "Gambling-linked targeted abuse", reviewRewrite("gambling_attack"));
-  if (INTEGRITY_ALLEGATION.some((re) => re.test(norm)))
+  if (INTEGRITY_ALLEGATION.some((re) => re.test(norm)) &&
+      !(/\bbribe\b/.test(norm) && REPORTED_BRIBERY_QUOTE.test(original.trim())))
     return review("integrity_allegation", "Serious unverified integrity allegation", reviewRewrite("integrity_allegation"));
   if (SERIOUS_ALLEGATION.some((re) => re.test(norm)))
     return review("serious_allegation", "Serious unverified allegation", reviewRewrite("serious_allegation"));

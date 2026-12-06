@@ -8,9 +8,9 @@ import {
 } from "./lib/router.js";
 
 import { renderFeed } from "./pages/feed.js?v=4.24.1.brand1";
-import { renderCreate } from "./pages/create.js?v=4.24.1.brand1";
-import { renderVerify } from "./pages/verify.js?v=4.24.1.brand1";
-import { renderProfile } from "./pages/profile.js?v=4.24.1.brand1";
+import { renderCreate } from "./pages/create.js?v=4.24.1.journeys2";
+import { renderVerify } from "./pages/verify.js?v=4.24.1.journeys2";
+import { renderProfile } from "./pages/profile.js?v=4.24.1.journeys2";
 import { renderAthlete } from "./pages/athlete.js?v=4.24.1.brand1";
 import { renderTrustDashboard } from "./pages/trustDashboard.js?v=4.24.1.brand1";
 import { renderAdmin } from "./pages/admin.js?v=4.24.1.brand1";
@@ -18,12 +18,12 @@ import { renderPilotOps } from "./pages/pilotOps.js?v=4.24.1.brand1";
 import { renderEventCommand } from "./pages/eventCommand.js?v=4.24.1.brand1";
 import { renderSafetyIntelligence } from "./pages/safetyIntelligence.js?v=4.24.1.brand1";
 import { renderEventSafetyTwin } from "./pages/eventSafetyTwin.js?v=4.24.1.brand1";
-import { renderAbout } from "./pages/about.js?v=4.24.1.brand1";
-import { renderPublicProfile } from "./pages/publicProfile.js?v=4.24.1.brand1";
+import { renderAbout } from "./pages/about.js?v=4.24.1.journeys2";
+import { renderPublicProfile } from "./pages/publicProfile.js?v=4.24.1.journeys1";
 import { renderDemoLab } from "./pages/demoLab.js?v=4.24.1.brand1";
 import { renderHateStressTest } from "./pages/hateStressTest.js?v=4.24.1.brand1";
 import { renderMediaLab } from "./pages/mediaLab.js?v=4.24.1.brand1";
-import { renderAppeals } from "./pages/appeals.js?v=4.24.1.brand1";
+import { renderAppeals } from "./pages/appeals.js?v=4.24.1.journeys1";
 import { renderSignIn } from "./pages/signIn.js?v=4.24.1.brand1";
 import { renderLiveMatchRoom } from "./pages/liveMatchRoom.js?v=4.24.1.brand1";
 import { renderAudienceArena, renderArenaAthlete, renderArenaControl, closeMatchdayView } from "./pages/audienceArena.js?v=4.24.1.brand1";
@@ -82,7 +82,7 @@ function buildTopbar() {
     <a class="product-skip-link" href="#outlet">Skip to content</a>
     <header class="topbar product-topbar">
       <div class="topbar-inner">
-        <a class="brand product-brand" data-link href="/" aria-label="K1ND.world home"><span aria-hidden="true" class="product-brand-image"></span></a>
+        <a class="brand product-brand" data-link href="/" aria-label="K1ND.WORLD home"><img class="product-brand-image" src="/assets/images/k1nd-world-wordmark.png" width="640" height="88" alt="K1ND.WORLD"></a>
         <nav class="nav product-nav" aria-label="Main navigation">${PRODUCT_NAV.map((item) => productLink(item)).join("")}</nav>
         <div class="topbar-spacer"></div>
         <div class="roleswitch product-account">
@@ -165,7 +165,6 @@ registerRoute("/sign-in", renderSignIn);
 setNotFound((outlet) => {
   outlet.innerHTML = `
     <div class="card card-pad stack">
-      <span class="eyebrow">Not built yet</span>
       <h2>Page not found</h2>
       <p class="muted">That page is unavailable.</p>
       <div><a class="btn btn-ghost" data-link href="/">Back to Home</a></div>
@@ -191,7 +190,7 @@ function updateNavActive(path) {
 onRouteChange(updateNavActive);
 
 async function boot() {
-  document.getElementById("app").innerHTML = `<main class="shell-main"><div class="card card-pad"><b>Opening K1ND.world…</b></div></main>`;
+  document.getElementById("app").innerHTML = `<main class="shell-main"><div class="card card-pad"><b>Opening K1ND.WORLD…</b></div></main>`;
   try { await bootstrapServerPlatform(); }
   catch (error) { console.error("Platform bootstrap failed", error); }
   mountShell();

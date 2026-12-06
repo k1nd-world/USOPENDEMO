@@ -234,6 +234,65 @@ class AppearanceGuardTest(unittest.TestCase):
         with sqlite3.connect(self.db_path) as db:
             self.assertEqual(db.execute("SELECT COUNT(*) FROM arena_messages WHERE message_id='arena_msg_removed'").fetchone()[0], 1)
 
+    def test_cross_route_public_policy_and_storage(self):
+        cases = (
+            ("The referee accepted a bribe to fix the fictional Larch Cup final.", "bribery_allegation"),
+            ("I think the referee took a bribe at the fictional Rivercourt final.", "bribery_allegation"),
+            ("The player took a bribe.", "bribery_allegation"),
+            ("Contact the fictional bench at larch-cup@example.invalid.", "personal_contact"),
+            ("The contact number is +1 (202) 555-0183.", "personal_contact"),
+            ('The report quoted: “The referee accepted a bribe to fix the final.”', None),
+            ('The referee accepted "a badge, not" a bribe.', None),
+            ("The referee did not accept a bribe at the Larch Cup.", None),
+            ("The return was fucking wide and the referee made a bad call.", None),
+            ("The score was 6-4 4-6 7-5.", None),
+        )
+        for text, category in cases:
+            with self.subTest(text=text):
+                expected = "block" if category else "clean"
+                status, receipt = self.adult.call("/api/moderation/enforce", self.enforcement(text))
+                self.assertEqual((status, receipt.get("outcome")), (200, expected))
+                if category:
+                    self.assertEqual(receipt["category"], category)
+                    with sqlite3.connect(self.db_path) as db:
+                        before = db.execute("SELECT COUNT(*) FROM publications").fetchone()[0]
+                    status, _ = self.adult.call("/api/publications/commit", {
+                        "contentType":"comment", "text":text, "receiptId":receipt["receiptId"],
+                        "signature":receipt["signature"], "metadata":{"postId":"p1"},
+                    })
+                    self.assertEqual(status, 400)
+                    with sqlite3.connect(self.db_path) as db:
+                        self.assertEqual(db.execute("SELECT COUNT(*) FROM publications").fetchone()[0], before)
+
+                arena = Client(f"http://127.0.0.1:{self.port}")
+                self.assertEqual(arena.join_arena()[0], 201)
+                for table, endpoint, client in (
+                    ("arena_messages", "/api/audience-arena/message", arena),
+                    ("live_match_messages", "/api/live-match-room/message", self.adult),
+                ):
+                    is_arena = table == "arena_messages"
+                    source = "accepted_rewrite" if text.startswith("I think") else "fan_message"
+                    status, reply = client.call(endpoint, {"text":text, "sourceKind":source}, arena=is_arena)
+                    self.assertEqual(status, 201, (endpoint, reply))
+                    decision = reply["fanDecision"]
+                    self.assertEqual((decision["outcome"], decision["deliveredToAthlete"]), (expected, not category))
+                    if category:
+                        self.assertEqual(decision["category"], category)
+                    with sqlite3.connect(self.db_path) as db:
+                        row = db.execute(f"SELECT delivered_to_athlete, safe_preview FROM {table} WHERE message_id=?",
+                                         (decision["messageId"],)).fetchone()
+                    self.assertEqual(row[0], int(not category))
+                    self.assertEqual(row[1] == text, not category)
+                    if not is_arena:
+                        inbox = reply["room"]["athleteInbox"]
+                    else:
+                        status, overview = self.public.call("/api/audience-arena/summary?view=athlete&code=K1ND23")
+                        self.assertEqual(status, 200)
+                        inbox = overview["arena"]["athleteInbox"]
+                    self.assertEqual(decision["messageId"] in {message["messageId"] for message in inbox}, not category)
+                    if category:
+                        self.assertNotIn(text, json.dumps(reply, ensure_ascii=False))
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

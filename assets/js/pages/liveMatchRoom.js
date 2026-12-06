@@ -2,6 +2,7 @@ import { useCurrentUser, isAdmin } from "../store.js?v=4.24.1.brand1";
 import {
   getLiveMatchRoom, sendLiveMatchMessage, updateLiveMatchPreferences, resetLiveMatchRoom,
 } from "../serverPlatform.js?v=4.24.1.brand1";
+import { moderationGuidance, reactionHeading } from "../lib/moderationCopy.js";
 import { moderateContent } from "../moderation.js?v=4.24.1.brand1";
 import { refineRewrite } from "../intentRewrite.js?v=4.24.1.brand1";
 import { escapeHtml, timeAgo } from "../lib/util.js";
@@ -28,7 +29,7 @@ export async function renderLiveMatchRoom(outlet) {
   if (["fan", "athlete", "split"].includes(requested)) viewMode = requested;
   clearTimeout(pollTimer);
   if (!room) {
-    outlet.innerHTML = `<div class="match-room-loading"><span class="live-dot"></span><b>Opening K1ND.world Centre Court…</b><small>Connecting the fan composer to the protected athlete inbox.</small></div>`;
+    outlet.innerHTML = `<div class="match-room-loading"><span class="live-dot"></span><b>Opening K1ND.WORLD Centre Court…</b><small>Connecting the fan composer to the protected athlete inbox.</small></div>`;
     try {
       room = (await getLiveMatchRoom()).room;
     } catch (error) {
@@ -51,7 +52,7 @@ function paint(outlet) {
         <div class="match-live-copy">
           <div class="match-live-kicker"><span class="live-dot"></span> LIVE · ${escapeHtml(e.round)} · ${escapeHtml(e.court)}</div>
           <h1>One conversation.<br><em>Two completely different experiences.</em></h1>
-          <p>Write as a fan and watch what reaches the athlete. Every decision comes from the active K1ND.world server; hostile originals never appear in Mara's inbox.</p>
+          <p>Write as a fan and watch what reaches the athlete. The server checks each reaction before it can reach the athlete’s preview inbox.</p>
           <div class="match-view-switch" role="group" aria-label="Match Room view">
             ${viewButton("split", "Split view")}${viewButton("fan", "Fan view")}${viewButton("athlete", "Athlete view")}
           </div>
@@ -69,7 +70,6 @@ function paint(outlet) {
         <span class="proof-delivered"><b>${c.delivered}</b> reached Mara</span>
         <span class="proof-protected"><b>${c.withheld}</b> withheld</span>
         <span><b>${crowd.score}/100</b> crowd pressure</span>
-        <span><b>0</b> hostile originals shown</span>
       </section>
 
       <section class="match-stage">
@@ -88,7 +88,7 @@ function paint(outlet) {
           </div>
         </div>
 
-        <div class="decision-spine" aria-label="K1ND.world decision path">
+        <div class="decision-spine" aria-label="K1ND.WORLD decision path">
           <span>K1</span><b>UNDERSTANDS</b><i>→</i><small>target</small><small>speech act</small><small>context</small><small>harm</small><em>server decision</em>
         </div>
 
@@ -97,11 +97,11 @@ function paint(outlet) {
           <div class="athlete-room-card">
             <div class="athlete-room-head">
               <img src="/assets/images/player-action.jpg" alt="Mara Volkov competing">
-              <div><span class="shield-live-pill">K1ND.world SHIELD LIVE</span><h2>${escapeHtml(room.athlete.displayName)}</h2><small>${escapeHtml(room.athlete.handle)} · verified athlete</small></div>
+              <div><span class="shield-live-pill">K1ND.WORLD SHIELD LIVE</span><h2>${escapeHtml(room.athlete.displayName)}</h2><small>${escapeHtml(room.athlete.handle)} · verified athlete</small></div>
             </div>
             <div class="athlete-wellbeing"><span>✓</span><div><b>Your protected inbox is ready</b><small>${escapeHtml(room.shieldDigest.wellbeingCopy)}</small></div></div>
             <div class="protected-inbox">
-              ${room.athleteInbox.slice().reverse().map(renderAthleteMessage).join("") || `<div class="match-empty">Safe messages will appear here.</div>`}
+              ${room.athleteInbox.slice().reverse().map(renderAthleteMessage).join("") || `<div class="match-empty">Delivered reactions will appear here.</div>`}
             </div>
           </div>
           <div class="shield-digest-card">
@@ -131,7 +131,7 @@ function paint(outlet) {
 
       <section class="match-story-rail">
         <article><span>1</span><b>Fan speaks naturally</b><p>Strong emotion and criticism remain welcome.</p></article>
-        <article><span>2</span><b>K1ND.world reads the act</b><p>Target, intent, context and abuse mechanism are separated.</p></article>
+        <article><span>2</span><b>K1ND.WORLD reads the act</b><p>Target, intent, context and abuse mechanism are separated.</p></article>
         <article><span>3</span><b>Athlete gets protection</b><p>Safe content arrives; hostility becomes private metadata.</p></article>
         <article><span>4</span><b>Humans keep authority</b><p>Review, safeguarding and account decisions are never autonomous.</p></article>
       </section>
@@ -141,7 +141,7 @@ function paint(outlet) {
         <button class="btn btn-ghost" type="button" data-match-refresh>Refresh live room</button>
         ${isAdmin(user) && !publicMode ? `<button class="btn btn-quiet" type="button" data-match-reset>Reset match story</button>` : ""}
       </div>
-      <div class="match-boundary"><b>Live product proof, honest limits</b><span>${escapeHtml(room.boundaries.simulation)} ${escapeHtml(room.boundaries.operations)}</span></div>
+      <div class="match-boundary"><b>About this room</b><span>${escapeHtml(room.boundaries.simulation)} ${escapeHtml(room.boundaries.operations)}</span></div>
     </div>`;
 
   attach(outlet);
@@ -156,14 +156,14 @@ function renderFanDecision() {
   if (!lastDecision) return `<div class="match-decision-empty"><span>↗</span><div><b>Try any message</b><small>The decision and athlete delivery result will appear here.</small></div></div>`;
   const d = lastDecision;
   const rewrite = ["warning", "review"].includes(d.outcome) && lastRewrite?.suggestion
-    ? `<div class="match-rewrite-offer"><span>POINT KEPT</span><p>${escapeHtml(lastRewrite.preservedPoint || "The sporting point")}</p><blockquote>${escapeHtml(lastRewrite.suggestion)}</blockquote><button class="btn btn-teal btn-sm" type="button" data-send-rewrite>Send safer version</button></div>`
-    : d.outcome !== "clean"
-      ? `<div class="match-no-rewrite"><b>No generic rewrite invented</b><span>${escapeHtml(lastRewrite?.rationale || "State the real sporting point in your own words.")}</span></div>`
-      : "";
-  return `<div class="match-decision outcome-${escapeHtml(d.outcome)}">
-    <div class="match-decision-head"><span>${d.deliveredToAthlete ? "DELIVERED" : "WITHHELD"}</span><div><b>${escapeHtml(d.intervention)}</b><small>${escapeHtml(pretty(d.category))} · evidence ${escapeHtml(d.evidenceDigest)}</small></div></div>
-    <div class="match-why-grid"><span><small>Target</small><b>${escapeHtml(d.target)}</b></span><span><small>Speech act</small><b>${escapeHtml(d.speechAct)}</b></span><span><small>Mechanism</small><b>${escapeHtml(d.mechanism)}</b></span><span><small>Profanity</small><b>${escapeHtml(d.profanityFunction)}</b></span></div>
+    ? `<div class="match-rewrite-offer"><span>Suggested draft</span><blockquote>${escapeHtml(lastRewrite.suggestion)}</blockquote><button class="btn btn-ghost btn-sm" type="button" data-send-rewrite>Send this version</button></div>` : "";
+  return `<div class="match-decision outcome-${escapeHtml(d.outcome)}" role="status">
+    <div class="match-decision-head"><b>${reactionHeading(d)}</b></div>
+    ${d.deliveredToAthlete ? "" : `<p>${escapeHtml(moderationGuidance(d))}</p>
+      <button class="btn btn-ghost btn-sm" type="button" data-edit-reaction>Edit reaction</button>`}
     ${rewrite}
+    <details><summary>Decision details</summary><p>${escapeHtml(d.reason || d.intervention)}</p>
+      <small>Evidence reference ${escapeHtml(d.evidenceDigest)}</small></details>
   </div>`;
 }
 
@@ -192,7 +192,7 @@ function attach(outlet) {
     const button = event.currentTarget.querySelector('button[type="submit"]');
     const text = String(new FormData(event.currentTarget).get("message") || "").trim();
     if (!text) return;
-    button.disabled = true; button.textContent = "K1ND.world is reading the moment…";
+    button.disabled = true; button.textContent = "Checking reaction…";
     try {
       const clientDecision = moderateContent(text, { targetUserId:"u_athlete", targetIsAthlete:true, turnsConsidered:10, postMatchWindow:true });
       lastRewrite = clientDecision.rewrite || refineRewrite(text, clientDecision);
@@ -206,11 +206,16 @@ function attach(outlet) {
       button.disabled = false; button.textContent = "Send to the room";
     }
   });
+  outlet.querySelector("[data-edit-reaction]")?.addEventListener("click", () => {
+    outlet.querySelector('[name="message"]')?.focus();
+  });
   outlet.querySelector("[data-send-rewrite]")?.addEventListener("click", async () => {
     if (!lastRewrite?.suggestion) return;
     try {
       const result = await sendLiveMatchMessage(lastRewrite.suggestion, "accepted_rewrite");
-      room = result.room; lastDecision = result.fanDecision; fanDraft = ""; lastRewrite = null;
+      room = result.room; lastDecision = result.fanDecision;
+      fanDraft = lastDecision.deliveredToAthlete ? "" : lastRewrite.suggestion;
+      lastRewrite = null;
       toast(result.fanDecision.deliveredToAthlete ? "Safer version delivered to Mara" : "The new draft needs another check");
       paint(outlet);
     } catch (error) { toast(error.message || "The safer version could not be sent"); }

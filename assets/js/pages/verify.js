@@ -23,6 +23,15 @@ export function renderVerify(outlet) { paint(outlet); }
 
 function paint(outlet) {
   const user = useCurrentUser();
+  if (user.personalProfile) {
+    outlet.innerHTML = `<section class="product-access-card"><span class="eyebrow">Account access</span>
+      <h1>Your profile has browsing access</h1>
+      <p>You can browse the feed, follow people and like posts. Commenting and posting are limited to designated preview accounts.</p>
+      <p>Verification is simulated on the supplied sample accounts.</p>
+      <div class="row gap-12 wrap"><a class="btn btn-teal" data-link href="/feed">Browse the feed</a>
+      <a class="btn btn-ghost" data-link href="/profile">View my profile</a></div></section>`;
+    return;
+  }
   const status = user.verificationStatus;
   const publicMode = isPublicExperience();
   let body;
@@ -39,11 +48,11 @@ function paint(outlet) {
 
   outlet.innerHTML = `
     <div class="verify-wrap">
-      <div class="page-head"><div><span class="eyebrow">Private verification. Public confidence.</span><h1>Get verified</h1></div></div>
-      <div class="product-preview-disclosure">${sealSvg(15)} Verification is simulated in this preview. Do not enter real identity documents or biometric information.</div>
+      <div class="page-head"><div><h1>Account verification</h1></div></div>
+      <div class="product-preview-disclosure">${sealSvg(15)} Verification is simulated in this preview. Keep real ID documents and biometric information private.</div>
       <div class="verification-privacy-strip">
-        <div><span class="mini-kicker">What the community sees</span><b>@${escapeHtml(user.handle || user.id)} · Verified</b><span>A public verification signal — never your passport, driving licence or selfie.</span></div>
-        <div><span class="mini-kicker">What stays private</span><b>Verification provider + K1ND.world identity layer</b><span>${publicMode ? "The planned verification flow will keep identity documents out of public profiles." : "Production architecture would retain only the data and references required for identity assurance, policy and accountability."}</span></div>
+        <div><span class="mini-kicker">What the community sees</span><b>@${escapeHtml(user.handle || user.id)}</b><span>Your handle and public account status.</span></div>
+        <div><span class="mini-kicker">What stays private</span><b>Identity documents</b><span>${publicMode ? "This preview does not collect identity documents." : "Production architecture would retain only the data and references required for identity assurance, policy and accountability."}</span></div>
       </div>
       ${body}
       ${isAdmin(user) && !publicMode ? adminOverride() : ""}
@@ -55,9 +64,9 @@ function paint(outlet) {
 function publicVerificationStart() {
   return `<div class="result-panel">
     <div class="big-seal">${sealSvg(64)}</div>
-    <span class="status-pill">Identity verification</span>
-    <h2>Verify once. Participate with confidence.</h2>
-    <p class="status-line">The planned app will use a specialist identity partner to verify participation. Your public profile will show your verification status.</p>
+    <span class="status-pill">Unverified</span>
+    <h2>Browse the feed</h2>
+    <p class="status-line">You can read posts with this account. Posting and commenting require the appropriate preview role.</p>
     <div class="result-cta"><a class="btn btn-teal" data-link href="/feed">Return to the feed</a></div>
   </div>`;
 }
@@ -79,14 +88,14 @@ function wizardPanel(user) {
     card = `
       <span class="step-eyebrow">Step 1 of 5</span>
       <h2>Create account / sign in</h2>
-      <p class="step-desc">You're signed in as a demo user. In production this is your real K1ND.world account.</p>
+      <p class="step-desc">You're signed in as a demo user. In production this is your real K1ND.WORLD account.</p>
       <div class="fake-field"><span>${escapeHtml(user.displayName)}</span><span class="tag">demo account</span></div>
       <div class="step-actions"><button class="btn btn-teal" data-next>Continue</button></div>`;
   } else if (step === 1) {
     card = `
       <span class="step-eyebrow">Step 2 of 5</span>
       <h2>Confirm email</h2>
-      <p class="step-desc">We've sent a 6-digit code to your email (simulated).</p>
+      <p class="step-desc">Use the example code for this simulated check. No email is sent.</p>
       <div class="fake-field"><span>demo@k1nd.world</span><span class="tag">placeholder</span></div>
       <div class="fake-field"><span>Code: 1 2 3 4 5 6</span><span class="tag">pre-filled</span></div>
       <div class="step-actions"><button class="btn btn-teal" data-next>Confirm email</button></div>`;
@@ -110,7 +119,7 @@ function wizardPanel(user) {
       <span class="step-eyebrow">Step 5 of 5</span>
       <h2>ID + biometric provider</h2>
       <p class="step-desc">In the intended production flow, a specialist identity provider matches government ID to the liveness check and returns a verification decision.</p>
-      <div class="provider-note">🔌 Integration seam — a production provider such as <b>Veriff / Sumsub / Persona</b> would run this step. Sensitive ID material would not be displayed on the public K1ND.world profile.</div>
+      <div class="provider-note">🔌 Integration seam — a production provider such as <b>Veriff / Sumsub / Persona</b> would run this step. Sensitive ID material would not be displayed on the public K1ND.WORLD profile.</div>
       <div class="step-actions"><button class="btn btn-teal" data-next>Run ID check</button></div>`;
   } else {
     // outcome chooser (simulated result)
@@ -136,11 +145,11 @@ function verifiedPanel(user, publicMode) {
     <div class="result-panel">
       <div class="big-seal">${sealSvg(64)}</div>
       <span class="status-pill ok">${sealSvg(14)} ${u18 ? "Verified U18" : "Verified Adult"}</span>
-      <h2>You're verified${u18 ? " (youth-safe)" : ""}</h2>
+      <h2>Your preview account is verified</h2>
       <p class="status-line">
         ${u18
-          ? `You have restricted, youth-safe access. You can comment; posting stays limited${publicMode ? "." : " and parental-safety controls are represented in the demo."}`
-          : "There's now a real, verified identity behind your voice. You can comment, and posting opens by invitation to trusted members."}
+          ? `Your preview account can comment. Posting is restricted for this role.`
+          : "Your preview account can comment. Only designated preview accounts can start posts."}
       </p>
       <div class="result-cta">
         <a class="btn btn-teal" data-link href="/feed">Go to the feed</a>
@@ -156,7 +165,7 @@ function pendingPanel(publicMode) {
       <div class="big-seal">${sealSvg(64)}</div>
       <span class="status-pill warn">⏳ Needs manual review</span>
       <h2>Your verification is under review</h2>
-      <p class="status-line">A moderator will review your submission. In the meantime you can browse and like, but not yet comment or post.</p>
+      <p class="status-line">This preview account is marked pending. You can browse while commenting and posting are restricted.</p>
       <div class="result-cta">
         <a class="btn btn-ghost" data-link href="/feed">Browse the feed</a>
         ${publicMode ? "" : `<button class="btn btn-quiet" data-reset>Reset (re-run demo)</button>`}
@@ -169,10 +178,10 @@ function rejectedPanel(publicMode) {
     <div class="result-panel rejected">
       <div class="big-seal">${sealSvg(64)}</div>
       <span class="status-pill bad">✕ Rejected</span>
-      <h2>We couldn't verify your identity</h2>
-      <p class="status-line">Your submission didn't pass the ${publicMode ? "identity checks" : "(simulated) checks"}. You can try again with clearer details.</p>
+      <h2>Verification was declined</h2>
+      <p class="status-line">This is a simulated verification result. You can still browse the feed.</p>
       <div class="result-cta">
-        ${publicMode ? `<a class="btn btn-teal" data-link href="/appeals">Get help</a>` : `<button class="btn btn-teal" data-reset>Try again</button>`}
+        ${publicMode ? "" : `<button class="btn btn-teal" data-reset>Try again</button>`}
         <a class="btn btn-ghost" data-link href="/feed">Browse the feed</a>
       </div>
     </div>`;

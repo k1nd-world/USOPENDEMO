@@ -40,7 +40,7 @@ export function openTrustTrail(item, kind = "content") {
   steps.push(trailStep("●", "Published with accountability", "The public sees the account and verification seal; the accountability layer remains private."));
 
   openModal({
-    title: "K1ND.world Trust Trail",
+    title: "K1ND.WORLD Trust Trail",
     bodyHtml: `
       <div class="trust-trail-head">
         <span class="seal">${sealSvg(14)} Accountability by design</span>

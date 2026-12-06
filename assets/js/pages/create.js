@@ -21,11 +21,12 @@ export function renderCreate(outlet) {
   let inner;
   if (canPublish(user)) inner = fullComposer(user);
   else if (canComment(user)) inner = inviteOnlyState();   // verified, not approved to post
+  else if (isServerAuthenticated() && user.personalProfile) inner = personalBrowseState();
   else inner = observerState(isServerAuthenticated());                            // observer / unverified
 
   outlet.innerHTML = `
     <div class="create-wrap">
-      <div class="page-head"><div><span class="eyebrow">Compose</span><h1>Create a post</h1></div></div>
+      <div class="page-head"><div><h1>Create a post</h1></div></div>
       ${inner}
     </div>`;
 
@@ -43,7 +44,7 @@ function fullComposer(user) {
             <span class="seal">${sealSvg(13)} Verified</span>
 
           </div>
-          <span class="muted" style="font-size:.82rem">Posting to the K1ND.world sport feed</span>
+          <span class="muted" style="font-size:.82rem">Public sport feed</span>
         </div>
       </div>
       <div class="composer-meta-row"><label>Sport <select data-post-sport>${SPORTS.map((sp) => `<option value="${sp}" ${postSport === sp ? "selected" : ""}>${sp[0].toUpperCase()+sp.slice(1)}</option>`).join("")}</select></label></div>
@@ -51,11 +52,10 @@ function fullComposer(user) {
       <div class="composer-photos">
         <span class="cp-label">${photoIcon()} Add a photo</span>
         <details class="composer-samples"><summary>Choose a sample photo</summary><div class="cp-thumbs">
-          ${PHOTO_KEYS.map((k) => `<button type="button" class="cp-thumb ${postPhoto === k ? "sel" : ""}" data-photo="${k}" title="${PHOTO_LABELS[k]}"><img src="${DEMO_PHOTOS[k]}" alt="${PHOTO_ALTS[k]}"></button>`).join("")}
+          ${PHOTO_KEYS.map((k) => `<button type="button" class="cp-thumb ${postPhoto === k ? "sel" : ""}" data-photo="${k}" aria-pressed="${postPhoto === k}" aria-label="${PHOTO_LABELS[k]}"><img src="${DEMO_PHOTOS[k]}" alt="${PHOTO_ALTS[k]}"></button>`).join("")}
         </div></details>
         <label class="composer-upload">${photoIcon()} Upload your own image<input type="file" accept="image/png,image/jpeg,image/webp,image/gif" data-photo-upload></label>
         <div class="composer-upload-preview" data-upload-preview></div>
-        <span class="cp-safety">Images are checked before they appear in the feed.</span>
       </div>
       <div class="composer-foot">
         <span class="hint">${sealSvg(13)} Checked before it appears in the feed.</span>
@@ -71,11 +71,23 @@ function photoIcon() {
 function inviteOnlyState() {
   return `
     <div class="locked-state">
-      <span class="lock-badge">🔒 Invite-only</span>
+      <span class="lock-badge">Commenting access</span>
       <h2>Posting access</h2>
-      <p>You can comment in the feed. Posting is currently invite-only.</p>
+      <p>You can comment in the feed with this account. Only designated preview accounts can start posts.</p>
       <div class="row gap-12 wrap" style="margin-top:18px">
         <a class="btn btn-teal" data-link href="/feed">Go to the feed</a>
+      </div>
+    </div>`;
+}
+
+function personalBrowseState() {
+  return `
+    <div class="locked-state">
+      <h2>Your profile has browsing access</h2>
+      <p>You can browse the feed, follow people and like posts. Commenting and posting are limited to designated preview accounts.</p>
+      <div class="row gap-12 wrap" style="margin-top:18px">
+        <a class="btn btn-teal" data-link href="/feed">Browse the feed</a>
+        <a class="btn btn-ghost" data-link href="/profile">View my profile</a>
       </div>
     </div>`;
 }
@@ -84,11 +96,12 @@ function observerState(signedIn) {
   return `
     <div class="locked-state">
       <h2>${signedIn ? "Verification required" : "Sign in to post"}</h2>
-      <p>${signedIn ? "Verify your account to join the conversation." : "You can browse the feed now. Sign in to join the conversation."}</p>
+      <p>${signedIn ? "This account can browse. Commenting and posting are limited to designated preview accounts." : "You can browse now. To start a post, sign in with a preview account that has posting access."}</p>
       <div class="row gap-12 wrap" style="margin-top:18px">
-        <a class="btn btn-teal" data-link href="${signedIn ? "/verify" : "/sign-in"}">${signedIn ? "Get verified" : "Sign in"}</a>
+        <a class="btn btn-teal" data-link href="${signedIn ? "/verify" : "/sign-in"}">${signedIn ? "View verification" : "Sign in"}</a>
         <a class="btn btn-ghost" data-link href="/feed">Back to the feed</a>
       </div>
+      ${signedIn ? "" : '<p>Have a personal profile invitation? <a class="text-link" data-link href="/profile">Create your profile</a> to browse, follow people and like posts.</p>'}
     </div>`;
 }
 
@@ -104,10 +117,18 @@ function attachComposer(root, user) {
     });
   }
 
+  function showSelectedPhoto() {
+    root.querySelectorAll("[data-photo]").forEach((item) => {
+      const selected = item.dataset.photo === postPhoto;
+      item.classList.toggle("sel", selected);
+      item.setAttribute("aria-pressed", String(selected));
+    });
+  }
+
   root.querySelectorAll("[data-photo]").forEach((th) => {
     th.addEventListener("click", () => {
       const k = th.dataset.photo;
-      if (postPhoto === k) { postPhoto = null; th.classList.remove("sel"); }
+      if (postPhoto === k) { postPhoto = null; }
       else {
         postPhoto = k;
         uploadedMedia = null;
@@ -115,9 +136,8 @@ function attachComposer(root, user) {
         if (input) input.value = "";
         const preview = root.querySelector("[data-upload-preview]");
         if (preview) preview.innerHTML = "";
-        root.querySelectorAll(".cp-thumb").forEach((x) => x.classList.remove("sel"));
-        th.classList.add("sel");
       }
+      showSelectedPhoto();
     });
   });
 
@@ -128,7 +148,7 @@ function attachComposer(root, user) {
     if (!file) { uploadedMedia = null; uploadPreview.innerHTML = ""; return; }
     if (file.size > 1.5 * 1024 * 1024) { toast("Choose an image smaller than 1.5 MB."); uploadInput.value = ""; return; }
     postPhoto = null;
-    root.querySelectorAll(".cp-thumb").forEach((item) => item.classList.remove("sel"));
+    showSelectedPhoto();
     const dataUrl = await new Promise((resolve, reject) => { const reader = new FileReader(); reader.onload = () => resolve(reader.result); reader.onerror = reject; reader.readAsDataURL(file); });
     uploadedMedia = { file, dataUrl, name:file.name };
     uploadPreview.innerHTML = `<img src="${dataUrl}" alt="Uploaded preview"><span><b>${escapeHtml(file.name)}</b><small>Ready to attach</small></span>`;
@@ -140,39 +160,44 @@ function attachComposer(root, user) {
     const selectedPhoto = postPhoto;
     const caption = text.trim() || "📷";
     btn.disabled = true;
-    btn.textContent = uploadedMedia ? "Checking image…" : "Publish";
-    const selectedUpload = uploadedMedia;
-    const imageAnalysis = selectedUpload ? await analyseUploadedMedia(selectedUpload.file, caption) : analysePhoto(selectedPhoto, caption);
-    btn.disabled = false;
-    btn.textContent = "Publish";
-    await submitWithModeration({
-      user, contentType: "post", text: caption, sport:postSport,
-      imageUrl: selectedUpload?.dataUrl || (selectedPhoto ? DEMO_PHOTOS[selectedPhoto] : undefined),
-      imageAlt: selectedUpload ? `User uploaded image: ${selectedUpload.name}` : (selectedPhoto ? PHOTO_ALTS[selectedPhoto] : undefined),
-      photoKey: selectedPhoto,
-      imageAnalysis,
-      guardIncident: getLiveGuardIncident(ta),
-      onPublish: (finalText, meta = {}) => {
-        const saved = addPost(user, finalText, {
-          sport: postSport,
-          moderationStatus: meta.status || "clean",
-          imageUrl: selectedUpload?.dataUrl || (selectedPhoto ? DEMO_PHOTOS[selectedPhoto] : undefined),
-          imageAlt: selectedUpload ? `User uploaded image: ${selectedUpload.name}` : (selectedPhoto ? PHOTO_ALTS[selectedPhoto] : undefined),
-          photoKey: selectedPhoto,
-          imageAnalysis,
-          intervention:meta.intervention,
-          serverReceipt:meta.serverReceipt,
-        });
-        if (!saved.ok) { toast(saved.error || "The post was not published"); return; }
-        postDraft = ""; postPhoto = null; postSport = "tennis"; uploadedMedia = null;
-        toast("Posted to the feed");
-        navigate("/feed");
-      },
-      onEditRequest: () => { if (ta) ta.focus(); },
-      onReviewSubmitted: () => {
-        postDraft = ""; postPhoto = null; postSport = "tennis"; uploadedMedia = null;
-        navigate("/feed");
-      },
-    });
+    btn.textContent = "Checking…";
+    try {
+      const selectedUpload = uploadedMedia;
+      const imageAnalysis = selectedUpload ? await analyseUploadedMedia(selectedUpload.file, caption) : analysePhoto(selectedPhoto, caption);
+      await submitWithModeration({
+        user, contentType: "post", text: caption, sport:postSport,
+        imageUrl: selectedUpload?.dataUrl || (selectedPhoto ? DEMO_PHOTOS[selectedPhoto] : undefined),
+        imageAlt: selectedUpload ? `User uploaded image: ${selectedUpload.name}` : (selectedPhoto ? PHOTO_ALTS[selectedPhoto] : undefined),
+        photoKey: selectedPhoto,
+        imageAnalysis,
+        guardIncident: getLiveGuardIncident(ta),
+        onPublish: (finalText, meta = {}) => {
+          const saved = addPost(user, finalText, {
+            sport: postSport,
+            moderationStatus: meta.status || "clean",
+            imageUrl: selectedUpload?.dataUrl || (selectedPhoto ? DEMO_PHOTOS[selectedPhoto] : undefined),
+            imageAlt: selectedUpload ? `User uploaded image: ${selectedUpload.name}` : (selectedPhoto ? PHOTO_ALTS[selectedPhoto] : undefined),
+            photoKey: selectedPhoto,
+            imageAnalysis,
+            intervention:meta.intervention,
+            serverReceipt:meta.serverReceipt,
+          });
+          if (!saved.ok) { toast(saved.error || "The post was not published"); return; }
+          postDraft = ""; postPhoto = null; postSport = "tennis"; uploadedMedia = null;
+          toast("Posted to the feed");
+          navigate("/feed");
+        },
+        onEditRequest: () => { if (ta) ta.focus(); },
+        onReviewSubmitted: () => {
+          postDraft = ""; postPhoto = null; postSport = "tennis"; uploadedMedia = null;
+          navigate("/feed");
+        },
+      });
+    } catch {
+      toast("We couldn’t finish the check. Your draft is still here.");
+    } finally {
+      btn.disabled = false;
+      btn.textContent = "Publish";
+    }
   });
 }

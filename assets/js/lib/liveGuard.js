@@ -5,23 +5,8 @@
 
 import { moderateContent } from "../moderation.js?v=4.24.1.brand1";
 
-function blockedMessage(result) {
-  const map = {
-    slur: "Prohibited hateful language was stopped before it could be completed.",
-    severe_abuse: "Severe targeted abusive language was stopped before it could be completed.",
-    discriminatory: "Discriminatory abuse was stopped before it could be completed.",
-    personal_contact: "A phone number or personal contact detail was stopped before it could be completed.",
-    doxxing: "An address or sensitive location detail was stopped before it could be completed.",
-    threat: "Threatening content was stopped before it could be completed.",
-    harm: "Content wishing harm on a person was stopped before it could be completed.",
-    racist_symbol: "A prohibited racist or dehumanising symbol was stopped before publication.",
-    dehumanising_symbol: "A targeted dehumanising symbol was stopped before publication.",
-    dehumanising: "Targeted dehumanising abuse was stopped before it could be completed.",
-    hate_symbol: "A prohibited hate symbol or extremist expression was stopped before publication.",
-    sexual_abuse: "Sexual harassment or intimate-image abuse was stopped before publication.",
-  };
-  return map[result.category] || "Prohibited content was stopped before publication.";
-}
+import { moderationGuidance } from "./moderationCopy.js";
+import { escapeHtml } from "./util.js";
 
 function ensureMessageBox(textarea) {
   let box = textarea.parentElement?.querySelector(`[data-live-guard-for="${textarea.dataset.guardId || ""}"]`);
@@ -82,7 +67,7 @@ export function attachLiveSafetyGuard(textarea, { onSafeInput } = {}) {
     });
     textarea.classList.add("guard-blocked");
     box.classList.add("show");
-    box.innerHTML = `<span class="guard-shield" aria-hidden="true">🛡️</span><span><strong>Stopped before publication.</strong> ${blockedMessage(result)}</span>`;
+    box.innerHTML = `<span class="guard-shield" aria-hidden="true">🛡️</span><span><strong>Text blocked.</strong> ${escapeHtml(moderationGuidance(result))}</span>`;
     hideTimer = setTimeout(() => {
       textarea.classList.remove("guard-blocked");
       box.classList.remove("show");

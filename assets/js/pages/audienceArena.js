@@ -1,4 +1,5 @@
 import { isAdmin, useCurrentUser } from "../store.js?v=4.24.1.brand1";
+import { moderationGuidance, reactionHeading } from "../lib/moderationCopy.js";
 import { moderateContent } from "../moderation.js?v=4.24.1.brand1";
 import { refineRewrite } from "../intentRewrite.js?v=4.24.1.brand1";
 import {
@@ -109,31 +110,33 @@ function paintFan(outlet) {
         </div>
         ${scoreCard(fanArena.event)}
       </section>
+      <section class="arena-stream"><div><h2>Match conversation</h2></div><div class="arena-stream-list">${fanArena.roomStream.slice().reverse().map(streamItem).join("") || `<div class="match-empty">No reactions yet. Start the conversation.</div>`}</div></section>
       <section class="arena-fan-grid product-arena-conversation">
         <div class="arena-compose-card">
           <div class="arena-person-row"><span>${escapeHtml(initials(session.displayName))}</span><div><b>${escapeHtml(session.displayName)}</b><small>${escapeHtml(session.badge)} · temporary</small></div><button type="button" data-arena-leave>Leave</button></div>
-          <form data-arena-message><textarea name="message" aria-label="Write a match reaction" rows="5" maxlength="700" placeholder="React to the match…" required>${escapeHtml(fanDraft)}</textarea>
-            <div class="arena-submit-row"><span><i></i> Room ${escapeHtml(fanArena.state.status)} · ${escapeHtml(pretty(fanArena.state.shieldLevel))} shield</span><button class="btn btn-teal" type="submit">Send live reaction</button></div>
+          <form data-arena-message><textarea name="message" aria-label="Write a match reaction" rows="2" maxlength="700" placeholder="React to the match…" required>${escapeHtml(fanDraft)}</textarea>
+            <div class="arena-submit-row"><span><i></i> Room ${escapeHtml(fanArena.state.status)} · ${escapeHtml(pretty(fanArena.state.shieldLevel))} shield</span><button class="btn btn-teal" type="submit">Send reaction</button></div>
           </form>
           ${renderFanDecision()}
         </div>
       </section>
-      <section class="arena-stream"><div><span class="mini-kicker">Audience room</span><h2>Match conversation</h2></div><div class="arena-stream-list">${fanArena.roomStream.slice().reverse().map(streamItem).join("") || `<div class="match-empty">Be the first live reaction.</div>`}</div></section>
+
 
     </div>`;
   attachFan(outlet);
 }
 
 function renderFanDecision() {
-  if (!fanDecision) return `<div class="arena-decision-empty"><span>↗</span><div><b>Messages are checked before they appear</b><small>You can edit a message if it needs a change.</small></div></div>`;
+  if (!fanDecision) return "";
   const d = fanDecision;
-  const rewrite = ["warning","review"].includes(d.outcome) && fanRewrite?.suggestion
-    ? `<div class="arena-rewrite"><span>YOUR POINT KEPT</span><p>${escapeHtml(fanRewrite.preservedPoint || "The sporting observation")}</p><blockquote>${escapeHtml(fanRewrite.suggestion)}</blockquote><button class="btn btn-teal btn-sm" type="button" data-arena-rewrite>Send safer version</button></div>`
-    : d.outcome !== "clean" ? `<div class="match-no-rewrite"><b>No generic rewrite invented</b><span>${escapeHtml(fanRewrite?.rationale || "State a real sporting point in your own words.")}</span></div>` : "";
-  return `<div class="arena-decision outcome-${escapeHtml(d.outcome)}"><div class="arena-decision-head">
-    <span>${d.deliveredToAthlete ? "MESSAGE SENT" : "NOT SHARED"}</span>
-    <b>${escapeHtml(d.intervention)}</b>
-    </div>${rewrite}</div>`;
+  const rewrite = ["warning", "review"].includes(d.outcome) && fanRewrite?.suggestion
+    ? `<div class="arena-rewrite"><span>Suggested draft</span><blockquote>${escapeHtml(fanRewrite.suggestion)}</blockquote><button class="btn btn-ghost btn-sm" type="button" data-arena-rewrite>Send this version</button></div>` : "";
+  return `<div class="arena-decision outcome-${escapeHtml(d.outcome)}" role="status">
+    <div class="arena-decision-head"><b>${reactionHeading(d)}</b></div>
+    ${d.deliveredToAthlete ? "" : `<p>${escapeHtml(moderationGuidance(d))}</p>
+      <button class="btn btn-ghost btn-sm" type="button" data-edit-reaction>Edit reaction</button>`}
+    ${rewrite}
+  </div>`;
 }
 
 function attachFan(outlet) {
@@ -148,14 +151,19 @@ function attachFan(outlet) {
       const result = await sendAudienceArenaMessage(text); fanArena = result.arena; fanDecision = result.fanDecision;
       if (fanDecision.outcome === "clean") fanDraft = ""; paintFan(outlet);
     } catch (error) {
-      toast(error.retryAfter ? `${error.message} Try again in ${error.retryAfter}s.` : error.message); button.disabled = false; button.textContent = "Send live reaction";
+      toast(error.retryAfter ? `${error.message} Try again in ${error.retryAfter}s.` : error.message); button.disabled = false; button.textContent = "Send reaction";
     }
+  });
+  outlet.querySelector("[data-edit-reaction]")?.addEventListener("click", () => {
+    outlet.querySelector('[name="message"]')?.focus();
   });
   outlet.querySelector("[data-arena-rewrite]")?.addEventListener("click", async () => {
     if (!fanRewrite?.suggestion) return;
     try {
       const result = await sendAudienceArenaMessage(fanRewrite.suggestion, "accepted_rewrite");
-      fanArena = result.arena; fanDecision = result.fanDecision; fanRewrite = null; fanDraft = ""; paintFan(outlet);
+      fanArena = result.arena; fanDecision = result.fanDecision;
+      fanDraft = fanDecision.deliveredToAthlete ? "" : fanRewrite.suggestion;
+      fanRewrite = null; paintFan(outlet);
       toast(result.fanDecision.deliveredToAthlete ? `Your safer version reached ${fanArena.event.score.player}` : "The new draft needs another check");
     } catch (error) { toast(error.message); }
   });
@@ -206,7 +214,7 @@ export async function renderArenaAthlete(outlet) {
 }
 
 function paintAthleteGate(outlet, message="Enter the active room code to open the protected athlete screen.") {
-  outlet.innerHTML = `<div class="arena-athlete-gate"><section><span class="arena-live-pill">K1ND.world ATHLETE SCREEN</span><h1>Protected live stream</h1><p>${escapeHtml(message)}</p><form data-athlete-code><input name="room" placeholder="Room code" required><button class="btn btn-teal">Open protected screen</button></form></section></div>`;
+  outlet.innerHTML = `<div class="arena-athlete-gate"><section><span class="arena-live-pill">K1ND.WORLD ATHLETE SCREEN</span><h1>Protected live stream</h1><p>${escapeHtml(message)}</p><form data-athlete-code><input name="room" placeholder="Room code" required><button class="btn btn-teal">Open protected screen</button></form></section></div>`;
   outlet.querySelector("[data-athlete-code]")?.addEventListener("submit", (event) => {
     event.preventDefault(); const code = String(new FormData(event.currentTarget).get("room") || "").trim().toUpperCase();
     history.replaceState({}, "", `/arena-athlete?room=${encodeURIComponent(code)}`); renderArenaAthlete(outlet);

@@ -14,11 +14,11 @@ export async function serverRequest(path, options = {}) {
   try {
     response = await fetch(path, { credentials:"same-origin", ...options, headers });
   } catch (error) {
-    throw new Error("The K1ND.world application service is unavailable. Open the hosted web-service address, not a static-file or Netlify upload.");
+    throw new Error("The K1ND.WORLD application service is unavailable. Open the hosted web-service address, not a static-file or Netlify upload.");
   }
   const payload = await response.json().catch(() => ({}));
   if (response.status === 404 && path.startsWith("/api/")) {
-    throw new Error("This address is serving only the website files. K1ND.world requires its hosted application service for sign-in and moderation.");
+    throw new Error("This address is serving only the website files. K1ND.WORLD requires its hosted application service for sign-in and moderation.");
   }
   if (!response.ok || !payload.ok) throw new Error(payload.error || `Server request failed (${response.status})`);
   return payload;
@@ -36,9 +36,30 @@ export async function loginServerSession(userId, pin) {
   const payload = await serverRequest("/api/auth/login", {
     method:"POST", headers:{ "Content-Type":"application/json" }, body:JSON.stringify({ userId, pin }),
   });
+  return acceptSession(payload);
+}
+
+function acceptSession(payload) {
   session = { authenticated:true, user:payload.user, csrfToken:payload.csrfToken, expiresAt:payload.expiresAt };
   hydrateServerIdentity(payload.user);
   return payload;
+}
+
+export async function createPersonalProfile(invitation, handle, password, profile) {
+  const payload = await serverRequest("/api/profile/create", {
+    method:"POST", headers:{ "Content-Type":"application/json", "X-K1ND-Profile-Form":"invitation" },
+    body:JSON.stringify({ invitation, handle, password, profile }),
+  });
+  return acceptSession(payload);
+}
+
+export async function savePersonalProfile(profile) {
+  const payload = await serverRequest("/api/profile/save", {
+    method:"POST", headers:{ "Content-Type":"application/json" }, body:JSON.stringify(profile),
+  });
+  session.user = payload.user;
+  hydrateServerIdentity(payload.user);
+  return payload.user;
 }
 
 export async function logoutServerSession() {

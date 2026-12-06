@@ -39,7 +39,7 @@ export function renderAthlete(outlet) {
         </div>
         <p class="athlete-bio">
           Left-handed baseline grinder chasing a first Slam. Known for marathon three-setters and
-          a ferocious return. <em>A fictional athlete created for the K1ND.world demo — not a real person.</em>
+          a ferocious return.
         </p>
         <div class="athlete-stats">
           <div class="s"><b data-follower-count>${getFollowerCount(ATHLETE_ID).toLocaleString("en-US")}</b><span>Followers</span></div>
@@ -56,8 +56,8 @@ export function renderAthlete(outlet) {
       </div>
 
       <div class="protect-panel">
-        <div class="ph">${sealSvg(18)} Protected by K1ND.world</div>
-        <p class="muted" style="margin-top:6px;font-size:.9rem">Athletes take abuse alone and in real time. On K1ND.world, harmful messages are stopped before they ever reach a player.</p>
+        <div class="ph">${sealSvg(18)} Protected by K1ND.WORLD</div>
+        <p class="muted" style="margin-top:6px;font-size:.9rem">These figures show the moderation decisions recorded in this preview.</p>
         <div class="pstats">
           <div class="s"><b>${blocks}</b><span>Abusive messages hard-blocked</span></div>
           <div class="s"><b>${warnings}</b><span>Warnings shown pre-post</span></div>

@@ -3,7 +3,7 @@
 import {
   useCurrentUser, getState, getProfile, canComment, canPublish, isServerAuthenticated,
   addLike, removeLike, addComment, addReport, logModerationEvent,
-  isFollowing, toggleFollow, getFollowerCount, profilePath, toggleRepost, getConversationEnvelope,
+  isFollowing, toggleFollow, profilePath, toggleRepost, getConversationEnvelope,
 } from "../store.js?v=4.24.1.brand1";
 import { timeAgo, escapeHtml } from "../lib/util.js";
 import { heartIcon, commentIcon, flagIcon, authorBadges, toast } from "../lib/ui.js";
@@ -15,78 +15,93 @@ import { render as renderRoute } from "../lib/router.js";
 import { isPublicExperience } from "../lib/publicExperience.js?v=4.24.1.brand1";
 
 // In-progress comment text, preserved across store-driven re-renders.
-const commentDrafts = {};
-const replyTargets = {};
+let commentDrafts = {};
+let replyTargets = {};
+let feedViewer;
 let feedMode = "all";
+const openThreads = new Set();
 
 export function renderFeed(outlet) {
   const user = useCurrentUser();
   const s = getState();
   const publicMode = isPublicExperience();
-  const followedIds = new Set(s.follows.filter((follow) => follow.followerId === user.id).map((follow) => follow.targetId));
+  const signedIn = isServerAuthenticated();
+  const viewer = signedIn ? user : null;
+  if (feedViewer !== viewer?.id) {
+    commentDrafts = {};
+    replyTargets = {};
+    openThreads.clear();
+    feedViewer = viewer?.id;
+  }
   const allPosts = [...s.posts].filter((p) => p.moderationStatus !== "removed").sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
   const posts = feedMode === "following"
-    ? allPosts.filter((post) => post.authorId === user.id || followedIds.has(post.authorId))
+    ? allPosts.filter((post) => viewer && (post.authorId === viewer.id || isFollowing(viewer.id, post.authorId)))
     : allPosts;
 
-  const signedIn = isServerAuthenticated();
   outlet.innerHTML = `
     <div class="feed-wrap ${publicMode ? "product-feed" : ""}">
       <section class="product-timeline" aria-labelledby="feed-title">
         <div class="page-head feed-page-head">
-          <div><span class="eyebrow">Your community</span><h1 id="feed-title">Feed</h1>
-            ${publicMode ? '<p class="feed-intro">Follow the people and sport you care about.</p>' : ""}
-          </div>
-          ${canPublish(user) ? '<a class="btn btn-teal feed-create" data-link href="/create">New post</a>' : ""}
+          <h1 id="feed-title">The feed<span class="feed-period" aria-hidden="true">.</span></h1>
+          ${viewer && canPublish(viewer) ? '<a class="btn btn-teal feed-create" data-link href="/create">New post</a>' : ""}
         </div>
+        ${publicMode ? '<a class="feed-room-shortcut" data-link href="/arena"><span class="room-feature-title"><small>Matchday · Tennis</small><strong>Centre Court</strong></span><span class="room-enter">Open room</span></a>' : ""}
         <div class="feed-filter" role="group" aria-label="Feed filter">
           <button class="feed-filter-btn ${feedMode === "all" ? "active" : ""}" data-action="feed-mode" data-mode="all" aria-pressed="${feedMode === "all"}">Community</button>
           <button class="feed-filter-btn ${feedMode === "following" ? "active" : ""}" data-action="feed-mode" data-mode="following" aria-pressed="${feedMode === "following"}">Following</button>
         </div>
-        ${!canComment(user) ? observerBanner(signedIn) : ""}
-        <div class="feed">${posts.length ? posts.map((p) => renderPost(p, user, s, publicMode)).join("") : followingEmpty()}</div>
+        ${signedIn && !canComment(user) ? observerBanner(user) : ""}
+        <div class="feed">${posts.length ? posts.map((p) => renderPost(p, viewer, s, publicMode)).join("") : feedMode === "following" ? followingEmpty(signedIn) : '<p class="activity-empty">No posts yet.</p>'}</div>
       </section>
-      ${publicMode ? feedSidebar(signedIn) : ""}
+      ${publicMode ? feedSidebar(signedIn, allPosts) : ""}
     </div>`;
 
-  attachHandlers(outlet.querySelector(".feed-wrap"), user);
+  attachHandlers(outlet.querySelector(".feed-wrap"), viewer);
 }
 
-function feedSidebar(signedIn) {
+function feedSidebar(signedIn, posts) {
+  const people = [...new Set(posts.map(post => post.authorId))]
+    .map(getProfile).filter(Boolean).slice(0, 3);
   return `
-    <aside class="product-feed-aside" aria-label="Around K1ND.world">
+    <aside class="product-feed-aside" aria-label="Around K1ND.WORLD">
       <section class="product-match-card">
         <div class="product-match-visual" role="presentation"></div>
         <div class="product-match-copy">
           <span class="eyebrow">Tennis</span>
-          <h2>Matchday</h2>
-          <p>Follow a match together and join the conversation from Centre Court.</p>
-          <a class="btn btn-teal btn-sm" data-link href="/arena">Open Matchday <span aria-hidden="true">↗</span></a>
+          <h2>Centre Court</h2>
+          <p>Join the match conversation.</p>
+          <a class="btn btn-teal btn-sm" data-link href="/arena">Open match room</a>
         </div>
       </section>
-      <section class="product-participation">
-        <span class="eyebrow">Community standards</span>
-        <h2>Keep it about the sport</h2>
-        <p>Posts and comments are checked before they appear.</p>
-        <a href="https://k1nd.world/community-standards.html">Read the standards <span aria-hidden="true">↗</span></a>
-      </section>
+      ${people.length ? `<section class="feed-people"><h2>In the conversation</h2>
+        ${people.map(person => `<a data-link href="${profilePath(person)}">
+          <img class="avatar" src="${escapeHtml(person.avatarUrl || "")}" alt="">
+          <span><strong>${escapeHtml(person.displayName)}</strong><small>@${escapeHtml(person.handle || person.id)}</small></span>
+        </a>`).join("")}</section>` : ""}
+
       <div class="product-feed-footer">
-        <span>Product preview with fictional profiles and match data.</span>
+        <span>The sample accounts and match data are fictional.</span>
         ${signedIn ? "" : '<a data-link href="/sign-in">Sign in</a>'}
+        <a href="https://k1nd.world/community-standards.html">Community standards</a>
         <a href="https://k1nd.world/privacy.html">Privacy</a>
-        <a data-link href="/about">About K1ND.world</a>
+        <a data-link href="/about">About K1ND.WORLD</a>
       </div>
     </aside>`;
 }
 
-function observerBanner(signedIn) {
+function observerBanner(user) {
+  if (user.personalProfile) return '<div class="observer-banner product-join-banner">Your personal profile can browse. Only eligible sample accounts can post or comment.</div>';
   return `<div class="observer-banner product-join-banner">
-    <span><b>${signedIn ? "Join the conversation" : "You’re browsing as a guest"}</b><small>${signedIn ? "Verify your profile to comment." : "Sign in with a preview account. Profiles are fictional."}</small></span>
-    <a class="btn btn-primary btn-sm" data-link href="${signedIn ? "/verify" : "/sign-in"}">${signedIn ? "Verify" : "Sign in"}</a>
+    <span>This sample account has browsing access.</span>
+    <a class="btn btn-primary btn-sm" data-link href="/verify">View verification details</a>
   </div>`;
 }
 
-function followingEmpty() {
+function followingEmpty(signedIn) {
+  if (!signedIn) return `<div class="activity-empty feed-empty">
+    <b>See posts from people you follow</b>
+    <a class="btn btn-primary btn-sm" data-link href="/sign-in">Sign in to view Following</a>
+  </div>`;
   return `<div class="activity-empty feed-empty">
     <b>Your following feed is ready</b>
     <span>Follow players, coaches and trusted voices from the community feed to build it.</span>
@@ -94,11 +109,11 @@ function followingEmpty() {
   </div>`;
 }
 
-function renderPost(p, user, s, publicMode) {
+function renderPost(p, viewer, s, publicMode) {
   const a = getProfile(p.authorId) || { displayName: "Unknown", avatarUrl: "" };
-  const liked = s.likes.some((l) => l.userId === user.id && l.postId === p.id);
+  const liked = !!viewer && s.likes.some((l) => l.userId === viewer.id && l.postId === p.id);
   const likeCount = s.likes.filter((l) => l.postId === p.id).length;
-  const reposted = s.reposts.some((r) => r.userId === user.id && r.postId === p.id);
+  const reposted = !!viewer && s.reposts.some((r) => r.userId === viewer.id && r.postId === p.id);
   const repostCount = s.reposts.filter((r) => r.postId === p.id).length;
   const comments = s.comments
     .filter((c) => c.postId === p.id && c.moderationStatus !== "removed")
@@ -114,40 +129,57 @@ function renderPost(p, user, s, publicMode) {
           <div class="row gap-8 post-author-row">
             <a class="post-author user-link" data-link href="${profilePath(a)}">${escapeHtml(a.displayName)}</a>
             ${authorBadges(a, { hideRole: publicMode })}
-            ${miniFollowButton(user, a)}
+            ${miniFollowButton(viewer, a)}
           </div>
           <span class="post-time">@${escapeHtml(a.handle || a.id)} · ${timeAgo(p.createdAt)} ago · ${escapeHtml(p.sport)}</span>
         </div>
         <div class="topbar-spacer"></div>
-        ${publicMode ? "" : `<button class="trust-icon-btn" data-action="trust" data-type="post" data-id="${p.id}" title="Open K1ND.world Trust Trail">🛡</button>`}
-        <button class="icon-btn" data-action="report" data-type="post" data-id="${p.id}" title="Report post">${flagIcon()}</button>
+        ${publicMode ? "" : `<button class="trust-icon-btn" data-action="trust" data-type="post" data-id="${p.id}" title="Open K1ND.WORLD Trust Trail">🛡</button>`}
+        ${reportControl(viewer, "post", p.id)}
       </header>
 
       <div class="post-body">${escapeHtml(p.content)}</div>
       ${p.imageUrl ? `<div class="post-image"><img src="${p.imageUrl}" alt="${escapeHtml(p.imageAlt || "Tennis post image")}" loading="lazy"></div>` : ""}
 
       <div class="post-actions">
-        <button class="act ${liked ? "act-on" : ""}" data-action="like" data-id="${p.id}" aria-pressed="${liked}">
-          ${heartIcon(liked)} <span>${likeCount}</span>
-        </button>
-        <span class="act act-static">${commentIcon()} <span>${comments.length}</span></span>
-        <button class="act ${reposted ? "act-on" : ""}" data-action="repost" data-id="${p.id}" aria-pressed="${reposted}">${repeatIcon()} <span>${repostCount}</span></button>
+        ${memberControl(viewer, "Like post", `act ${liked ? "act-on" : ""}`,
+          `${heartIcon(liked)} <span>${likeCount}</span>`,
+          `data-action="like" data-id="${escapeHtml(p.id)}" aria-pressed="${liked}"`, `${likeCount} likes`)}
+        <button class="act" data-action="thread" data-id="${p.id}" aria-label="Comments, ${comments.length}" aria-controls="thread-${p.id}" aria-expanded="${openThreads.has(p.id)}">${commentIcon()} <span>${comments.length}</span></button>
+        ${viewer && !canComment(viewer) ? `<span class="act" aria-label="${repostCount} reposts">${repeatIcon()} <span>${repostCount}</span></span>` : memberControl(viewer, "Repost", `act ${reposted ? "act-on" : ""}`,
+          `${repeatIcon()} <span>${repostCount}</span>`,
+          `data-action="repost" data-id="${escapeHtml(p.id)}" aria-pressed="${reposted}"`, `${repostCount} reposts`)}
       </div>
 
-      <div class="comments">
-        ${comments.filter((c) => !c.parentId).map((c) => renderComment(c, comments.filter((r) => r.parentId === c.id), user, publicMode)).join("")}
-        ${commentComposer(p, user, publicMode)}
+      <div class="comments" id="thread-${p.id}" ${openThreads.has(p.id) ? "" : "hidden"}>
+        ${comments.filter((c) => !c.parentId).map((c) => renderComment(c, comments.filter((r) => r.parentId === c.id), viewer, publicMode)).join("")}
+        ${commentComposer(p, viewer, publicMode)}
       </div>
     </article>`;
 }
 
+// A guest sees public totals. Account-specific controls lead to sign-in
+// without reading or changing the observer fixture's reactions or follows.
+function memberControl(viewer, label, className, content, attributes, count = "") {
+  const action = viewer ? label : "Sign in to " + label[0].toLowerCase() + label.slice(1);
+  const name = escapeHtml(count ? action + ", " + count : action);
+  const common = `class="${className}" aria-label="${name}" title="${escapeHtml(action)}"`;
+  return viewer ? `<button type="button" ${common} ${attributes}>${content}</button>`
+    : `<a data-link href="/sign-in" ${common}>${content}</a>`;
+}
+
+function reportControl(viewer, type, id) {
+  return memberControl(viewer, "Report " + type, "icon-btn", flagIcon(),
+    `data-action="report" data-type="${type}" data-id="${escapeHtml(id)}"`);
+}
+
 function miniFollowButton(viewer, author) {
-  if (!author?.id || viewer.id === author.id) return "";
-  const following = isFollowing(viewer.id, author.id);
-  const count = getFollowerCount(author.id);
-  return `<button class="mini-follow ${following ? "is-following" : ""}" data-action="follow" data-user="${author.id}" title="${count.toLocaleString("en-GB")} followers" aria-pressed="${following}">
-    ${following ? "Following" : "Follow"}
-  </button>`;
+  if (!author?.id || viewer?.id === author.id) return "";
+  const following = !!viewer && isFollowing(viewer.id, author.id);
+  const label = (following ? "Unfollow " : "Follow ") + author.displayName;
+  return memberControl(viewer, label, "mini-follow" + (following ? " is-following" : ""),
+    following ? "Following" : "Follow",
+    `data-action="follow" data-user="${escapeHtml(author.id)}" aria-pressed="${following}"`);
 }
 
 function renderComment(c, replies = [], user, publicMode) {
@@ -167,8 +199,8 @@ function renderComment(c, replies = [], user, publicMode) {
           <div class="c-text">${escapeHtml(c.content)}</div>
           ${canComment(user) ? `<button class="reply-action" data-action="reply" data-id="${c.id}" data-post="${c.postId}" data-author="${c.authorId}">Reply</button>` : ""}
         </div>
-        ${publicMode ? "" : `<button class="trust-icon-btn" data-action="trust" data-type="comment" data-id="${c.id}" title="Open K1ND.world Trust Trail">🛡</button>`}
-        <button class="icon-btn" data-action="report" data-type="comment" data-id="${c.id}" title="Report comment">${flagIcon()}</button>
+        ${publicMode ? "" : `<button class="trust-icon-btn" data-action="trust" data-type="comment" data-id="${c.id}" title="Open K1ND.WORLD Trust Trail">🛡</button>`}
+        ${reportControl(user, "comment", c.id)}
       </div>
       ${replies.length ? `<div class="comment-replies">${replies.map((r) => renderReply(r, user, publicMode)).join("")}</div>` : ""}
     </div>`;
@@ -179,7 +211,7 @@ function renderReply(c, user, publicMode) {
   return `<div class="comment reply-comment">
     <a class="avatar-link" data-link href="${profilePath(a)}"><img class="avatar avatar-sm" src="${a.avatarUrl}" alt=""></a>
     <div class="body"><div class="c-top"><a class="c-name user-link" data-link href="${profilePath(a)}">${escapeHtml(a.displayName)}</a>${authorBadges(a, { hideRole: publicMode })}<span class="c-time">· ${timeAgo(c.createdAt)} ago</span></div><div class="c-text">${escapeHtml(c.content)}</div></div>
-    ${publicMode ? "" : `<button class="trust-icon-btn" data-action="trust" data-type="comment" data-id="${c.id}" title="Open K1ND.world Trust Trail">🛡</button>`}
+    ${publicMode ? "" : `<button class="trust-icon-btn" data-action="trust" data-type="comment" data-id="${c.id}" title="Open K1ND.WORLD Trust Trail">🛡</button>`}
   </div>`;
 }
 
@@ -189,9 +221,8 @@ function repeatIcon() {
 
 function commentComposer(p, user, publicMode) {
   if (!canComment(user)) {
-    return `<div class="locked-note">🔒
-      <span><a data-link href="${isServerAuthenticated() ? "/verify" : "/sign-in"}">${isServerAuthenticated() ? "Verify" : "Sign in"}</a> to comment.</span>
-    </div>`;
+    if (user?.personalProfile) return '<div class="locked-note">You can read this conversation. Commenting is available on eligible sample accounts.</div>';
+    return `<div class="locked-note"><a data-link href="${user ? "/verify" : "/sign-in"}">${user ? "View verification details" : "Sign in to comment"}</a></div>`;
   }
   const draft = escapeHtml(commentDrafts[p.id] || "");
   const replyTo = replyTargets[p.id] ? getProfile(replyTargets[p.id].authorId) : null;
@@ -237,9 +268,19 @@ function attachHandlers(root, user) {
     if (!btn) return;
     const { action, id, type } = btn.dataset;
 
+    if (!["feed-mode", "thread"].includes(action) && (!user || !isServerAuthenticated() || useCurrentUser().id !== user.id)) return;
+
     if (action === "feed-mode") {
       feedMode = btn.dataset.mode === "following" ? "following" : "all";
       renderRoute();
+    } else if (action === "thread") {
+      const thread = document.getElementById(btn.getAttribute("aria-controls"));
+      if (!thread) return;
+      const show = thread.hidden;
+      thread.hidden = !show;
+      btn.setAttribute("aria-expanded", String(show));
+      if (show) openThreads.add(id);
+      else openThreads.delete(id);
     } else if (action === "follow") {
       const target = getProfile(btn.dataset.user);
       const result = toggleFollow(user.id, btn.dataset.user);

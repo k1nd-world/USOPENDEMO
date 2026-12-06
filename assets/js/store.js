@@ -1,6 +1,6 @@
 // assets/js/store.js
 // -----------------------------------------------------------------------------
-// K1ND.world data store — product-transition browser prototype.
+// K1ND.WORLD data store — product-transition browser prototype.
 // Public demo content is mirrored to localStorage so a refresh does not wipe
 // the experience. V4.19.0 hydrates profiles, posts and comments from the server;
 // moderation evidence, sessions, cases, appeals and adjudications are enforced
@@ -45,7 +45,7 @@ function buildSeed() {
       id: "u_observer", displayName: "Sam Rivera",
       avatarUrl: avatarDataUri("SR", 20), role: ROLES.OBSERVER,
       verificationStatus: "unverified", canPost: false, trustScore: 0,
-      handle: "samrivera", bio: "Tennis fan, weekend player and K1ND.world observer.", location: "London", favouriteSport: "Tennis", baseFollowers: 18,
+      handle: "samrivera", bio: "Tennis fan, weekend player and K1ND.WORLD observer.", location: "London", favouriteSport: "Tennis", baseFollowers: 18,
       createdAt: iso(30),
     },
     {
@@ -73,7 +73,7 @@ function buildSeed() {
       id: "u_admin", displayName: "Jordan Blake",
       avatarUrl: avatarDataUri("JB", 268), role: ROLES.ADMIN,
       verificationStatus: "verified_adult", canPost: true, trustScore: 100,
-      handle: "jordanblake", bio: "K1ND.world community moderator. Safety, fairness and accountability by design.", location: "London", favouriteSport: "Multi-sport", baseFollowers: 340,
+      handle: "jordanblake", bio: "K1ND.WORLD community moderator. Safety, fairness and accountability by design.", location: "London", favouriteSport: "Multi-sport", baseFollowers: 340,
       createdAt: iso(60),
     },
     // --- extra fictional identities for feed variety ---
@@ -99,10 +99,10 @@ function buildSeed() {
       createdAt: iso(18),
     },
     {
-      id: "u_tennisdesk", displayName: "K1ND.world Tennis Desk",
+      id: "u_tennisdesk", displayName: "K1ND.WORLD Tennis Desk",
       avatarUrl: avatarDataUri("K1", 166), role: ROLES.VERIFIED_ADULT,
       verificationStatus: "verified_adult", canPost: true, trustScore: 95,
-      handle: "k1ndtennis", bio: "Analysis, match context and constructive tennis conversation from the K1ND.world desk.", location: "Global", favouriteSport: "Tennis", baseFollowers: 12800,
+      handle: "k1ndtennis", bio: "Analysis, match context and constructive tennis conversation from the K1ND.WORLD desk.", location: "Global", favouriteSport: "Tennis", baseFollowers: 12800,
       createdAt: iso(90),
     },
     {
@@ -130,7 +130,7 @@ function buildSeed() {
       id: "u_pending", displayName: "Riley Chen",
       avatarUrl: avatarDataUri("RC", 120), role: ROLES.OBSERVER,
       verificationStatus: "pending", canPost: false, trustScore: 0,
-      handle: "rileychen", bio: "New to K1ND.world and completing verification.", location: "London", favouriteSport: "Tennis", baseFollowers: 6,
+      handle: "rileychen", bio: "New to K1ND.WORLD and completing verification.", location: "London", favouriteSport: "Tennis", baseFollowers: 6,
       createdAt: iso(0, 4),
     },
     {
@@ -425,9 +425,9 @@ export function hydrateServerPlatform(payload = {}) {
       if (profile.id !== "u_tennisdesk") return profile;
       return {
         ...profile,
-        displayName: profile.displayName === "K1ND Tennis Desk" ? "K1ND.world Tennis Desk" : profile.displayName,
+        displayName: ["K1ND Tennis Desk", "K1ND.world Tennis Desk"].includes(profile.displayName) ? "K1ND.WORLD Tennis Desk" : profile.displayName,
         bio: profile.bio === "Analysis, match context and constructive tennis conversation from the K1ND desk."
-          ? "Analysis, match context and constructive tennis conversation from the K1ND.world desk." : profile.bio,
+          ? "Analysis, match context and constructive tennis conversation from the K1ND.WORLD desk." : profile.bio,
       };
     });
   }
@@ -438,7 +438,11 @@ export function hydrateServerPlatform(payload = {}) {
 
 export function hydrateServerIdentity(user = null) {
   serverAuthenticated = !!user;
-  if (user && !getProfile(user.id)) state.profiles.push(user);
+  if (user) {
+    const saved = getProfile(user.id);
+    if (saved) Object.assign(saved, user);
+    else state.profiles.push(user);
+  }
   currentUserId = user?.id || "u_observer";
   emit();
 }
@@ -448,38 +452,6 @@ export function setCurrentUser(id) {
   // controlled by the signed session and cannot be changed from browser state.
   if (serverAuthenticated || id !== "u_observer") return;
   currentUserId = "u_observer";
-}
-
-// Profile editing is intentionally limited to public-facing fields. Handles and
-// verification status are immutable in this MVP so links and identity state
-// cannot be silently changed. All profile copy passes the same moderation gate
-// as posts and comments before it is persisted.
-export function updateProfile(userId, fields = {}) {
-  const profile = getProfile(userId);
-  if (!profile) return { ok: false, error: "User not found." };
-
-  const next = {
-    displayName: String(fields.displayName ?? profile.displayName).trim(),
-    bio: String(fields.bio ?? profile.bio ?? "").trim(),
-    location: String(fields.location ?? profile.location ?? "").trim(),
-    favouriteSport: String(fields.favouriteSport ?? profile.favouriteSport ?? "").trim(),
-  };
-
-  if (next.displayName.length < 2 || next.displayName.length > 40) {
-    return { ok: false, error: "Display name must be between 2 and 40 characters." };
-  }
-  if (next.bio.length > 180) return { ok: false, error: "Bio must be 180 characters or fewer." };
-  if (next.location.length > 50) return { ok: false, error: "Location must be 50 characters or fewer." };
-  if (next.favouriteSport.length > 30) return { ok: false, error: "Favourite sport must be 30 characters or fewer." };
-
-  const decision = moderateContent([next.displayName, next.bio, next.location, next.favouriteSport].join(" "));
-  if (decision.outcome !== "clean") {
-    return { ok: false, error: "Profile text must pass safety checks before it can be saved.", decision };
-  }
-
-  Object.assign(profile, next);
-  emit();
-  return { ok: true, profile };
 }
 
 // ---- permission logic (enforced here, not just in the UI) ------------------
@@ -783,6 +755,7 @@ export function setModerationStatus(user, contentType, id, status) {
 function applyVerification(targetUserId, status) {
   const p = getProfile(targetUserId);
   if (!p) return { ok: false, error: "No such user." };
+  if (p.personalProfile) return { ok: false, error: "Preview verification applies only to sample accounts." };
   p.verificationStatus = status;
   if (status === "verified_adult") {
     p.role = ROLES.VERIFIED_ADULT;

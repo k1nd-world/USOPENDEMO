@@ -32,6 +32,7 @@ from universal_safety import (
     DEMO_APPEARANCE_ATTACK_RULE,
     UniversalSafetyEngine,
     is_demo_appearance_attack,
+    public_posting_block,
 )
 from adversarial_lab import AdversarialLab
 from visual_safety import VisualSafetyEnsemble
@@ -92,6 +93,22 @@ class SPAHandler(SimpleHTTPRequestHandler):
     server_version = "K1ND/4.24.1"
     sys_version = ""
     protocol_version = "HTTP/1.1"
+
+    def send_head(self):
+        # Resolve using the static handler's own decoding and normalization.
+        # GET and HEAD both pass here before a file can be opened.
+        target = Path(self.translate_path(self.path)).resolve()
+        pages = {"index.html", "demo-rehearsal.html", "moderation-test.html"}
+        public_dirs = [ROOT / "assets" / name for name in ("css", "fonts", "images", "js")]
+        if target == ROOT:
+            self.path = "/index.html"
+        elif not (target.parent == ROOT and target.name in pages) and not any(folder in target.parents for folder in public_dirs):
+            self.send_error(404)
+            return None
+        elif not target.is_file():
+            self.send_error(404)
+            return None
+        return super().send_head()
 
     def request_is_secure(self):
         return SECURE_COOKIES or self.headers.get("X-Forwarded-Proto", "").split(",", 1)[0].strip().lower() == "https"
@@ -199,6 +216,8 @@ class SPAHandler(SimpleHTTPRequestHandler):
         try:
             if clean == "/api/auth/login": return self.handle_login()
             if clean == "/api/auth/logout": return self.handle_logout()
+            if clean == "/api/profile/create": return self.handle_profile_create()
+            if clean == "/api/profile/save": return self.handle_profile_save()
             if clean == "/api/media/analyze": return self.handle_media()
             if clean == "/api/moderation/enforce": return self.handle_enforce()
             if clean == "/api/publications/commit": return self.handle_publication()
@@ -252,8 +271,29 @@ class SPAHandler(SimpleHTTPRequestHandler):
     def handle_login(self):
         payload = self.read_json()
         session = PLATFORM.authenticate(payload.get("userId"), payload.get("pin"), self.request_client_address())
+        return self.send_session(session)
+
+    def send_session(self, session, status=200):
         cookie = self.session_cookie(COOKIE_NAME, session["token"], 28800)
-        return self.send_json(200, {"ok": True, "authenticated": True, "user": session["user"], "csrfToken": session["csrfToken"], "expiresAt": session["expiresAt"]}, {"Set-Cookie": cookie})
+        return self.send_json(status, {"ok": True, "authenticated": True, "user": session["user"], "csrfToken": session["csrfToken"], "expiresAt": session["expiresAt"]}, {"Set-Cookie": cookie})
+
+    def handle_profile_create(self):
+        previous = self.current_session()
+        if previous:
+            self.require_session()
+        elif self.headers.get("X-K1ND-Profile-Form") != "invitation":
+            raise Forbidden("Open the invitation form on this site to create your profile.")
+        data = self.read_json()
+        if not isinstance(data, dict) or set(data) != {"invitation", "handle", "password", "profile"}:
+            raise ValueError("Provide your invitation, handle, password and public profile details.")
+        session = PLATFORM.create_personal_profile(data["invitation"], data["handle"], data["password"], data["profile"],
+                                                  SAFETY.classify, previous_session=previous)
+        return self.send_session(session, 201)
+
+    def handle_profile_save(self):
+        session = self.require_session()
+        user = PLATFORM.save_personal_profile(session["user"], self.read_json(), SAFETY.classify)
+        return self.send_json(200, {"ok": True, "user": user})
 
     def handle_logout(self):
         self.require_session(csrf=True)
@@ -436,6 +476,10 @@ class SPAHandler(SimpleHTTPRequestHandler):
             raise ValueError(DEMO_BETTING_REASON)
         if content_type in {"post", "comment"} and is_demo_appearance_attack(text):
             raise ValueError(DEMO_APPEARANCE_ATTACK_REASON)
+        if content_type in {"post", "comment"}:
+            posting_block = public_posting_block(text)
+            if posting_block:
+                raise ValueError(posting_block[1])
         ledger = EVIDENCE.record_publication({**payload, "userId": user["id"], "contentType": content_type})
         content = PLATFORM.create_publication(ledger["publicationId"], payload.get("receiptId"), user, content_type, text, payload.get("metadata"))
         return self.send_json(201, {"ok": True, "authorized": True, "durable": True, **ledger, "content": content, "authenticatedUserId": user["id"]})

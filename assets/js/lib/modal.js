@@ -10,6 +10,7 @@ export function closeModal() {
 // tone: "warn" | "block" | undefined  (colours the accent bar)
 export function openModal({ title, bodyHtml = "", buttons = [], tone, onClose }) {
   closeModal();
+  const opener = document.activeElement;
 
   const overlay = document.createElement("div");
   overlay.className = "modal-overlay";
@@ -33,24 +34,35 @@ export function openModal({ title, bodyHtml = "", buttons = [], tone, onClose })
         try { keepOpen = (await b.onClick()) === false; }
         finally { el.disabled = false; }
       }
-      if (b.closeAfter !== false && !keepOpen) closeModal();
+      if (b.closeAfter !== false && !keepOpen && activeClose === closeThis) closeModal();
     });
     actions.appendChild(el);
   });
 
-  function onKey(e) { if (e.key === "Escape") closeModal(); }
+  function onKey(event) {
+    if (event.key === "Escape") { closeModal(); return; }
+    if (event.key !== "Tab") return;
+    const controls = [...overlay.querySelectorAll("button:not([disabled]), a[href], input:not([disabled]), textarea:not([disabled]), select:not([disabled]), summary")]
+      .filter(el => el.getClientRects().length);
+    if (!controls.length) return;
+    const first = controls[0], last = controls[controls.length - 1];
+    if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last.focus(); }
+    else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus(); }
+  }
   overlay.addEventListener("mousedown", (e) => { if (e.target === overlay) closeModal(); });
   document.addEventListener("keydown", onKey);
   document.body.appendChild(overlay);
   requestAnimationFrame(() => overlay.classList.add("show"));
 
-  activeClose = () => {
+  const closeThis = () => {
     document.removeEventListener("keydown", onKey);
     overlay.classList.remove("show");
     setTimeout(() => overlay.remove(), 140);
+    if (overlay.contains(document.activeElement) && opener?.isConnected) opener.focus();
     if (onClose) onClose();
   };
 
+  activeClose = closeThis;
   const first = actions.querySelector(".btn-teal, .btn-primary") || actions.querySelector(".btn");
   if (first) first.focus();
   return closeModal;

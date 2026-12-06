@@ -5,6 +5,8 @@
 import { moderateContent } from "../moderation.js?v=4.24.1.brand1";
 import { logModerationEvent, submitForEnhancedReview, getBehaviourProfile } from "../store.js?v=4.24.1.brand1";
 import { openModal } from "./modal.js";
+import { navigate } from "./router.js";
+import { moderationGuidance } from "./moderationCopy.js";
 import { sealSvg, toast } from "./ui.js";
 import { escapeHtml } from "./util.js";
 import { enforceOnServer, commitPublicationOnServer } from "../serverEvidence.js?v=4.24.1.brand1";
@@ -89,7 +91,7 @@ export async function submitWithModeration({
       rewriteSuggestion: undefined,
       rewrite: {
         status:"needs_author_point", preservedPoint:"None detected", removed:"Potential prohibited hateful language",
-        rationale:"The stopped draft contains no clear sporting point. K1ND.world will not invent one; state the real point in your own words.",
+        rationale:"The stopped draft contains no clear sporting point. K1ND.WORLD will not invent one; state the real point in your own words.",
       },
     };
   }
@@ -102,7 +104,7 @@ export async function submitWithModeration({
       outcome:"block",
       category:imageAnalysis.category || "media_safety",
       reason:imageAnalysis.reason || "Prohibited content was found in the image",
-      rewrite:{ status:"media_block", preservedPoint:"None validated", removed:"Prohibited media evidence", rationale:"K1ND.world does not rewrite or reproduce prohibited content found inside an image." },
+      rewrite:{ status:"media_block", preservedPoint:"None validated", removed:"Prohibited media evidence", rationale:"K1ND.WORLD does not rewrite or reproduce prohibited content found inside an image." },
       analysis:result.analysis,
     };
   } else if (result.outcome !== "block" && imageAnalysis?.outcome === "review") {
@@ -129,7 +131,7 @@ export async function submitWithModeration({
     if (enforcement.outcome === "block" && priorOutcome !== "block") {
       result = {
         ...result, rewriteSuggestion:undefined, safeDraftSuggestion:undefined,
-        rewrite:{ status:"server_hard_block", preservedPoint:"None validated", removed:"Server-enforced prohibited content", rationale:"The independent server policy hard-blocked this original. K1ND.world will not create a bypass draft." },
+        rewrite:{ status:"server_hard_block", preservedPoint:"None validated", removed:"Server-enforced prohibited content", rationale:"The independent server policy hard-blocked this original. K1ND.WORLD will not create a bypass draft." },
       };
     }
   } catch (error) {
@@ -194,38 +196,39 @@ export async function submitWithModeration({
     return;
   }
 
+  const item = contentType === "comment" ? "comment" : "post";
+  const itemTitle = item === "comment" ? "Comment" : "Post";
+  const editButton = { label:`Edit ${item}`, class:"btn-primary", onClick:onEditRequest };
+
   if (result.outcome === "block") {
     logModerationEvent(user.id, contentType, auditTextForBlockedAttempt(trimmed, result.category), "block", result.reason, eventContext());
     const safeDraft = result.safeDraftSuggestion || "";
-    const safeDraftCard = safeDraft ? `<div class="mod-transform blocked-transform">
-      <div class="mod-original"><span class="mod-mini-label">Original</span><p>Blocked — cannot be published</p></div>
-      <div class="mod-arrow" aria-hidden="true">→</div>
-      <div class="mod-rewrite"><span class="seal">${sealSvg(14)} Source-backed new draft</span><p>${escapeHtml(safeDraft)}</p>
-        <div class="rewrite-proof"><span><b>Point kept</b>${escapeHtml(result.rewrite?.preservedPoint || "Source-backed non-abusive proposition")}</span><span><b>Removed</b>${escapeHtml(result.rewrite?.removed || "Prohibited material")}</span>${result.rewrite?.sourceBasis ? `<span><b>Source basis</b>${escapeHtml(result.rewrite.sourceBasis)}</span>` : ""}<span><b>Safety</b>Validated as a separate clean submission</span></div>
-      </div></div>` : `<div class="no-rewrite-card"><span class="seal">${sealSvg(14)} No rewrite invented</span><b>No separable safe point was found.</b><p>${escapeHtml(result.rewrite?.rationale || "The author must write a new, non-prohibited post in their own words.")}</p></div>`;
+    const safeDraftCard = safeDraft ? `<div class="mod-rewrite"><b>Suggested draft</b><p>${escapeHtml(safeDraft)}</p></div>` : "";
     const mediaEvidence = imageAnalysis ? `<div class="modal-media-evidence"><span class="mini-kicker">Media evidence</span><div><b>${escapeHtml(imageAnalysis.ocr?.text ? (imageAnalysis.category === "slur" ? "[prohibited embedded text withheld]" : imageAnalysis.ocr.text) : "No readable embedded text")}</b><small>${imageAnalysis.ocr?.confidence ? `${Math.round(imageAnalysis.ocr.confidence * 100)}% OCR confidence · ` : ""}${escapeHtml(imageAnalysis.ocr?.engine || "evidence service")}</small></div><p>${escapeHtml(imageAnalysis.productionBoundary || "")}</p></div>` : "";
     openModal({
       tone: "block",
-      title: "This cannot be posted on K1ND.world.",
-      bodyHtml: `<p class="muted">Flagged as <strong>${escapeHtml(result.reason.toLowerCase())}</strong>.
-        The original is blocked before publication and cannot be bypassed or sent live.</p>${serverProof}${mediaEvidence}${safeDraftCard}${safeDraft ? `<p class="muted mod-choice-copy">The clean draft is a separate composition based only on the recoverable point. It has passed K1ND.world's rules and can be used, edited or ignored.</p>` : ""}`,
+      title: `${itemTitle} blocked`,
+      bodyHtml: `<p>${escapeHtml(moderationGuidance(result))}</p>${safeDraftCard}
+        <details><summary>Decision details</summary><p>${escapeHtml(result.reason)}</p>${serverProof}${mediaEvidence}</details>`,
       buttons: [
-        ...(safeDraft ? [{ label:"Use validated new draft", class:"btn-teal", onClick:async () => {
+        editButton,
+        ...(safeDraft ? [{ label:"Publish suggested draft", class:"btn-ghost", onClick:async () => {
           const draftCheck = moderateContent(safeDraft, moderationContext || {});
           if (draftCheck.outcome !== "clean") { toast("That new draft still needs editing"); return false; }
           const receipt = await enforceCandidate(safeDraft);
           if (!receipt) return false;
           logModerationEvent(user.id, contentType, safeDraft, "rewrite_accepted", "User accepted source-backed draft after original hard block", eventContext());
           onPublish(safeDraft, { status:"rewritten_after_block", intervention:result, conversationContext:moderationContext, serverReceipt:receipt });
-          toast("Published the separately validated K1ND.world draft");
+          toast("Suggested draft published");
         } }] : []),
-        { label:"Rewrite yourself", class:"btn-ghost", onClick:() => { if (onEditRequest) onEditRequest(); } },
-        { label: "Understood", class: "btn-primary" },
+        { label:"Appeal decision", class:"btn-ghost", onClick:() => navigate("/appeals") },
+        { label:"Close", class:"btn-quiet" },
       ],
     });
     return;
   }
 
+  const publicationUnconfirmed = result.category === "publication_commit_unavailable";
   const initiallyReview = result.outcome === "review";
   logModerationEvent(
     user.id,
@@ -250,22 +253,18 @@ export async function submitWithModeration({
   const rewriteOptions = Array.isArray(result.rewrite?.options) && result.rewrite.options.length
     ? result.rewrite.options.filter((option) => option.validatedClean)
     : (rewrite ? [{ id:"direct", label:"Direct", suggestion:rewrite, stance:"Source-backed rewrite", validatedClean:true }] : []);
-  const clauseProof = Array.isArray(result.rewrite?.clauses) ? `<div class="rewrite-clause-map"><span class="mini-kicker">Clause-level decision</span>${result.rewrite.clauses.map((clause) => `<div class="${escapeHtml(clause.role)}"><b>${escapeHtml(clause.role)}</b><span>${escapeHtml(clause.text)}</span><small>${escapeHtml(clause.reason)}</small></div>`).join("")}</div>` : "";
-  const rewriteCard = rewrite ? `
-    <div class="mod-transform">
-      <div class="mod-original">
-        <span class="mod-mini-label">Original</span>
-        <p>${escapeHtml(trimmed)}</p>
-      </div>
-      <div class="mod-arrow" aria-hidden="true">→</div>
-      <div class="mod-rewrite">
-        <span class="seal">${sealSvg(14)} Source-backed rewrite</span>
-        <p>${escapeHtml(rewrite)}</p>
-        ${result.rewrite?.preservedPoint ? `<div class="rewrite-proof"><span><b>Point kept</b>${escapeHtml(result.rewrite.preservedPoint)}</span><span><b>Removed</b>${escapeHtml(result.rewrite.removed)}</span>${result.rewrite.sourceBasis ? `<span><b>Source basis</b>${escapeHtml(result.rewrite.sourceBasis)}</span>` : ""}${result.rewrite.evaluation?.score != null ? `<span><b>Meaning fidelity</b>${result.rewrite.evaluation.score}/100 · ${escapeHtml(result.rewrite.evaluation.status.replaceAll("_", " "))}</span>` : ""}</div>` : ""}
-        ${rewriteOptions.length > 1 ? `<div class="rewrite-options"><span class="mini-kicker">Choose the voice—not a generic replacement</span>${rewriteOptions.map((option) => `<div><b>${escapeHtml(option.label)}</b><span>${escapeHtml(option.suggestion)}</span><small>${escapeHtml(option.stance)} · safety re-checked${option.evaluation?.score!=null?` · fidelity ${option.evaluation.score}/100`:""}</small></div>`).join("")}</div>` : ""}
-        ${clauseProof}
-      </div>
-    </div>` : (["needs_author_point", "fidelity_not_proven"].includes(result.rewrite?.status) ? `<div class="no-rewrite-card"><span class="seal">${sealSvg(14)} No rewrite invented</span><b>${result.rewrite?.status === "fidelity_not_proven" ? "A safe-sounding replacement was rejected because its meaning was not proven." : "No genuine point was found to preserve."}</b><p>${escapeHtml(result.rewrite.rationale)}</p></div>` : "");
+  const availableRewrites = rewrite && !behaviourEscalated ? rewriteOptions.slice(0, 2) : [];
+  const drafts = availableRewrites.map((option) => `<div class="mod-rewrite"><b>${
+    availableRewrites.length > 1 ? escapeHtml(option.label) + " draft" : "Suggested draft"
+  }</b><p>${escapeHtml(option.suggestion)}</p></div>`).join("");
+
+  const reasons = result.rewrite;
+  const draftDetails = reasons?.rationale || reasons?.preservedPoint || reasons?.sourceBasis
+    ? `<div class="rewrite-proof">
+        ${reasons.preservedPoint ? `<span><b>Point kept</b>${escapeHtml(reasons.preservedPoint)}</span>` : ""}
+        ${reasons.sourceBasis ? `<span><b>Source</b>${escapeHtml(reasons.sourceBasis)}</span>` : ""}
+        ${reasons.rationale && reasons.status !== "server_required" ? `<span>${escapeHtml(reasons.rationale)}</span>` : ""}
+      </div>` : "";
 
   const submitReview = () => {
     const res = submitForEnhancedReview(user, {
@@ -277,21 +276,18 @@ export async function submitWithModeration({
       toast(res.error || "Could not submit for review");
       return false;
     }
-    toast("Sent to enhanced moderation — not published");
+    toast("Sent for review");
     if (onReviewSubmitted) onReviewSubmitted(res.review);
   };
 
   openModal({
     tone: isReview ? "review" : "warn",
-    title: isReview ? "Enhanced moderation is required" : "This cannot be posted as written",
+    title: publicationUnconfirmed ? "Publication unconfirmed" : isReview ? `${itemTitle} needs review` : `Edit your ${item}`,
     bodyHtml: `
-      <div class="mod-detection-head">
-        <span class="mod-detection-chip">${isReview ? "HELD" : "INTERVENTION"}</span>
-        <div><b>${escapeHtml(result.reason)}</b><span>${escapeHtml(result.category || "safety_check").replaceAll("_", " ")}</span></div>
-      </div>
-      <p>${isReview
-        ? `This original will remain hidden unless a moderator approves it.`
-        : `K1ND.world found wording that targets a person rather than the sporting point. The original cannot be published immediately.`}</p>
+      <p>${escapeHtml(moderationGuidance(result))}</p>
+      ${publicationUnconfirmed ? "" : '<p class="muted">Your original stays private. You can edit it or send it to a moderator.</p>'}
+      ${drafts}
+      <details><summary>Decision details</summary><p>${escapeHtml(result.reason)}</p>
       ${behaviour.count ? `<div class="behaviour-friction ${behaviour.stage}"><b>${escapeHtml(behaviour.label)}</b><span>${escapeHtml(behaviour.message)} · ${behaviour.count} intervention${behaviour.count === 1 ? "" : "s"} this demo session.</span></div>` : ""}
       ${result.analysis?.contextAssessment ? `<div class="moderation-context-proof">
         <span class="mini-kicker">Conversation intelligence</span>
@@ -299,14 +295,11 @@ export async function submitWithModeration({
         <div><b>${escapeHtml(result.analysis.contextAssessment.riskBand)} · ${result.analysis.contextAssessment.riskScore}/100</b><span>${result.analysis.contextAssessment.conversation?.historyTurns || 0} recent turn${result.analysis.contextAssessment.conversation?.historyTurns === 1 ? "" : "s"} assessed</span></div>
       </div>` : ""}
       ${imageAnalysis ? `<div class="modal-media-evidence"><span class="mini-kicker">Media evidence</span><div><b>${escapeHtml(imageAnalysis.ocr?.text || "No readable embedded text")}</b><small>${imageAnalysis.ocr?.confidence ? `${Math.round(imageAnalysis.ocr.confidence * 100)}% OCR confidence · ` : ""}${escapeHtml(imageAnalysis.ocr?.engine || "evidence service")}</small></div><p>${escapeHtml(imageAnalysis.productionBoundary || "")}</p></div>` : ""}
-      ${serverProof}
-      ${rewriteCard}
-      <p class="muted mod-choice-copy">${isReview && behaviourEscalated
-        ? `Because this account has triggered repeated interventions, the original must go to enhanced moderation. Reset Demo Mode to clear the simulated behaviour history.`
-        : rewrite ? `Use the source-backed rewrite, edit it yourself, cancel, or send the original to enhanced moderation.` : `State the real sporting or discussion point yourself, cancel, or send the original to enhanced moderation.`}</p>`,
+      ${serverProof}${draftDetails}</details>`,
     buttons: [
-      ...((rewrite && !behaviourEscalated) ? rewriteOptions.slice(0,2).map((option, index) => ({
-        label: rewriteOptions.length > 1 ? `Use ${option.label.toLowerCase()} rewrite` : "Use accurate rewrite", class: index === 0 ? "btn-teal" : "btn-ghost",
+      editButton,
+      ...availableRewrites.map((option) => ({
+        label: availableRewrites.length > 1 ? `Publish ${option.label.toLowerCase()} draft` : "Publish suggested draft", class:"btn-ghost",
         onClick: async () => {
           const rewriteCheck = moderateContent(option.suggestion, moderationContext || {});
           if (rewriteCheck.outcome !== "clean") {
@@ -317,12 +310,11 @@ export async function submitWithModeration({
           if (!receipt) return false;
           logModerationEvent(user.id, contentType, option.suggestion, "rewrite_accepted", `User accepted ${option.id} source-backed rewrite`, eventContext());
           onPublish(option.suggestion, { status: "rewritten", intervention: result, conversationContext:moderationContext, serverReceipt:receipt });
-          toast(`Published the ${option.label.toLowerCase()} K1ND.world rewrite`);
+          toast(`Published the ${option.label.toLowerCase()} K1ND.WORLD rewrite`);
         },
-      })) : []),
-      { label: "Rewrite yourself", class: "btn-ghost", onClick: () => { if (onEditRequest) onEditRequest(); } },
-      { label: "Cancel", class: "btn-quiet" },
-      { label: behaviourEscalated ? "Send to mandatory review" : "Send for enhanced moderation", class: "btn-primary", onClick: submitReview },
+      })),
+      { label:"Send for review", class:"btn-ghost", onClick:submitReview },
+      { label:"Close", class:"btn-quiet" },
     ],
   });
 }

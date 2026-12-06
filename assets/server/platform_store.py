@@ -5,6 +5,7 @@ import os
 import re
 import secrets
 import sqlite3
+import unicodedata
 import uuid
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -44,6 +45,27 @@ def _public_profile(row):
     return profile
 
 
+def _profile_fields(fields, classify):
+    limits = {"displayName": 40, "bio": 180, "location": 50, "favouriteSport": 30}
+    if not isinstance(fields, dict) or set(fields) - limits.keys():
+        raise ValueError("Only public profile details can be edited.")
+    clean = {}
+    for key, limit in limits.items():
+        value = fields.get(key, "")
+        if not isinstance(value, str):
+            raise ValueError("Profile details must be text.")
+        value = unicodedata.normalize("NFC", value.strip())
+        if len(value) > limit or any(unicodedata.category(c) in {"Cc", "Cf"} and c != "\n" for c in value):
+            raise ValueError("A profile field is too long or contains unsupported characters.")
+        clean[key] = value
+    if len(clean["displayName"]) < 2:
+        raise ValueError("Use a display name of at least two characters.")
+    texts = [v for v in clean.values() if v]
+    if any(classify(v)["outcome"] != "clean" for v in [*texts, " ".join(texts)]):
+        raise ValueError("Please revise your public profile text and try again.")
+    return clean
+
+
 class PlatformStore:
     def __init__(self, root, evidence):
         self.root = Path(root)
@@ -79,6 +101,9 @@ class PlatformStore:
                     remote_address TEXT NOT NULL, created_at TEXT NOT NULL
                 );
                 CREATE INDEX IF NOT EXISTS idx_auth_failures ON auth_failures(user_id, remote_address, created_at DESC);
+                CREATE TABLE IF NOT EXISTS profile_invitations (
+                    token_hash TEXT PRIMARY KEY, expires_at TEXT NOT NULL, used_at TEXT
+                );
                 CREATE TABLE IF NOT EXISTS platform_posts (
                     content_id TEXT PRIMARY KEY, publication_id TEXT UNIQUE, author_id TEXT NOT NULL,
                     content TEXT NOT NULL, sport TEXT NOT NULL, image_url TEXT, image_alt TEXT,
@@ -158,6 +183,67 @@ class PlatformStore:
             row = db.execute("SELECT * FROM platform_users WHERE user_id=? AND active=1", (user_id,)).fetchone()
             return _public_profile(row) if row else None
 
+    def create_personal_profile(self, invitation, handle, password, fields, classify, previous_session=None):
+        if not isinstance(invitation, str) or not re.fullmatch(r"[A-Za-z0-9_-]{32}", invitation):
+            raise PermissionError("The invitation is invalid, expired or already used.")
+        invite_hash = hashlib.sha256(invitation.encode("ascii")).hexdigest()
+        with self.lock, self.connect() as db:
+            if not db.execute("""SELECT 1 FROM profile_invitations
+                    WHERE token_hash=? AND used_at IS NULL AND expires_at>?""", (invite_hash, now_iso())).fetchone():
+                raise PermissionError("The invitation is invalid, expired or already used.")
+        handle = handle.strip().lower() if isinstance(handle, str) else ""
+        if not re.fullmatch(r"[a-z][a-z0-9]{2,23}", handle):
+            raise ValueError("Use 3–24 letters and numbers for your handle, starting with a letter.")
+        if not isinstance(password, str) or not 12 <= len(password) <= 128:
+            raise ValueError("Choose a password of 12–128 characters.")
+        public = _profile_fields(fields, classify)
+        if classify(handle)["outcome"] != "clean":
+            raise ValueError("Please choose a different public handle.")
+        user_id = "member_" + handle
+        profile = dict(public, id=user_id, handle=handle, personalProfile=True, role="observer",
+                       verificationStatus="unverified", canPost=False, trustScore=0, isAthlete=False,
+                       baseFollowers=0, createdAt=now_iso(), avatarUrl="/assets/images/profile-avatar.svg")
+        salt = secrets.token_bytes(16)
+        verifier = _hash_pin(password, salt)
+        with self.lock, self.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            redeemed = db.execute("""UPDATE profile_invitations SET used_at=?
+                WHERE token_hash=? AND used_at IS NULL AND expires_at>?""", (now_iso(), invite_hash, now_iso()))
+            if redeemed.rowcount != 1:
+                raise PermissionError("The invitation is invalid, expired or already used.")
+            if db.execute("SELECT 1 FROM platform_users WHERE lower(json_extract(profile_json,'$.handle'))=?", (handle,)).fetchone():
+                raise ValueError("That handle is already in use.")
+            if previous_session:
+                db.execute("UPDATE auth_sessions SET revoked_at=? WHERE token_hash=?", (now_iso(), previous_session["tokenHash"]))
+            db.execute("""INSERT INTO platform_users
+                (user_id,role,verification_status,can_post,pin_salt,pin_hash,profile_json)
+                VALUES (?,'observer','unverified',0,?,?,?)""", (user_id, salt, verifier, json.dumps(profile)))
+            return self._new_session(db, profile)
+
+    def save_personal_profile(self, user, fields, classify):
+        if not user.get("personalProfile"):
+            raise PermissionError("Create your own profile to edit its details.")
+        public = _profile_fields(fields, classify)
+        with self.lock, self.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute("SELECT * FROM platform_users WHERE user_id=? AND active=1", (user["id"],)).fetchone()
+            if row is None:
+                raise PermissionError("Sign in again.")
+            profile = _public_profile(row)
+            profile.update(public)
+            db.execute("UPDATE platform_users SET profile_json=? WHERE user_id=?", (json.dumps(profile), user["id"]))
+            return profile
+
+    def _new_session(self, db, profile):
+        raw_token = secrets.token_urlsafe(32)
+        token_hash = hashlib.sha256(raw_token.encode("utf-8")).hexdigest()
+        csrf = secrets.token_urlsafe(24)
+        created = datetime.now(timezone.utc)
+        expires = created + timedelta(hours=SESSION_HOURS)
+        db.execute("""INSERT INTO auth_sessions (token_hash,user_id,csrf_token,created_at,expires_at)
+            VALUES (?,?,?,?,?)""", (token_hash, profile["id"], csrf, created.isoformat(), expires.isoformat()))
+        return {"token": raw_token, "csrfToken": csrf, "expiresAt": expires.isoformat(), "user": profile}
+
     def authenticate(self, user_id, pin, remote_address="local"):
         user_id = str(user_id or "")[:80]
         remote_address = str(remote_address or "local")[:120]
@@ -171,19 +257,10 @@ class PlatformStore:
             valid = bool(row and row["pin_hash"] and hmac.compare_digest(row["pin_hash"], _hash_pin(str(pin or ""), row["pin_salt"])))
             if not valid:
                 db.execute("INSERT INTO auth_failures (user_id,remote_address,created_at) VALUES (?,?,?)", (user_id, remote_address, now_iso()))
-                raise PermissionError("The demo account or PIN was not recognised.")
+                db.commit()
+                raise PermissionError("The account or password was not recognised.")
             db.execute("DELETE FROM auth_failures WHERE user_id=? AND remote_address=?", (user_id, remote_address))
-            raw_token = secrets.token_urlsafe(32)
-            token_hash = hashlib.sha256(raw_token.encode("utf-8")).hexdigest()
-            csrf = secrets.token_urlsafe(24)
-            created = datetime.now(timezone.utc)
-            expires = created + timedelta(hours=SESSION_HOURS)
-            db.execute("""INSERT INTO auth_sessions (token_hash,user_id,csrf_token,created_at,expires_at)
-                VALUES (?,?,?,?,?)""", (token_hash, user_id, csrf, created.isoformat(), expires.isoformat()))
-            return {
-                "token": raw_token, "csrfToken": csrf, "expiresAt": expires.isoformat(),
-                "user": _public_profile(row),
-            }
+            return self._new_session(db, _public_profile(row))
 
     def session(self, raw_token):
         if not raw_token:

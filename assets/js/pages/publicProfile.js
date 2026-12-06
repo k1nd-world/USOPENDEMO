@@ -3,11 +3,11 @@
 import {
   useCurrentUser, getState, getProfile, getProfileByHandle, profilePath, isFollowing, getFollowerCount,
   getFollowingCount, getFollowers, getFollowing, toggleFollow,
-  addLike, removeLike,
+  addLike, removeLike, isServerAuthenticated,
 } from "../store.js?v=4.24.1.brand1";
 import { escapeHtml, timeAgo, fmtDate, fmtCount } from "../lib/util.js";
 import { authorBadges, heartIcon, commentIcon, toast } from "../lib/ui.js";
-import { render as renderRoute } from "../lib/router.js";
+import { navigate, render as renderRoute } from "../lib/router.js";
 import { isPublicExperience } from "../lib/publicExperience.js?v=4.24.1.brand1";
 
 const activeTabs = new Map();
@@ -37,13 +37,13 @@ export function renderPublicProfile(outlet, params = {}) {
     .filter((comment) => comment.authorId === profile.id && comment.moderationStatus !== "removed")
     .sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
   const tab = activeTabs.get(profile.id) || "posts";
-  const ownProfile = viewer.id === profile.id;
+  const ownProfile = isServerAuthenticated() && viewer.id === profile.id;
 
   outlet.innerHTML = `
     <div class="public-profile-wrap" data-profile-id="${escapeHtml(profile.id)}">
       <div class="public-profile-cover ${profile.isAthlete ? "athlete-cover-variant" : ""}"></div>
       <section class="public-profile-header">
-        <img class="avatar public-profile-avatar" src="${profile.avatarUrl}" alt="${escapeHtml(profile.displayName)}">
+        <img class="avatar public-profile-avatar" src="${profile.avatarUrl}" alt="">
         <div class="public-profile-actions">
           ${ownProfile
             ? `<a class="btn btn-ghost" data-link href="/profile">Manage my profile</a>`
@@ -54,7 +54,7 @@ export function renderPublicProfile(outlet, params = {}) {
           ${authorBadges(profile, { hideRole: publicMode })}
         </div>
         <div class="public-profile-handle">@${escapeHtml(profile.handle || profile.id)}</div>
-        <p class="public-profile-bio">${escapeHtml(profile.bio || "K1ND.world community member.")}</p>
+        <p class="public-profile-bio">${escapeHtml(profile.bio || "K1ND.WORLD community member.")}</p>
         <div class="public-profile-meta">
           ${profile.location ? `<span>⌖ ${escapeHtml(profile.location)}</span>` : ""}
           ${profile.favouriteSport ? `<span>◉ ${escapeHtml(profile.favouriteSport)}</span>` : ""}
@@ -83,18 +83,22 @@ export function renderPublicProfile(outlet, params = {}) {
 }
 
 function tabButton(id, label, count, active) {
-  return `<button class="profile-tab ${active === id ? "active" : ""}" data-profile-tab="${id}">
+  return `<button class="profile-tab ${active === id ? "active" : ""}" data-profile-tab="${id}" aria-pressed="${active === id}">
     ${label}${count == null ? "" : ` <span>${count}</span>`}
   </button>`;
 }
 
 function followButton(viewer, profile) {
+  if (!isServerAuthenticated()) {
+    return `<a class="btn btn-teal" data-link href="/sign-in" aria-label="Sign in to follow ${escapeHtml(profile.displayName)}">Follow</a>`;
+  }
   const following = isFollowing(viewer.id, profile.id);
+  const label = escapeHtml((following ? "Unfollow " : "Follow ") + profile.displayName);
   return following
-    ? `<button class="btn btn-ghost btn-follow-on" data-follow-user="${profile.id}">
+    ? `<button type="button" class="btn btn-ghost btn-follow-on" data-follow-user="${escapeHtml(profile.id)}" aria-pressed="true" aria-label="${label}">
          <span class="lbl-following">Following ✓</span><span class="lbl-unfollow">Unfollow</span>
        </button>`
-    : `<button class="btn btn-teal" data-follow-user="${profile.id}">Follow</button>`;
+    : `<button type="button" class="btn btn-teal" data-follow-user="${escapeHtml(profile.id)}" aria-pressed="false" aria-label="${label}">Follow</button>`;
 }
 
 function renderTab(tab, profile, viewer, state, posts, replies, publicMode) {
@@ -116,8 +120,8 @@ function renderPosts(posts, viewer, state) {
       <div class="post-body">${escapeHtml(post.content)}</div>
       ${post.imageUrl ? `<div class="post-image"><img src="${post.imageUrl}" alt="${escapeHtml(post.imageAlt || "Post image")}" loading="lazy"></div>` : ""}
       <div class="post-actions">
-        <button class="act ${liked ? "act-on" : ""}" data-profile-like="${post.id}" aria-pressed="${liked}">${heartIcon(liked)} <span>${likeCount}</span></button>
-        <a class="act" data-link href="/feed">${commentIcon()} <span>${commentCount}</span></a>
+        <button class="act ${liked ? "act-on" : ""}" data-profile-like="${post.id}" aria-pressed="${liked}" aria-label="Like post">${heartIcon(liked)} <span>${likeCount}</span></button>
+        <a class="act" data-link href="/feed" aria-label="View comments in the feed">${commentIcon()} <span>${commentCount}</span></a>
       </div>
     </article>`;
   }).join("")}</div>`;
@@ -132,7 +136,7 @@ function renderReplies(replies, state) {
       <div class="post-time">Replying on ${postAuthor ? `<a data-link href="${profilePath(postAuthor)}">${escapeHtml(postAuthor.displayName)}</a>` : "a post"} · ${timeAgo(reply.createdAt)} ago</div>
       <div class="profile-reply-text">${escapeHtml(reply.content)}</div>
       ${post ? `<div class="quoted-post">${escapeHtml(post.content)}</div>` : ""}
-      <a class="text-link" data-link href="/feed">View conversation →</a>
+      <a class="text-link" data-link href="/feed">View feed</a>
     </article>`;
   }).join("")}</div>`;
 }
@@ -145,7 +149,7 @@ function renderAbout(profile, state, publicMode) {
   return `<div class="profile-about-grid">
     <div class="info-card">
       <div class="card-eyebrow">About</div>
-      <p>${escapeHtml(profile.bio || "K1ND.world community member.")}</p>
+      <p>${escapeHtml(profile.bio || "K1ND.WORLD community member.")}</p>
       <div class="kvline"><span class="k">Public handle</span><span class="v">@${escapeHtml(profile.handle || profile.id)}</span></div>
       <div class="kvline"><span class="k">Favourite sport</span><span class="v">${escapeHtml(profile.favouriteSport || "Sport")}</span></div>
       <div class="kvline"><span class="k">Location</span><span class="v">${escapeHtml(profile.location || "Not shared")}</span></div>
@@ -183,6 +187,7 @@ function attachProfileHandlers(root, profile, viewer) {
   root.addEventListener("click", (event) => {
     const follow = event.target.closest("[data-follow-user]");
     if (follow) {
+      if (!isServerAuthenticated()) { navigate("/sign-in"); return; }
       const result = toggleFollow(viewer.id, follow.dataset.followUser);
       if (!result.ok) toast(result.error || "Unable to follow this user");
       else toast(result.following ? `Following ${profile.displayName}` : `Unfollowed ${profile.displayName}`);

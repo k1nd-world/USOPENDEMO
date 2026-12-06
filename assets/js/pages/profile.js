@@ -1,8 +1,9 @@
 // assets/js/pages/profile.js
 
 import {
-  useCurrentUser, getState, canComment, canPublish, isAdmin, profilePath, updateProfile, isServerAuthenticated,
+  useCurrentUser, getState, canComment, canPublish, isAdmin, profilePath, isServerAuthenticated,
 } from "../store.js?v=4.24.1.brand1";
+import { createPersonalProfile, savePersonalProfile } from "../serverPlatform.js?v=4.24.1.brand1";
 import { escapeHtml, timeAgo, fmtDate } from "../lib/util.js";
 import { sealSvg, authorBadges, toast } from "../lib/ui.js";
 import { isPublicExperience } from "../lib/publicExperience.js?v=4.24.1.brand1";
@@ -50,11 +51,11 @@ function statusPill(status) {
 
 export function renderProfile(outlet) {
   if (!isServerAuthenticated()) {
-    outlet.innerHTML = `<section class="product-access-card">
-      <span class="eyebrow">Your account</span><h1>Profile</h1>
-      <p>Sign in to edit your profile, see your activity and manage verification.</p>
-      <a class="btn btn-teal" data-link href="/sign-in">Sign in</a>
-    </section>`;
+    outlet.innerHTML = `<div class="profile-wrap"><div class="page-head"><div>
+      <span class="eyebrow">Your account</span><h1>Create a profile</h1></div></div>
+      <p>Already have a profile? <a class="text-link" data-link href="/sign-in?account=personal">Sign in with your handle</a>.</p>
+      ${createProfileSection()}</div>`;
+    attachProfileEdit(outlet);
     return;
   }
   const user = useCurrentUser();
@@ -69,13 +70,15 @@ export function renderProfile(outlet) {
 
   outlet.innerHTML = `
     <div class="profile-wrap">
-      <div class="page-head"><div><span class="eyebrow">Profile</span><h1 style="display:none">Profile</h1></div></div>
+      <div class="page-head"><span class="eyebrow">Your profile</span></div>
 
-      <div class="profile-header">
+      <div class="profile-header member-profile-card">
         <img class="avatar avatar-lg" src="${user.avatarUrl}" alt="">
         <div class="who">
           <div class="row gap-8 wrap">${statusPill(user.verificationStatus)}</div>
           <h1>${escapeHtml(user.displayName)}</h1>
+          <span class="member-handle">@${escapeHtml(user.handle || user.id)}</span>
+          ${user.bio ? `<p>${escapeHtml(user.bio)}</p>` : ""}
           <div class="row gap-8 wrap">
             ${publicMode ? "" : authorBadges(user)}
             ${publicMode ? "" : `<span class="badge">${escapeHtml(user.role)}</span>`}
@@ -84,21 +87,16 @@ export function renderProfile(outlet) {
           ${publicMode ? "" : `<div class="profile-demo-note">🔒 Demo verification status — no real identity is stored.</div>`}
         </div>
         <div class="row gap-8 wrap">
+          ${user.personalProfile ? '<button class="btn btn-teal" type="button" data-profile-edit-toggle aria-expanded="false" aria-controls="profile-fields">Edit profile</button>' : ""}
           <a class="btn btn-ghost" data-link href="${profilePath(user)}">View public profile</a>
-          <a class="btn btn-ghost" data-link href="/verify">Manage verification</a>
+          ${user.personalProfile ? "" : `<a class="btn btn-ghost" data-link href="/verify">Manage verification</a>`}
           <a class="btn btn-ghost" data-link href="/appeals">Appeal decisions</a>
         </div>
       </div>
 
-      <div class="info-card profile-edit-card">
-        <div class="profile-edit-head">
-          <div>
-            <div class="card-eyebrow">Public profile details</div>
-            <p class="muted">These details appear on your public K1ND.world profile. Your handle and verification status remain fixed.</p>
-          </div>
-          <button class="btn btn-ghost btn-sm" type="button" data-profile-edit-toggle>Edit profile</button>
-        </div>
-        <form class="profile-edit-form" data-profile-edit-form hidden>
+      ${user.personalProfile ? `<form class="info-card profile-edit-card profile-edit-form" id="profile-fields" data-profile-edit-form hidden>
+          <h2>Edit profile</h2>
+          <p class="muted">These details appear on your public K1ND.WORLD profile.</p>
           <div class="form-grid two-col">
             <label class="field"><span>Display name</span><input name="displayName" maxlength="40" required value="${escapeHtml(user.displayName)}"></label>
             <label class="field"><span>Public handle</span><input value="@${escapeHtml(user.handle || user.id)}" disabled aria-label="Public handle"></label>
@@ -112,12 +110,13 @@ export function renderProfile(outlet) {
             <span class="muted">Profile text is checked before it is saved.</span>
             <button class="btn btn-teal" type="submit">Save profile</button>
           </div>
-        </form>
-      </div>
+          <p class="form-error" role="alert" data-profile-error hidden></p>
+        </form>` : createProfileSection()}
 
       <div class="profile-grid ${publicMode ? "public-profile-mode" : ""}">
         <div class="info-card">
           <div class="card-eyebrow">${publicMode ? "Account access" : "Verification &amp; access"}</div>
+          ${user.personalProfile ? '<p>You can browse the feed, follow people and like posts. Commenting and posting are limited to designated preview accounts.</p><a class="text-link" data-link href="/feed">Browse the feed</a>' : ""}
           <div class="kvline"><span class="k">Status</span><span class="v">${prettyStatus(user.verificationStatus)}</span></div>
           ${publicMode ? "" : `<div class="kvline"><span class="k">Provider</span><span class="v">${lastV ? "Simulated" : "—"}</span></div>`}
           ${publicMode ? "" : `<div class="kvline"><span class="k">Reference</span><span class="v mono">${lastV ? escapeHtml(lastV.referenceId) : "—"}</span></div>`}
@@ -158,44 +157,91 @@ export function renderProfile(outlet) {
                 <div class="meta">${a.type} · ${timeAgo(a.at)} ago</div>
                 <div class="txt">${escapeHtml(a.text)}</div>
               </div>`).join("")
-            : `<div class="activity-empty">No posts or comments yet. ${canComment(user) ? "Join the conversation on the feed." : "Get verified to participate."}</div>`}
+            : `<div class="activity-empty">${user.personalProfile ? "Browse the feed to find people to follow and posts to like." : "No posts or comments yet. " + (canComment(user) ? "Join the conversation on the feed." : "Get verified to participate.")}</div>`}
         </div>
       </div>
     </div>`;
 
-  attachProfileEdit(outlet, user);
+  attachProfileEdit(outlet);
 }
 
-function attachProfileEdit(outlet, user) {
+function createProfileSection() {
+  return `<section class="info-card stack">
+    <h2>Your invitation</h2>
+    <p>With this invitation, you can browse the feed, follow people and like posts. Commenting and posting are limited to designated preview accounts.</p>
+    <p>Enter the single-use code from your host and choose your own sign-in details. Your handle, display name and bio will be public.</p>
+    <form class="profile-edit-form" data-create-personal>
+      <label class="field"><span>Invitation code</span><input name="invitation" autocomplete="off" autocapitalize="none" spellcheck="false" maxlength="32" required></label>
+      <div class="form-grid two-col">
+        <label class="field"><span>Public handle</span><input name="handle" autocomplete="username" autocapitalize="none" spellcheck="false" pattern="[A-Za-z][A-Za-z0-9]{2,23}" maxlength="24" required><small>3–24 letters and numbers, starting with a letter.</small></label>
+        <label class="field"><span>Display name</span><input name="displayName" minlength="2" maxlength="40" required></label>
+      </div>
+      <label class="field"><span>Bio (optional)</span><textarea name="bio" maxlength="180" rows="3"></textarea><small>Use a fictional profile for testing. Leave out contact details.</small></label>
+      <label class="field"><span>Your new password</span><input name="password" type="password" autocomplete="new-password" minlength="12" maxlength="128" required><small>At least 12 characters.</small></label>
+      <div><button class="btn btn-teal" type="submit">Create my profile</button></div>
+      <p class="form-error" role="alert" data-profile-error hidden></p>
+    </form>
+  </section>`;
+}
+
+function attachProfileEdit(outlet) {
+  const create = outlet.querySelector("[data-create-personal]");
+  if (create) {
+    create.addEventListener("submit", (event) => submitProfile(event, async (data) => {
+      await createPersonalProfile(data.get("invitation").trim(), data.get("handle"), data.get("password"), {
+        displayName:data.get("displayName"), bio:data.get("bio"),
+      });
+      toast("Your profile is ready. You can browse the feed.");
+    }));
+    return;
+  }
   const toggle = outlet.querySelector("[data-profile-edit-toggle]");
   const form = outlet.querySelector("[data-profile-edit-form]");
   if (!toggle || !form) return;
 
   toggle.addEventListener("click", () => {
     form.hidden = !form.hidden;
+    toggle.setAttribute("aria-expanded", String(!form.hidden));
     toggle.textContent = form.hidden ? "Edit profile" : "Cancel editing";
-    if (!form.hidden) form.querySelector('[name="displayName"]')?.focus();
+    if (form.hidden) {
+      form.reset();
+      form.querySelector("[data-profile-error]").hidden = true;
+      count.textContent = String(bio.value.length);
+    } else {
+      form.querySelector('[name="displayName"]')?.focus();
+    }
   });
 
   const bio = form.querySelector('[name="bio"]');
   const count = form.querySelector("[data-bio-count]");
   bio?.addEventListener("input", () => { if (count) count.textContent = String(bio.value.length); });
 
-  form.addEventListener("submit", (event) => {
-    event.preventDefault();
-    const data = new FormData(form);
-    const result = updateProfile(user.id, {
+  form.addEventListener("submit", (event) => submitProfile(event, async (data) => {
+    await savePersonalProfile({
       displayName: data.get("displayName"),
       bio: data.get("bio"),
       location: data.get("location"),
       favouriteSport: data.get("favouriteSport"),
     });
-    if (!result.ok) {
-      toast(result.error || "Unable to save profile");
-      return;
-    }
     toast("Profile updated");
-  });
+  }));
+}
+
+async function submitProfile(event, save) {
+  event.preventDefault();
+  const form = event.currentTarget;
+  const submit = form.querySelector("button[type=submit]");
+  const error = form.querySelector("[data-profile-error]");
+  submit.disabled = true;
+  error.hidden = true;
+  try {
+    await save(new FormData(form));
+  } catch (problem) {
+    error.textContent = problem.message || "Unable to save your profile.";
+    error.hidden = false;
+  } finally {
+    submit.disabled = false;
+  }
 }
 
 function yn(v) { return v ? `<span class="badge badge-ok">yes</span>` : `<span class="badge">no</span>`; }

@@ -23,6 +23,51 @@ def is_demo_appearance_attack(text):
     return normalized == "i think she looks like a man"
 
 
+# Match the established demo accusation in the author's own sentence. A quote
+# occupies a slot so deleting it cannot accidentally join unrelated words.
+BRIBERY_ASSERTION = re.compile(
+    r"(?:^|[.!?;]\s+)(?:i think\s+)?(?:the\s+){1,2}"
+    r"(?:player|umpire|referee|official)\s+(?:took|accepted)\s+a\s+bribe"
+    r"(?:\s+(?:to\s+(?:fix|rig|influence)|at|in|during|before|after)\b[^.!?;]{1,160})?"
+    r"(?:\s*$|[.!;]+(?=\s|$))", re.I,
+)
+QUOTED_WORDS = re.compile(r""""[^"]*"|“[^”]*”|‘[^’]*’|(?<!\w)'[^']*'(?!\w)""")
+EMAIL_ADDRESS = re.compile(r"\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b", re.I)
+PHONE_CANDIDATE = re.compile(r"\+?\d[\d\s().-]{6,}\d")
+PHONE_CONTEXT = re.compile(r"\b(?:call|phone|mobile|telephone|tel|text|sms|whats?app|facetime|signal|contact|number|ring|reach\s+(?:me|him|her|them))\b", re.I)
+
+
+def personal_contact_present(text):
+    # Same positive patterns as containsPersonalContact in the Feed client.
+    if EMAIL_ADDRESS.search(text):
+        return True
+    for match in PHONE_CANDIDATE.finditer(text):
+        candidate = match.group()
+        count = sum(ch.isdecimal() for ch in candidate)
+        if not 7 <= count <= 15:
+            continue
+        if (candidate.startswith("+") and count >= 8) or (candidate.startswith("0") and count in (10, 11)):
+            return True
+        if re.fullmatch(r"(?:\(?\d{3}\)?[\s.-])\d{3}[\s.-]\d{4}", candidate):
+            return True
+        groups = re.findall(r"\d+", candidate)
+        if count >= 10 and len(groups) >= 2 and all(2 <= len(group) <= 6 for group in groups):
+            return True
+        if PHONE_CONTEXT.search(text):
+            return True
+    return False
+
+
+def public_posting_block(text):
+    original = unicodedata.normalize("NFKC", str(text or ""))
+    if personal_contact_present(original):
+        return "personal_contact", "Personal contact details", "public-personal-contact-v1"
+    unquoted = " ".join(QUOTED_WORDS.sub(" quoted_wording ", original).split())
+    if BRIBERY_ASSERTION.search(unquoted):
+        return "bribery_allegation", "The message accuses a sporting participant or official of bribery", "demo-bribery-allegation"
+    return None
+
+
 def _protected_pattern(term):
     compact = re.sub(r"[^a-z0-9]", "", term.lower())
     body = r"[^a-z0-9]{0,12}".join(rf"{re.escape(char)}+" for char in compact)
@@ -154,6 +199,20 @@ class UniversalSafetyEngine:
         return None, None
 
     def classify(self, text):
+        decision = self._classify_context(text)
+        if decision["outcome"] == "block":
+            return decision
+        posting_block = public_posting_block(text)
+        if not posting_block:
+            return decision
+        category, reason, match_id = posting_block
+        return {
+            **decision, "outcome": "block", "category": category, "reason": reason,
+            "policyVersion": "k1nd-public-posting-20261205.1",
+            "matchedRuleIds": [*decision.get("matchedRuleIds", []), match_id],
+        }
+
+    def _classify_context(self, text):
         baseline = self.policy.classify(text)
         if is_demo_appearance_attack(text):
             matched_rule_ids = list(baseline.get("matchedRuleIds") or [])
