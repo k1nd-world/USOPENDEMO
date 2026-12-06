@@ -9,6 +9,7 @@ import {
 
 import { renderFeed } from "./pages/feed.js?v=4.24.1.brand1";
 import { renderCreate } from "./pages/create.js?v=4.24.1.journeys2";
+import { renderSubmissions } from "./pages/submissions.js";
 import { renderVerify } from "./pages/verify.js?v=4.24.1.journeys2";
 import { renderProfile } from "./pages/profile.js?v=4.24.1.journeys2";
 import { renderAthlete } from "./pages/athlete.js?v=4.24.1.brand1";
@@ -53,7 +54,7 @@ const WORKSPACE_NAV = [
 function navCurrent(path) {
   if (path === "/") return "/feed";
   if (path === "/match-room") return "/arena";
-  if (path === "/verify" || path === "/appeals" || path.startsWith("/user/")) return "/profile";
+  if (path === "/verify" || path === "/appeals" || path === "/submissions" || path.startsWith("/user/")) return "/profile";
   return path;
 }
 
@@ -139,6 +140,7 @@ registerRoute("/create", renderCreate);
 registerRoute("/verify", renderVerify);
 registerRoute("/profile", renderProfile);
 registerRoute("/appeals", renderAppeals);
+registerRoute("/submissions", renderSubmissions);
 registerPatternRoute("/user/:id", renderPublicProfile);
 const presenterOnly = (handler) => (outlet, params) => {
   if (!isModeratorSession()) {

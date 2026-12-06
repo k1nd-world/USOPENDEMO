@@ -69,7 +69,8 @@ export function renderSignIn(outlet) {
       const account = selected === "personal" ? "member_" + form.elements.handle.value.trim().toLowerCase() : selected;
       await loginServerSession(account, form.elements.pin.value);
       toast("Signed in");
-      navigate("/feed");
+      const next = new URLSearchParams(window.location.search).get("next");
+      navigate(next === "submissions" || next === "appeals" ? "/" + next : "/feed");
     } catch (problem) {
       error.textContent = problem.message || "Sign-in failed"; error.hidden = false;
     } finally {

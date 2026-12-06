@@ -35,7 +35,7 @@ export function openModal({ title, bodyHtml = "", buttons = [], tone, onClose })
       let keepOpen = false;
       if (b.onClick) {
         el.disabled = true;
-        try { keepOpen = (await b.onClick()) === false; }
+        try { keepOpen = (await b.onClick(el)) === false; }
         finally { el.disabled = false; }
       }
       if (b.closeAfter !== false && !keepOpen && activeClose === closeThis) closeModal();

@@ -150,6 +150,7 @@ export function renderProfile(outlet) {
 
       <div class="info-card" style="margin-top:16px">
         <div class="card-eyebrow">Recent activity</div>
+        <p><a class="text-link" data-link href="/submissions">My submissions</a></p>
         <div class="activity-list">
           ${activity.length
             ? activity.map((a) => `

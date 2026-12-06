@@ -135,13 +135,45 @@ class EvidenceStore:
         return signed
 
     def record_appeal(self, payload):
+        appeal_id = str(payload.get("appealId") or "").strip()
+        if not appeal_id or len(appeal_id) > 120:
+            raise ValueError("A valid appeal identity is required")
+        if appeal_id == "ap1":
+            raise PermissionError("Example appeals cannot be resubmitted")
+        immutable = {
+            "receipt_id": payload.get("receiptId") or None,
+            "local_event_id": payload.get("localEventId") or None,
+            "user_id": payload["userId"],
+            "statement": payload["statement"],
+        }
         with self.lock, self.connect() as db:
-            if payload.get("receiptId") and not db.execute("SELECT 1 FROM decisions WHERE receipt_id=?", (payload["receiptId"],)).fetchone():
-                raise ValueError("Receipt does not exist")
-            db.execute("""INSERT OR REPLACE INTO appeals
+            # A lost response may be retried concurrently or after adjudication.
+            # Serialize the lookup/insert and never replace an existing appeal.
+            db.execute("BEGIN IMMEDIATE")
+            existing = db.execute("SELECT * FROM appeals WHERE appeal_id=?", (appeal_id,)).fetchone()
+            if existing:
+                if existing["user_id"] != immutable["user_id"]:
+                    raise PermissionError("This appeal belongs to another account")
+                if any(existing[key] != value for key, value in immutable.items()):
+                    raise ValueError("A saved appeal cannot be changed during delivery retry")
+                row = dict(existing)
+            else:
+                if immutable["receipt_id"]:
+                    decision = db.execute("SELECT user_id FROM decisions WHERE receipt_id=?", (immutable["receipt_id"],)).fetchone()
+                    if not decision:
+                        raise ValueError("Receipt does not exist")
+                    if decision["user_id"] != immutable["user_id"]:
+                        raise PermissionError("An appeal can only reference your own moderation receipt")
+                created = now_iso()
+                db.execute("""INSERT INTO appeals
                 (appeal_id,receipt_id,local_event_id,user_id,statement,status,created_at) VALUES (?,?,?,?,?,'pending',?)""", (
-                payload["appealId"], payload.get("receiptId"), payload.get("localEventId"), payload["userId"], payload["statement"], now_iso(),
-            ))
+                    appeal_id, immutable["receipt_id"], immutable["local_event_id"], immutable["user_id"], immutable["statement"], created,
+                ))
+                row = dict(db.execute("SELECT * FROM appeals WHERE appeal_id=?", (appeal_id,)).fetchone())
+        return {
+            "appealId": row["appeal_id"], "status": row["status"], "createdAt": row["created_at"],
+            "resolvedAt": row["resolved_at"], "resolvedBy": row["resolved_by"], "idempotent": bool(existing),
+        }
 
     def record_publication(self, payload):
         receipt_id = str(payload.get("receiptId") or "")

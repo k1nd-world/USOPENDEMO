@@ -932,8 +932,11 @@ export function resolvePolicyLearning(admin, learningId, decision) {
 // ---- appeals and adjudication ---------------------------------------------
 // Appeals do not erase the original audit event. They create a linked,
 // inspectable adjudication and turn corrected decisions into regression work.
+const activeAppealDeliveries = new Set();
+
 export function submitAppeal(user, moderationEventId, statement) {
-  if (!user) return { ok:false, error:"Sign in to appeal a decision." };
+  if (!user || !isServerAuthenticated() || useCurrentUser().id !== user.id)
+    return { ok:false, error:"Sign in to appeal a decision." };
   const event = state.moderationEvents.find((item) => item.id === moderationEventId && item.userId === user.id);
   if (!event || !["warning", "block", "review_rejected", "review_required"].includes(event.eventType)) return { ok:false, error:"That moderation decision is not available for appeal." };
   if (state.appeals.some((item) => item.userId === user.id && item.moderationEventId === event.id && item.status === "pending")) return { ok:false, error:"This decision already has a pending appeal." };
@@ -945,13 +948,40 @@ export function submitAppeal(user, moderationEventId, statement) {
     originalOutcome:event.eventType, originalCategory:event.context?.category || "not_recorded",
     status:"pending", durableStatus:"pending", createdAt:new Date().toISOString(),
   };
+  activeAppealDeliveries.add(row.id);
   state.appeals.push(row); emit(); return { ok:true, appeal:row };
 }
 
-export function markAppealDurability(appealId, status) {
+export function isAppealDeliveryInFlight(appeal) {
+  return !!appeal && activeAppealDeliveries.has(appeal.id);
+}
+
+export function canRetryAppeal(user, appeal) {
+  return !!user && isServerAuthenticated() && useCurrentUser().id === user.id
+    && !!appeal && appeal.userId === user.id && /^ap_/.test(appeal.id)
+    && appeal.status === "pending" && ["unavailable", "pending"].includes(appeal.durableStatus)
+    && !isAppealDeliveryInFlight(appeal);
+}
+
+export function beginAppealRetry(user, appealId) {
+  const appeal = state.appeals.find((item) => item.id === appealId);
+  if (!canRetryAppeal(user, appeal)) return { ok:false, error:"This appeal is not available for delivery retry." };
+  activeAppealDeliveries.add(appeal.id);
+  appeal.durableStatus = "pending";
+  emit();
+  return { ok:true, appeal };
+}
+
+export function markAppealDurability(appealId, status, receipt = null) {
   const appeal = state.appeals.find((item) => item.id === appealId);
   if (!appeal) return { ok:false, error:"Appeal not found." };
+  activeAppealDeliveries.delete(appeal.id);
   appeal.durableStatus = ["stored", "unavailable"].includes(status) ? status : "pending";
+  if (status === "stored" && receipt?.appealId === appealId && ["upheld", "overturned", "corrected"].includes(receipt.status)) {
+    appeal.status = receipt.status;
+    appeal.resolvedAt = receipt.resolvedAt;
+    appeal.resolvedBy = receipt.resolvedBy;
+  }
   emit();
   return { ok:true, appeal };
 }

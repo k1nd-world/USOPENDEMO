@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { beforeEach, mock, test } from "node:test";
 
-let dialog, published, reviewed, events, edited, route, server, commit;
+let dialog, published, reviewed, events, edited, route, server, commit, deliverReview;
 const fixtureUser = { id:"synthetic-author" };
 const lib = new URL("../assets/js/lib/", import.meta.url);
 function stub(path, namedExports) {
@@ -17,8 +17,11 @@ stub("../store.js?v=4.24.1.brand1", {
   submitForEnhancedReview: (user, item) => { reviewed.push(item.text); return {ok:true, review:item}; },
 });
 stub("../serverEvidence.js?v=4.24.1.brand1", {
-  enforceOnServer: async (input) => ({receiptId:"fictional-receipt", policyVersion:"fictional-policy", ...await server(input)}),
+  enforceOnServer: async (input) => ({receiptId:"fictional-receipt", signature:"fictional-signature", policyVersion:"fictional-policy", ...await server(input)}),
   commitPublicationOnServer: (input) => commit(input),
+});
+stub("../serverPlatform.js?v=4.24.1.brand1", {
+  serverRequest: (path, options) => deliverReview(path, JSON.parse(options.body)),
 });
 const { submitWithModeration } = await import(new URL("./moderationFlow.js", lib));
 function submit(text, contentType="post") {
@@ -35,6 +38,12 @@ beforeEach(() => {
   published = []; reviewed = []; events = [];
   server = ({clientDecision}) => clientDecision;
   commit = async () => ({authorized:true, publicationId:"fictional"});
+  deliverReview = async (path, body) => {
+    assert.equal(path, "/api/submissions");
+    assert.equal(body.receiptId, "fictional-receipt");
+    reviewed.push(body.text);
+    return {ok:true, submission:{id:"fictional-submission"}};
+  };
 });
 
 test("blocked comment keeps personal contact data out of its popup; edit and appeal do not publish", async () => {
@@ -58,8 +67,25 @@ test("held wording can actually be sent to review and stays unpublished", async 
   assert.equal(dialog.title, "Post needs review");
   assert.equal(dialog.tone, "review");
   assert.deepEqual(reviewed, []);
-  button("Send for review").onClick();
+  await button("Send for review").onClick();
   assert.deepEqual([published, reviewed], [[], [text]]);
+});
+
+test("the post review dialog stays open until delivery is confirmed", async () => {
+  const text = "I think the umpire took a bribe on the North Bay tie-break.";
+  const attempts = [];
+  deliverReview = async (_path, body) => {
+    attempts.push(body);
+    if (attempts.length === 1) throw new Error("disconnected");
+    return {ok:true, submission:{id:"fictional-submission"}};
+  };
+  await submit(text);
+  const action = button("Send for review");
+  assert.equal(await action.onClick(), false);
+  assert.equal(await action.onClick(), undefined);
+  assert.deepEqual(attempts[0], attempts[1]);
+  assert.equal(attempts[1].text, text);
+  assert.deepEqual(published, []);
 });
 test("warning and technical failure stay distinct from a hard block", async () => {
   await submit("That line judge is an idiot.");
@@ -69,6 +95,7 @@ test("warning and technical failure stay distinct from a hard block", async () =
   await submit("Juniper chose to receive in the third.");
   assert.equal(dialog.title, "Post needs review");
   assert.match(dialog.bodyHtml, /safety check is unavailable/);
+  assert.equal(button("Send for review"), undefined);
   assert.deepEqual([published, reviewed], [[], []]);
 });
 test("unconfirmed publication never promises the original is private", async () => {
@@ -76,6 +103,7 @@ test("unconfirmed publication never promises the original is private", async () 
   await submit("Oak Quay served first.");
   assert.equal(dialog.title, "Publication unconfirmed");
   assert.doesNotMatch(dialog.bodyHtml, /original stays private/);
+  assert.equal(button("Send for review"), undefined);
   assert.deepEqual(published, []);
 });
 test("ordinary swearing and criticism still publish without a popup", async () => {

@@ -24,6 +24,7 @@ from live_match_room import LiveMatchRoom
 from live_audience_arena import LiveAudienceArena, ArenaRateLimited, ARENA_ID
 from tournament_operations import TournamentOperations
 from platform_store import PlatformStore
+from submission_store import SubmissionStore
 from pilot_operations import PilotOperations
 from model_ensemble import ModelEnsemble
 from policy_engine import PolicyEngine, RANK, strongest_outcome
@@ -41,6 +42,7 @@ os.chdir(ROOT)
 POLICY = PolicyEngine()
 EVIDENCE = EvidenceStore(ROOT)
 PLATFORM = PlatformStore(ROOT, EVIDENCE)
+SUBMISSIONS = SubmissionStore(PLATFORM, EVIDENCE)
 CONTEXT = ContextualAdapter()
 SAFETY = UniversalSafetyEngine(POLICY, CONTEXT)
 ADVERSARIAL = AdversarialLab(SAFETY)
@@ -56,11 +58,12 @@ MATCH_ROOM = LiveMatchRoom(EVIDENCE, SAFETY)
 AUDIENCE_ARENA = LiveAudienceArena(EVIDENCE, SAFETY)
 TOURNAMENT = TournamentOperations(EVIDENCE, AUDIENCE_ARENA, STARTUP_GATE, ROOT)
 JSON_LIMIT = 512 * 1024
+SUBMISSION_JSON_LIMIT = 2 * 1024 * 1024 + 64 * 1024
 IMAGE_LIMIT = 8 * 1024 * 1024
 COOKIE_NAME = "k1nd_session"
 ARENA_COOKIE_NAME = "k1nd_arena_session"
-APP_MODULE_PREFIX = "/assets/december-2026-r3/js/"
-PREVIOUS_APP_MODULE_PREFIX = "/assets/december-2026-r2/js/"
+APP_MODULE_PREFIX = "/assets/december-2026-r4/js/"
+PREVIOUS_APP_MODULE_PREFIXES = ("/assets/december-2026-r3/js/", "/assets/december-2026-r2/js/")
 SECURE_COOKIES = os.environ.get("K1ND_SECURE_COOKIES", "").strip().lower() in {"1", "true", "yes", "on"}
 TRUST_PROXY_HEADERS = os.environ.get("K1ND_TRUST_PROXY_HEADERS", "").strip().lower() in {"1", "true", "yes", "on"}
 DEMO_BETTING_CORRECTION = "k1nd-demo-betting-disclosure-2026-11-12.1"
@@ -99,7 +102,7 @@ class SPAHandler(SimpleHTTPRequestHandler):
     def send_head(self):
         # Relative imports inherit this release path, keeping the browser's
         # entire module graph together even when older assets are cached.
-        for prefix in (APP_MODULE_PREFIX, PREVIOUS_APP_MODULE_PREFIX):
+        for prefix in (APP_MODULE_PREFIX, *PREVIOUS_APP_MODULE_PREFIXES):
             if self.path.startswith(prefix):
                 self.path = "/assets/js/" + self.path[len(prefix):]
                 break
@@ -164,12 +167,12 @@ class SPAHandler(SimpleHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
-    def read_json(self):
+    def read_json(self, limit=JSON_LIMIT):
         content_type = self.headers.get("Content-Type", "")
         length = int(self.headers.get("Content-Length", "0") or 0)
         if not content_type.startswith("application/json"):
             raise ValueError("Content-Type must be application/json")
-        if length <= 0 or length > JSON_LIMIT:
+        if length <= 0 or length > limit:
             raise ValueError("JSON body is empty or too large")
         return json.loads(self.rfile.read(length).decode("utf-8"))
 
@@ -229,6 +232,8 @@ class SPAHandler(SimpleHTTPRequestHandler):
             if clean == "/api/media/analyze": return self.handle_media()
             if clean == "/api/moderation/enforce": return self.handle_enforce()
             if clean == "/api/publications/commit": return self.handle_publication()
+            if clean == "/api/submissions": return self.handle_submission()
+            if clean == "/api/submissions/resolve": return self.handle_submission_resolution()
             if clean == "/api/appeals": return self.handle_appeal()
             if clean == "/api/appeals/adjudicate": return self.handle_adjudication()
             if clean == "/api/cases/update": return self.handle_case_update()
@@ -492,6 +497,30 @@ class SPAHandler(SimpleHTTPRequestHandler):
         content = PLATFORM.create_publication(ledger["publicationId"], payload.get("receiptId"), user, content_type, text, payload.get("metadata"))
         return self.send_json(201, {"ok": True, "authorized": True, "durable": True, **ledger, "content": content, "authenticatedUserId": user["id"]})
 
+    def handle_submission(self):
+        session = self.require_session(csrf=True)
+        if not session["user"].get("canPost"):
+            raise Forbidden("This account does not have posting permission.")
+        payload = self.read_json(limit=SUBMISSION_JSON_LIMIT)
+        if not isinstance(payload, dict):
+            raise ValueError("Provide the post and its moderation receipt.")
+        submission, created = SUBMISSIONS.submit(session["user"], payload, SAFETY.classify)
+        return self.send_json(201 if created else 200, {"ok": True, "durable": True, "submission": submission})
+
+    def handle_submission_resolution(self):
+        session = self.require_admin(csrf=True)
+        payload = self.read_json()
+        if not isinstance(payload, dict):
+            raise ValueError("Provide a submission and moderator decision.")
+
+        def publication_guard(text):
+            # Human review does not bypass the existing hard-block safeguards.
+            return (is_demo_betting_disclosure(text) or is_demo_appearance_attack(text)
+                    or public_posting_block(text) or SAFETY.classify(text)["outcome"] == "block")
+
+        submission, changed = SUBMISSIONS.resolve(session["user"], payload, SAFETY.classify, publication_guard)
+        return self.send_json(200, {"ok": True, "durable": True, "changed": changed, "submission": submission})
+
     def handle_appeal(self):
         session = self.require_session(csrf=True)
         payload = self.read_json()
@@ -502,8 +531,8 @@ class SPAHandler(SimpleHTTPRequestHandler):
         decision = EVIDENCE.get_decision(receipt_id) if receipt_id else None
         if decision and decision["user_id"] != session["user"]["id"]:
             raise Forbidden("An appeal can only reference your own moderation receipt.")
-        EVIDENCE.record_appeal({**payload, "userId": session["user"]["id"], "statement": statement})
-        return self.send_json(201, {"ok": True, "appealId": payload.get("appealId"), "durable": True})
+        result = EVIDENCE.record_appeal({**payload, "userId": session["user"]["id"], "statement": statement})
+        return self.send_json(200 if result["idempotent"] else 201, {"ok": True, "durable": True, **result})
 
     def handle_adjudication(self):
         session = self.require_admin(csrf=True)
@@ -783,6 +812,12 @@ class SPAHandler(SimpleHTTPRequestHandler):
             if clean == "/api/platform/bootstrap":
                 session = self.current_session()
                 return self.send_json(200, {"ok": True, "profiles": PLATFORM.list_profiles(), **PLATFORM.feed(), "session": {"authenticated": bool(session), "user": session["user"] if session else None, "csrfToken": session["csrfToken"] if session else None, "expiresAt": session["expiresAt"] if session else None}})
+            if clean == "/api/submissions":
+                session = self.require_session(csrf=False)
+                return self.send_json(200, {"ok": True, "submissions": SUBMISSIONS.mine(session["user"])})
+            if clean == "/api/submissions/review":
+                session = self.require_admin(csrf=False)
+                return self.send_json(200, {"ok": True, "submissions": SUBMISSIONS.review_queue(session["user"])})
             if clean == "/api/evidence/summary":
                 self.require_admin(csrf=False)
                 return self.send_json(200, {"ok": True, **EVIDENCE.summary()})

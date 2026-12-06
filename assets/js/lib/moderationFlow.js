@@ -10,6 +10,7 @@ import { moderationGuidance } from "./moderationCopy.js";
 import { sealSvg, toast } from "./ui.js";
 import { escapeHtml } from "./util.js";
 import { enforceOnServer, commitPublicationOnServer } from "../serverEvidence.js?v=4.24.1.brand1";
+import { serverRequest } from "../serverPlatform.js?v=4.24.1.brand1";
 
 
 function auditTextForBlockedAttempt(text, category) {
@@ -266,7 +267,40 @@ export async function submitWithModeration({
         ${reasons.rationale && reasons.status !== "server_required" ? `<span>${escapeHtml(reasons.rationale)}</span>` : ""}
       </div>` : "";
 
-  const submitReview = () => {
+  const canSendForReview = contentType !== "post" || (
+    enforcement?.receiptId && enforcement.signature && ["warning", "review"].includes(enforcement.outcome)
+  );
+  const submitReview = async (button) => {
+    if (contentType === "post") {
+      const error = button?.closest("[role=dialog]")?.querySelector("[data-post-review-error]");
+      if (error) error.textContent = "";
+      if (button) button.textContent = "Sending…";
+      let submission;
+      try {
+        ({ submission } = await serverRequest("/api/submissions", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            receiptId: enforcement.receiptId,
+            signature: enforcement.signature,
+            text: trimmed,
+            metadata: publicationMetadata,
+          }),
+        }));
+        if (!submission?.id) throw new Error("Missing submission receipt");
+      } catch {
+        const message = "We couldn’t confirm delivery. Your draft is still here. Try sending it again.";
+        if (error) {
+          error.textContent = message;
+          error.scrollIntoView({ block: "nearest" });
+        } else toast(message);
+        if (button) button.textContent = "Try sending again";
+        return false;
+      }
+      if (onReviewSubmitted) onReviewSubmitted(submission);
+      else toast("Post sent for review");
+      return;
+    }
     const res = submitForEnhancedReview(user, {
       contentType, text: trimmed, postId, parentId, imageUrl, imageAlt, photoKey,
       imageAnalysis, reason: result.reason, category: result.category,
@@ -285,7 +319,10 @@ export async function submitWithModeration({
     title: publicationUnconfirmed ? "Publication unconfirmed" : isReview ? `${itemTitle} needs review` : `Edit your ${item}`,
     bodyHtml: `
       <p>${escapeHtml(moderationGuidance(result))}</p>
-      ${publicationUnconfirmed ? "" : '<p class="muted">Your original stays private. You can edit it or send it to a moderator.</p>'}
+      ${publicationUnconfirmed ? "" : canSendForReview
+        ? '<p class="muted">Your original stays private. You can edit it or send it to a moderator.</p>'
+        : '<p class="muted">Your draft is still here. Try Publish again when the safety check is available.</p>'}
+      ${contentType === "post" && canSendForReview ? '<p class="form-error" role="alert" data-post-review-error></p>' : ""}
       ${drafts}
       <details><summary>Decision details</summary><p>${escapeHtml(result.reason)}</p>
       ${behaviour.count ? `<div class="behaviour-friction ${behaviour.stage}"><b>${escapeHtml(behaviour.label)}</b><span>${escapeHtml(behaviour.message)} · ${behaviour.count} intervention${behaviour.count === 1 ? "" : "s"} this demo session.</span></div>` : ""}
@@ -313,7 +350,7 @@ export async function submitWithModeration({
           toast(`Published the ${option.label.toLowerCase()} K1ND.WORLD rewrite`);
         },
       })),
-      { label:"Send for review", class:"btn-ghost", onClick:submitReview },
+      ...(canSendForReview ? [{ label:"Send for review", class:"btn-ghost", onClick:submitReview }] : []),
       { label:"Close", class:"btn-quiet" },
     ],
   });

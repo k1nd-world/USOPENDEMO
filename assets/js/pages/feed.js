@@ -20,6 +20,7 @@ let replyTargets = {};
 let feedViewer;
 let feedMode = "all";
 const openThreads = new Set();
+let linkedPostShown;
 
 export function renderFeed(outlet) {
   const user = useCurrentUser();
@@ -37,6 +38,8 @@ export function renderFeed(outlet) {
   const posts = feedMode === "following"
     ? allPosts.filter((post) => viewer && (post.authorId === viewer.id || isFollowing(viewer.id, post.authorId)))
     : allPosts;
+  const linkedPost = new URLSearchParams(window.location.search).get("post");
+  if (!linkedPost) linkedPostShown = null;
 
   outlet.innerHTML = `
     <div class="feed-wrap ${publicMode ? "product-feed" : ""}">
@@ -57,6 +60,18 @@ export function renderFeed(outlet) {
     </div>`;
 
   attachHandlers(outlet.querySelector(".feed-wrap"), viewer);
+
+  if (linkedPost && linkedPost !== linkedPostShown) {
+    const target = document.getElementById(`post-${linkedPost}`);
+    if (target && outlet.contains(target)) {
+      requestAnimationFrame(() => {
+        if (!target.isConnected || linkedPostShown === linkedPost) return;
+        linkedPostShown = linkedPost;
+        target.scrollIntoView({ block: "start" });
+        target.focus({ preventScroll: true });
+      });
+    }
+  }
 }
 
 function feedSidebar(signedIn, posts) {
@@ -120,7 +135,7 @@ function renderPost(p, viewer, s, publicMode) {
     .sort((x, y) => new Date(x.createdAt) - new Date(y.createdAt));
 
   return `
-    <article class="post">
+    <article class="post" id="post-${escapeHtml(p.id)}" tabindex="-1">
       <header class="post-head">
         <a class="avatar-link" data-link href="${profilePath(a)}" aria-label="View ${escapeHtml(a.displayName)}'s profile">
           <img class="avatar" src="${a.avatarUrl}" alt="">

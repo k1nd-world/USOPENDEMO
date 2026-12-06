@@ -26,7 +26,8 @@ export function renderCreate(outlet) {
 
   outlet.innerHTML = `
     <div class="create-wrap">
-      <div class="page-head"><div><h1>Create a post</h1></div></div>
+      <div class="page-head"><div><h1>Create a post</h1></div>
+        ${isServerAuthenticated() ? '<a class="text-link" data-link href="/submissions">My submissions</a>' : ""}</div>
       ${inner}
     </div>`;
 
@@ -158,6 +159,7 @@ function attachComposer(root, user) {
     const text = ta ? ta.value : postDraft;
     if (!text.trim() && !postPhoto && !uploadedMedia) { toast("Write something or add a photo first"); return; }
     const selectedPhoto = postPhoto;
+    const selectedSport = postSport;
     const caption = text.trim() || "📷";
     btn.disabled = true;
     btn.textContent = "Checking…";
@@ -165,7 +167,7 @@ function attachComposer(root, user) {
       const selectedUpload = uploadedMedia;
       const imageAnalysis = selectedUpload ? await analyseUploadedMedia(selectedUpload.file, caption) : analysePhoto(selectedPhoto, caption);
       await submitWithModeration({
-        user, contentType: "post", text: caption, sport:postSport,
+        user, contentType: "post", text: caption, sport:selectedSport,
         imageUrl: selectedUpload?.dataUrl || (selectedPhoto ? DEMO_PHOTOS[selectedPhoto] : undefined),
         imageAlt: selectedUpload ? `User uploaded image: ${selectedUpload.name}` : (selectedPhoto ? PHOTO_ALTS[selectedPhoto] : undefined),
         photoKey: selectedPhoto,
@@ -188,9 +190,14 @@ function attachComposer(root, user) {
           navigate("/feed");
         },
         onEditRequest: () => { if (ta) ta.focus(); },
-        onReviewSubmitted: () => {
-          postDraft = ""; postPhoto = null; postSport = "tennis"; uploadedMedia = null;
-          navigate("/feed");
+        onReviewSubmitted: (submission) => {
+          if (useCurrentUser().id !== user.id) return;
+          if (postDraft === text && postPhoto === selectedPhoto && postSport === selectedSport && uploadedMedia === selectedUpload) {
+            postDraft = ""; postPhoto = null; postSport = "tennis"; uploadedMedia = null;
+            if (root.isConnected) navigate(`/submissions?sent=${encodeURIComponent(submission.id)}`);
+          } else {
+            toast("Post sent for review. Track it in My submissions.");
+          }
         },
       });
     } catch {

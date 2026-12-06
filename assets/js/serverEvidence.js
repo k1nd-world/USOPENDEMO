@@ -19,7 +19,10 @@ export async function commitPublicationOnServer({ userId, contentType, text, rec
 }
 
 export async function persistAppealOnServer(payload) {
-  return request("/api/appeals", { method:"POST", headers:{ "Content-Type":"application/json" }, body:JSON.stringify(payload) });
+  const result = await request("/api/appeals", { method:"POST", headers:{ "Content-Type":"application/json" }, body:JSON.stringify(payload) });
+  if (result.durable !== true || result.appealId !== payload.appealId)
+    throw new Error("The server did not confirm receipt of this appeal.");
+  return result;
 }
 
 export async function persistAdjudicationOnServer(payload) {
