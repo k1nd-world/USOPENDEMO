@@ -1,5 +1,6 @@
 // These messages describe existing policy decisions. They never classify content.
 const guidance = new Map([
+  ["unsupported_emoji", "Remove the monkey emoji and try again."],
   ["personal_contact", "Remove the personal contact details."],
   ["doxxing", "Remove the private address or location."],
   ["threat", "Remove the threat of violence."],
@@ -34,6 +35,7 @@ const guidance = new Map([
 ]);
 
 const reasons = new Map([
+  ["unsupported_emoji", "This emoji is not supported."],
   ["personal_contact", "This includes personal contact details."],
   ["doxxing", "This includes a private address or sensitive location."],
   ["threat", "This includes a threat of violence."],
@@ -89,6 +91,9 @@ export function moderationReason(result = {}) {
 }
 
 export function publicModerationMessage(result = {}, { item = "post", canSendForReview = false, hasSuggestedDraft = false } = {}) {
+  if (result.category === "unsupported_emoji") return {
+    reason:"This emoji is not supported.", nextAction:"Remove the monkey emoji and try again. Your draft is still here.",
+  };
   if (result.category === "publication_commit_unavailable") return {
     reason: `We couldn’t confirm whether your ${item} was published.`,
     nextAction: "Your draft is still here. Check the feed before trying to publish again.",
@@ -116,6 +121,7 @@ export function publicModerationMessage(result = {}, { item = "post", canSendFor
 }
 
 export function reactionHeading(decision) {
+  if (decision.category === "unsupported_emoji") return "Emoji not supported";
   if (decision.deliveredToAthlete) return "Reaction sent";
   return {block:"Reaction blocked", review:"Reaction held for review", warning:"Edit your reaction"}[decision.outcome] || "Reaction withheld";
 }

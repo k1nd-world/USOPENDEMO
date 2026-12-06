@@ -8,6 +8,8 @@ import { refineRewrite } from "../intentRewrite.js?v=4.24.1.brand1";
 import { escapeHtml, timeAgo } from "../lib/util.js";
 import { toast } from "../lib/ui.js";
 import { isPublicExperience } from "../lib/publicExperience.js?v=4.24.1.brand1";
+import { attachLiveSafetyGuard } from "../lib/liveGuard.js?v=4.24.1.brand1";
+import { unsupportedEmojiDecision, UNSUPPORTED_EMOJI_MESSAGE } from "../lib/unsupportedEmoji.js";
 
 let room = null;
 let lastDecision = null;
@@ -78,6 +80,7 @@ function paint(outlet) {
           <form class="match-composer" data-match-form>
             <div class="composer-person"><span>${escapeHtml(initials(user.displayName))}</span><div><b>${escapeHtml(user.displayName)}</b><small>Verified participant</small></div></div>
             <textarea name="message" maxlength="700" rows="4" required placeholder="React to the match…">${escapeHtml(fanDraft)}</textarea>
+            <p class="form-error" role="alert" data-match-emoji-error hidden></p>
             <div class="match-preset-row">${PRESETS.map(([label, text]) => `<button type="button" data-match-preset="${escapeHtml(text)}">${escapeHtml(label)}</button>`).join("")}</div>
             <div class="composer-submit-row"><span><i></i> Context-aware check active</span><button class="btn btn-teal" type="submit">Send to the room</button></div>
           </form>
@@ -176,6 +179,16 @@ function renderAthleteMessage(item) {
 }
 
 function attach(outlet) {
+  const messageField = outlet.querySelector('[name="message"]');
+  const emojiError = outlet.querySelector("[data-match-emoji-error]");
+  const showUnsupported = () => {
+    if (emojiError) { emojiError.textContent = UNSUPPORTED_EMOJI_MESSAGE; emojiError.hidden = false; }
+    messageField?.setAttribute("aria-invalid", "true");
+  };
+  attachLiveSafetyGuard(messageField, {emojiOnly:true,onSafeInput:(value) => {
+    fanDraft = value;
+    if (emojiError) { emojiError.hidden = true; emojiError.textContent = ""; }
+  }});
   outlet.querySelectorAll("[data-match-view]").forEach((button) => button.addEventListener("click", () => {
     viewMode = button.dataset.matchView;
     paint(outlet);
@@ -192,6 +205,7 @@ function attach(outlet) {
     const button = event.currentTarget.querySelector('button[type="submit"]');
     const text = String(new FormData(event.currentTarget).get("message") || "").trim();
     if (!text) return;
+    if (unsupportedEmojiDecision(text)) { showUnsupported(); return; }
     button.disabled = true; button.textContent = "Checking reaction…";
     try {
       const clientDecision = moderateContent(text, { targetUserId:"u_athlete", targetIsAthlete:true, turnsConsidered:10, postMatchWindow:true });
@@ -202,7 +216,8 @@ function attach(outlet) {
       if (lastDecision.outcome === "clean") fanDraft = "";
       paint(outlet);
     } catch (error) {
-      toast(error.message || "The message could not be checked");
+      if (error.code === "unsupported_emoji") showUnsupported();
+      else toast(error.message || "The message could not be checked");
       button.disabled = false; button.textContent = "Send to the room";
     }
   });
@@ -211,6 +226,7 @@ function attach(outlet) {
   });
   outlet.querySelector("[data-send-rewrite]")?.addEventListener("click", async () => {
     if (!lastRewrite?.suggestion) return;
+    if (unsupportedEmojiDecision(lastRewrite.suggestion)) { showUnsupported(); return; }
     try {
       const result = await sendLiveMatchMessage(lastRewrite.suggestion, "accepted_rewrite");
       room = result.room; lastDecision = result.fanDecision;
@@ -218,7 +234,10 @@ function attach(outlet) {
       lastRewrite = null;
       toast(result.fanDecision.deliveredToAthlete ? "Safer version delivered to Mara" : "The new draft needs another check");
       paint(outlet);
-    } catch (error) { toast(error.message || "The safer version could not be sent"); }
+    } catch (error) {
+      if (error.code === "unsupported_emoji") showUnsupported();
+      else toast(error.message || "The safer version could not be sent");
+    }
   });
   outlet.querySelector("[data-shield-form]")?.addEventListener("submit", async (event) => {
     event.preventDefault(); const form = new FormData(event.currentTarget);

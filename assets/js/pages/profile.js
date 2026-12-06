@@ -7,6 +7,8 @@ import { createPersonalProfile, savePersonalProfile } from "../serverPlatform.js
 import { escapeHtml, timeAgo, fmtDate } from "../lib/util.js";
 import { sealSvg, authorBadges, toast } from "../lib/ui.js";
 import { isPublicExperience } from "../lib/publicExperience.js?v=4.24.1.brand1";
+import { attachLiveSafetyGuard } from "../lib/liveGuard.js?v=4.24.1.brand1";
+import { hasUnsupportedEmoji, UNSUPPORTED_EMOJI_MESSAGE } from "../lib/unsupportedEmoji.js";
 
 function userMetrics(userId, s) {
   const ev = s.moderationEvents.filter((m) => m.userId === userId);
@@ -186,6 +188,9 @@ function createProfileSection() {
 }
 
 function attachProfileEdit(outlet) {
+  outlet.querySelectorAll('[name="displayName"], [name="handle"], [name="bio"], [name="location"], [name="favouriteSport"]').forEach((field) => {
+    attachLiveSafetyGuard(field, {emojiOnly:true});
+  });
   const create = outlet.querySelector("[data-create-personal]");
   if (create) {
     create.addEventListener("submit", (event) => submitProfile(event, async (data) => {
@@ -233,12 +238,18 @@ async function submitProfile(event, save) {
   const form = event.currentTarget;
   const submit = form.querySelector("button[type=submit]");
   const error = form.querySelector("[data-profile-error]");
+  const data = new FormData(form);
+  if (["displayName", "handle", "bio", "location", "favouriteSport"].some((key) => hasUnsupportedEmoji(data.get(key)))) {
+    error.textContent = UNSUPPORTED_EMOJI_MESSAGE;
+    error.hidden = false;
+    return;
+  }
   submit.disabled = true;
   error.hidden = true;
   try {
-    await save(new FormData(form));
+    await save(data);
   } catch (problem) {
-    error.textContent = problem.message || "Unable to save your profile.";
+    error.textContent = problem.code === "unsupported_emoji" ? UNSUPPORTED_EMOJI_MESSAGE : problem.message || "Unable to save your profile.";
     error.hidden = false;
   } finally {
     submit.disabled = false;

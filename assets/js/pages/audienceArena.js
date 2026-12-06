@@ -1,5 +1,6 @@
 import { isAdmin, useCurrentUser } from "../store.js?v=4.24.1.brand1";
 import { moderationGuidance, reactionHeading } from "../lib/moderationCopy.js";
+import { unsupportedEmojiDecision, UNSUPPORTED_EMOJI_MESSAGE } from "../lib/unsupportedEmoji.js";
 import { moderateContent } from "../moderation.js?v=4.24.1.brand1";
 import { refineRewrite } from "../intentRewrite.js?v=4.24.1.brand1";
 import {
@@ -90,12 +91,13 @@ function paintJoin(outlet, preview, rejoining=false) {
         </div>
         <form class="arena-join-card" data-arena-join>
           <h2>${rejoining ? "Rejoin Matchday" : "Join the conversation"}</h2>
-          <p>Enter the room code you were given. The pass is valid for this match only.</p>
+          <p id="matchday-room-code-help">Your event host or organizer supplies the room code. It gives you a temporary pass for this match. Signing in to the main site or receiving a profile invitation does not supply a room code.</p>
           ${rejoining ? '<p role="status">Your previous match pass has ended. Your unsent draft is kept while you rejoin.</p>' : ""}
           <label>Display name<input name="displayName" value="${escapeHtml(fanJoinDetails.displayName)}" minlength="2" maxlength="30" autocomplete="nickname" placeholder="Your first name" aria-describedby="matchday-join-error" required></label>
-          <label>Room code<input name="roomCode" value="${escapeHtml(code)}" maxlength="12" autocomplete="off" placeholder="Room code" aria-describedby="matchday-join-error" required></label>
+          <label>Room code<input name="roomCode" value="${escapeHtml(code)}" maxlength="12" autocomplete="off" placeholder="Room code" aria-describedby="matchday-room-code-help matchday-join-error" required></label>
           <div class="action-error" id="matchday-join-error" role="alert" aria-atomic="true" data-arena-join-error hidden><p data-join-error-copy></p><button class="btn btn-ghost btn-sm" type="button" data-join-retry aria-label="Retry joining Matchday">Retry</button></div>
           <button class="btn btn-teal" type="submit">${rejoining ? "Rejoin Matchday" : "Join Matchday"}</button>
+          <p class="matchday-pass-guidance">No code? Ask the event host or organizer whether you can join, or <a class="text-link" data-link href="/feed">browse the community feed</a>.</p>
         </form>
       </section>
     </div>`;
@@ -159,12 +161,15 @@ function paintFan(outlet) {
         </div>
         ${scoreCard(fanArena.event, "data-fan-score")}
       </section>
-      <section class="arena-stream"><div><h2>Match conversation</h2></div>${fanActionErrorHtml("sync")}<div class="arena-stream-list" data-fan-stream>${fanStreamHtml()}</div></section>
-      <section class="arena-fan-grid product-arena-conversation">
+      <section class="arena-stream"><div class="matchday-conversation-head"><h2 id="matchday-conversation-title">Match conversation</h2>
+        <button class="btn btn-ghost matchday-phone-jump" type="button" data-jump-to-reaction aria-controls="matchday-reaction-input">Jump to reaction</button></div>
+        ${fanActionErrorHtml("sync")}<div class="arena-stream-list" data-fan-stream role="region" aria-labelledby="matchday-conversation-title" tabindex="0">${fanStreamHtml()}</div></section>
+      <section class="arena-fan-grid product-arena-conversation" aria-labelledby="matchday-reaction-title">
         <div class="arena-compose-card">
+          <h2 class="matchday-reaction-heading" id="matchday-reaction-title">Your reaction</h2>
           <div class="arena-person-row"><span>${escapeHtml(initials(session.displayName))}</span><div><b>${escapeHtml(session.displayName)}</b><small>${escapeHtml(session.badge)} · temporary</small></div><button type="button" data-arena-leave aria-describedby="matchday-leave-error">Leave</button></div>
           ${fanActionErrorHtml("leave")}
-          <form data-arena-message><textarea name="message" aria-label="Write a match reaction" aria-describedby="matchday-send-error" rows="2" maxlength="700" placeholder="React to the match…" required>${escapeHtml(fanDraft)}</textarea>
+          <form data-arena-message><textarea id="matchday-reaction-input" name="message" aria-label="Write a match reaction" aria-describedby="matchday-send-error" rows="2" maxlength="700" placeholder="React to the match…" required>${escapeHtml(fanDraft)}</textarea>
             <div class="arena-submit-row"><span data-fan-room-status>${fanRoomStatusHtml()}</span><button class="btn btn-teal" type="submit">Send reaction</button></div>
             ${fanActionErrorHtml("send")}
           </form>
@@ -189,13 +194,18 @@ function expiredFanPass(error) {
 }
 function clearFanError(outlet, action, editing=false) {
   const region = outlet.querySelector(`[data-fan-error="${action}"]`);
-  if (region && !(editing && region.dataset.expired === "true")) region.hidden = true;
+  if (region && !(editing && region.dataset.expired === "true")) {
+    region.hidden = true;
+    if (action === "send") outlet.querySelector('[name="message"]')?.removeAttribute("aria-invalid");
+  }
 }
 function showFanError(outlet, action, error) {
   const region = outlet.querySelector(`[data-fan-error="${action}"]`);
   if (!region) return;
+  const unsupported = error.code === "unsupported_emoji";
   const expired = expiredFanPass(error);
-  const copy = expired ? "Your match pass has expired. Rejoin Matchday to continue. Your draft is still here."
+  const copy = unsupported ? UNSUPPORTED_EMOJI_MESSAGE
+    : expired ? "Your match pass has expired. Rejoin Matchday to continue. Your draft is still here."
     : /paused/i.test(error.message || "") ? "This room is paused. Your draft is still here. Try again when it reopens."
     : error.status === 429 ? `${error.message || "Please wait before trying again."}${error.retryAfter ? ` Try again in ${error.retryAfter} seconds.` : ""} Your draft is still here.`
     : ({
@@ -206,9 +216,11 @@ function showFanError(outlet, action, error) {
     }[action]);
   region.querySelector("[data-fan-error-copy]").textContent = copy;
   region.dataset.expired = String(expired);
-  region.querySelector("[data-fan-retry]").hidden = expired;
+  region.dataset.unsupported = String(unsupported);
+  region.querySelector("[data-fan-retry]").hidden = expired || unsupported;
   region.querySelector("[data-fan-rejoin]").hidden = !expired;
   region.hidden = false;
+  if (unsupported && action === "send") outlet.querySelector('[name="message"]')?.setAttribute("aria-invalid", "true");
   if (expired) { fanPassEnded = true; stopFanLive(); }
 }
 function rejoinFan(outlet) {
@@ -235,11 +247,13 @@ function updateFanLive(outlet) {
   if (!stream || !outlet.querySelector("[data-arena-message]")) return;
   const focused = document.activeElement;
   const focusedInView = outlet.contains(focused);
-  const reading = window.scrollY > 0 ? [...stream.querySelectorAll("[data-arena-message-id]")]
-    .find(item => { const rect = item.getBoundingClientRect(); return rect.bottom > 0 && rect.top < window.innerHeight; }) : null;
+  const streamRect = stream.getBoundingClientRect();
+  const reading = window.scrollY > 0 || stream.scrollTop > 0 ? [...stream.querySelectorAll("[data-arena-message-id]")]
+    .find(item => { const rect = item.getBoundingClientRect(); return rect.bottom > Math.max(0, streamRect.top) && rect.top < Math.min(window.innerHeight, streamRect.bottom); }) : null;
   const anchor = focusedInView ? focused : reading;
   const anchorId = reading?.dataset.arenaMessageId;
   const beforeTop = anchor?.getBoundingClientRect().top;
+  const readingTop = reading?.getBoundingClientRect().top;
   const scrollX = window.scrollX, scrollY = window.scrollY;
   const streamTop = stream.scrollTop, streamLeft = stream.scrollLeft;
 
@@ -252,8 +266,12 @@ function updateFanLive(outlet) {
   replaceHtmlIfChanged(outlet.querySelector("[data-fan-room-status]"), fanRoomStatusHtml());
   stream.scrollTop = streamTop; stream.scrollLeft = streamLeft;
 
-  const afterAnchor = focusedInView ? focused : anchorId
+  const afterReading = anchorId
     ? [...stream.querySelectorAll("[data-arena-message-id]")].find(item => item.dataset.arenaMessageId === anchorId) : null;
+  if (afterReading && readingTop != null && stream.scrollHeight > stream.clientHeight + 1) {
+    stream.scrollTop += afterReading.getBoundingClientRect().top - readingTop;
+  }
+  const afterAnchor = focusedInView ? focused : afterReading;
   const delta = afterAnchor?.isConnected && beforeTop != null ? afterAnchor.getBoundingClientRect().top - beforeTop : 0;
   // Compensate only for layout above the user's current reading/typing point;
   // do not scroll to the newest reaction or call focus during background work.
@@ -295,10 +313,17 @@ function attachFan(outlet) {
   const active = () => visit === fanVisit && isMatchdayOutlet(outlet);
   const input = outlet.querySelector('[name="message"]');
   const submit = outlet.querySelector('[data-arena-message] button[type="submit"]');
+  outlet.querySelector("[data-jump-to-reaction]")?.addEventListener("click", () => {
+    // Keep focus inside the user's click so iPhone can open its keyboard. The
+    // composer stays in normal document flow and cannot cover the conversation.
+    input.focus({ preventScroll:true });
+    input.scrollIntoView({ block:"center", behavior:"instant" });
+  });
   let sending = false;
   const form = outlet.querySelector("[data-arena-message]");
   input?.addEventListener("input", (event) => {
     fanDraft = event.target.value;
+    if (unsupportedEmojiDecision(fanDraft) && outlet.querySelector('[data-fan-error="send"]')?.dataset.unsupported === "true") return;
     clearFanError(outlet, "send", true); clearFanError(outlet, "rewrite", true);
   });
   for (const action of ["send", "rewrite", "sync", "leave"]) {
@@ -326,6 +351,10 @@ function attachFan(outlet) {
     if (fanPassEnded) { showFanError(outlet, "send", {status:401}); return; }
     const submittedDraft = input.value;
     const text = String(new FormData(event.currentTarget).get("message") || "").trim(); if (!text) return;
+    if (unsupportedEmojiDecision(text)) {
+      fanDraft = input.value; fanDecision = null; fanRewrite = null; updateFanDecision(outlet);
+      showFanError(outlet, "send", {code:"unsupported_emoji"}); return;
+    }
     clearFanError(outlet, "send");
     clearFanError(outlet, "rewrite");
     fanDecision = null; fanRewrite = null; updateFanDecision(outlet);
@@ -358,6 +387,7 @@ function attachFan(outlet) {
     if (fanPassEnded) { showFanError(outlet, "rewrite", {status:401}); return; }
     const suggestion = fanRewrite.suggestion;
     const submittedDraft = input.value;
+    if (unsupportedEmojiDecision(suggestion)) { showFanError(outlet, "rewrite", {code:"unsupported_emoji"}); return; }
     clearFanError(outlet, "rewrite");
     sending = true; submit.disabled = true; rewriteButton.disabled = true;
     try {

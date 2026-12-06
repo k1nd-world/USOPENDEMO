@@ -13,6 +13,7 @@ async function arenaRequest(path, options = {}) {
   const payload = await response.json().catch(() => ({}));
   if (!response.ok || !payload.ok) {
     const error = new Error(payload.error || `Arena request failed (${response.status})`);
+    error.code = payload.code;
     error.status = response.status;
     error.retryAfter = payload.retryAfter || Number(response.headers.get("Retry-After") || 0);
     throw error;

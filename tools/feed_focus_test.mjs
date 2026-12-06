@@ -2,7 +2,8 @@
 import assert from "node:assert/strict";
 import { beforeEach, mock, test } from "node:test";
 
-let state, following, outlet, frames, signedIn = true, focusCalls;
+let state, following, outlet, frames, signedIn = true, focusCalls, scrollCalls;
+const navigationListeners = new Set();
 const user = { id:"fictional-viewer" };
 const people = { a:{ id:"a", displayName:"A", handle:"a" }, b:{ id:"b", displayName:"B", handle:"b" } };
 const pages = new URL("../assets/js/pages/", import.meta.url);
@@ -10,7 +11,7 @@ const stub = (path, exports) => mock.module(new URL(path, pages), { exports });
 function remount() { outlet.isConnected = false; outlet.root.disconnect(); outlet = new Outlet(); renderFeed(outlet); }
 stub("../store.js?v=4.24.1.brand1", {
   useCurrentUser:() => user, getState:() => state, getProfile:id => people[id],
-  canComment:() => true, canPublish:() => false, isServerAuthenticated:() => signedIn,
+  canComment:viewer => !!viewer, canPublish:() => false, isServerAuthenticated:() => signedIn,
   addLike:(userId, postId) => { state.likes.push({ userId, postId }); remount(); },
   removeLike:(userId, postId) => { state.likes = state.likes.filter(item => item.postId !== postId); remount(); },
   isFollowing:(userId, id) => following.has(id),
@@ -25,7 +26,12 @@ stub("../lib/moderationFlow.js?v=4.24.1.brand1", { submitWithModeration:async ()
 stub("../lib/liveGuard.js?v=4.24.1.brand1", { attachLiveSafetyGuard:() => {}, getLiveGuardIncident:() => null });
 stub("../lib/modal.js", { openModal:() => {} });
 stub("../lib/trustTrail.js?v=4.24.1.brand1", { openTrustTrail:() => {} });
-stub("../lib/router.js", { render:() => renderFeed(outlet) });
+stub("../lib/router.js", { render:() => renderFeed(outlet), navigate:path => {
+  const url = new URL(path, "https://fictional.invalid");
+  window.location = { pathname:url.pathname, search:url.search, hash:url.hash };
+  window.dispatchEvent({ type:"k1nd:navigate", detail:{ url:url.pathname + url.search + url.hash } });
+  renderFeed(outlet);
+} });
 stub("../lib/publicExperience.js?v=4.24.1.brand1", { isPublicExperience:() => true });
 const { renderFeed } = await import(new URL("feed.js", pages));
 
@@ -37,9 +43,13 @@ class Control {
   getClientRects() { return this.isConnected ? [{}] : []; }
   focus(options) { document.activeElement = this; focusCalls.push({ target:this, options }); }
 }
-class Post {
+class Target extends Control {
+  constructor(id) { super({}); this.id = id; }
+  scrollIntoView(options) { scrollCalls.push({ target:this, options }); }
+}
+class Post extends Target {
   constructor(post) {
-    this.id = "post-" + post.id;
+    super("post-" + post.id);
     this.controls = [new Control({ action:"follow", user:post.authorId }, this),
       ...["like", "thread", "repost", "comment"].map(action => new Control({ action, id:post.id }, this)),
       new Control({ id:post.id, input:true }, this)];
@@ -49,24 +59,26 @@ class Post {
 }
 class Root {
   constructor(html) {
-    this.isConnected = true;
+    this.isConnected = true; this.html = html;
     const mode = html.includes('data-mode="following" aria-pressed="true"') ? "following" : "all";
     this.filters = ["all", "following"].map(value => new Control({ action:"feed-mode", mode:value }));
     this.activeFilter = this.filters.find(item => item.dataset.mode === mode);
-    this.posts = state.posts.filter(post => mode === "all" || following.has(post.authorId)).map(post => new Post(post));
+    this.posts = state.posts.filter(post => post.moderationStatus !== "removed" && (mode === "all" || following.has(post.authorId))).map(post => new Post(post));
+    this.targets = [...this.posts, ...[...html.matchAll(/id="(comment-[^"]+)"/g)].map(match => new Target(match[1]))];
+    if (html.includes('id="conversation-notice"')) this.targets.push(new Target("conversation-notice"));
   }
   get controls() { return [...this.filters, ...this.posts.flatMap(post => post.controls)]; }
   contains(item) { return this.controls.includes(item); }
   querySelectorAll(selector) { return selector === ".post" ? this.posts : this.controls.filter(item => selector === "[data-comment-input]" ? item.dataset.input : item.dataset.action); }
   querySelector(selector) { return selector.includes('aria-pressed="true"') ? this.activeFilter : null; }
   addEventListener(type, listener) { if (type === "click") this.click = listener; }
-  disconnect() { this.isConnected = false; this.controls.forEach(item => { item.isConnected = false; }); if (this.controls.includes(document.activeElement)) document.activeElement = document.body; }
+  disconnect() { this.isConnected = false; [...this.controls, ...this.targets].forEach(item => { item.isConnected = false; }); if ([...this.controls, ...this.targets].includes(document.activeElement)) document.activeElement = document.body; }
 }
 class Outlet {
   constructor() { this.isConnected = true; }
   set innerHTML(html) { this.root?.disconnect(); this.root = new Root(html); }
   querySelector() { return this.root; }
-  contains() { return false; }
+  contains(target) { return this.root.targets.includes(target); }
 }
 function control(action, postId = "p1") { return outlet.root.posts.find(post => post.id === "post-" + postId)?.controls.find(item => item.dataset.action === action); }
 function activate(button) { document.activeElement = button; outlet.root.click({ target:button }); }
@@ -74,9 +86,13 @@ function flush() { const ready = frames; frames = []; ready.forEach(callback => 
 
 beforeEach(() => {
   state = { posts:[{ id:"p1", authorId:"a", content:"First", createdAt:"2026-12-06T12:00:00Z" }, { id:"p2", authorId:"b", content:"Second", createdAt:"2026-12-06T11:00:00Z" }], likes:[], reposts:[], comments:[] };
-  following = new Set(["a", "b"]); frames = []; focusCalls = []; signedIn = true;
-  globalThis.window = { location:{ pathname:"/feed", search:"", hash:"" } };
-  globalThis.document = { body:{}, documentElement:{}, activeElement:null };
+  following = new Set(["a", "b"]); frames = []; focusCalls = []; scrollCalls = []; signedIn = true;
+  globalThis.window ||= {
+    addEventListener:(type, listener) => { if (type === "k1nd:navigate") navigationListeners.add(listener); },
+    dispatchEvent:event => navigationListeners.forEach(listener => listener(event)),
+  };
+  window.location = { pathname:"/feed", search:"", hash:"" };
+  globalThis.document = { body:{}, documentElement:{}, activeElement:null, getElementById:id => outlet.root.targets.find(target => target.id === id) };
   document.activeElement = document.body;
   globalThis.requestAnimationFrame = callback => frames.push(callback);
   outlet = new Outlet(); renderFeed(outlet);
@@ -114,4 +130,71 @@ test("navigation, background updates and a later focus choice are not stolen", (
   const userChoice = outlet.root.filters[1]; document.activeElement = userChoice; flush();
   assert.equal(document.activeElement, userChoice);
   assert.equal(focusCalls.length, 0);
+});
+
+test("guest deep link opens and focuses an exact nested reply, without another focus on redraw", () => {
+  signedIn = false;
+  state.comments = [
+    { id:"c1", postId:"p1", authorId:"a", content:"Root", createdAt:"2026-12-06T12:00:00Z" },
+    { id:"c2", postId:"p1", parentId:"c1", authorId:"b", content:"Reply", createdAt:"2026-12-06T12:01:00Z" },
+    { id:"c3", postId:"p1", parentId:"c2", authorId:"a", content:"Nested", createdAt:"2026-12-06T12:02:00Z" },
+  ];
+  window.location.search = "?post=p1&reply=c3&from=a&tab=replies";
+  remount(); flush();
+  assert.equal(document.activeElement.id, "comment-c3");
+  assert.match(outlet.root.html, /id="thread-p1" >/);
+  assert.match(outlet.root.html, /next=conversation/);
+  assert.match(outlet.root.html, /tab=replies#activity-reply-c3/);
+  assert.equal(scrollCalls.length, 1);
+  remount(); flush();
+  assert.equal(scrollCalls.length, 1);
+});
+
+test("missing/removed posts and missing replies get focused recovery instead of unrelated content", () => {
+  state.posts[0].moderationStatus = "removed";
+  window.location.search = "?post=p1";
+  remount(); flush();
+  assert.equal(document.activeElement.id, "conversation-notice");
+  assert.match(outlet.root.html, /Conversation unavailable/);
+  assert.doesNotMatch(outlet.root.html, /<div class="post-body">First/);
+  window.location.search = "?post=p2&reply=absent";
+  remount(); flush();
+  assert.equal(document.activeElement.id, "conversation-notice");
+  assert.match(outlet.root.html, /Reply unavailable/);
+});
+
+test("permalink bypasses Following, and explicit filter navigation clears it while retaining filter focus", () => {
+  activate(outlet.root.filters[1]); flush();
+  following.clear();
+  window.location.search = "?post=p1";
+  remount(); flush();
+  assert.equal(document.activeElement.id, "post-p1");
+  assert.match(outlet.root.html, /data-mode="all" aria-pressed="true"/);
+  activate(outlet.root.filters[1]); flush();
+  assert.equal(window.location.search, "");
+  assert.equal(document.activeElement, outlet.root.filters[1]);
+});
+
+test("returning to an identical permalink is a new explicit visit, but later user focus wins", () => {
+  window.location.search = "?post=p1";
+  remount(); flush();
+  assert.equal(scrollCalls.length, 1);
+  window.dispatchEvent({ type:"k1nd:navigate", detail:{ url:"/user/a" } });
+  window.dispatchEvent({ type:"k1nd:navigate", detail:{ url:"/feed?post=p1" } });
+  remount(); flush();
+  assert.equal(scrollCalls.length, 2);
+  window.location.search = "?post=p2";
+  remount();
+  document.activeElement = outlet.root.filters[1]; flush();
+  assert.equal(scrollCalls.length, 2);
+});
+
+test("bootstrap remounts before the first frame keep the final deep-link focus request", () => {
+  window.location.search = "?post=p2";
+  remount(); remount(); remount();
+  flush();
+  assert.equal(document.activeElement.id, "post-p2");
+  assert.equal(scrollCalls.length, 1);
+  remount(); flush();
+  assert.equal(scrollCalls.length, 1);
 });

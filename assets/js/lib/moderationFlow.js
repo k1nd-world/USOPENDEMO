@@ -11,6 +11,7 @@ import { sealSvg, toast } from "./ui.js";
 import { escapeHtml } from "./util.js";
 import { enforceOnServer, commitPublicationOnServer } from "../serverEvidence.js?v=4.24.1.brand1";
 import { serverRequest } from "../serverPlatform.js?v=4.24.1.brand1";
+import { unsupportedEmojiDecision, UNSUPPORTED_EMOJI_MESSAGE } from "./unsupportedEmoji.js";
 
 
 function auditTextForBlockedAttempt(text, category) {
@@ -43,6 +44,13 @@ export async function submitWithModeration({
     if (onActionError) onActionError(message, { stage });
     else toast(message);
   };
+  const unsupportedInput = () => {
+    if (onActionError) onActionError(UNSUPPORTED_EMOJI_MESSAGE, {stage:"check",code:"unsupported_emoji"});
+    else openModal({title:"Emoji not supported",bodyHtml:`<p>${UNSUPPORTED_EMOJI_MESSAGE}</p><p>Your draft is still here.</p>`,
+      buttons:[{label:`Edit ${item}`,class:"btn-primary",onClick:onEditRequest},{label:"Close",class:"btn-quiet"}]});
+    return {ok:false,code:"unsupported_emoji"};
+  };
+  if (unsupportedEmojiDecision(trimmed) || unsupportedEmojiDecision(imageAlt)) return unsupportedInput();
   const publicationMetadata = contentType === "post"
     ? { sport:sport || "tennis", imageUrl, imageAlt, photoKey }
     : { postId, parentId:parentId || null };
@@ -134,6 +142,7 @@ export async function submitWithModeration({
       mediaSha256:imageAnalysis?.sha256 || null, photoKey,
       context:eventContext(),
     });
+    if (enforcement.category === "unsupported_emoji") return unsupportedInput();
     const priorOutcome = result.outcome;
     result = { ...result, outcome:enforcement.outcome, category:enforcement.category, reason:enforcement.reason, serverEnforcement:enforcement };
     if (enforcement.outcome === "block" && priorOutcome !== "block") {
@@ -143,6 +152,7 @@ export async function submitWithModeration({
       };
     }
   } catch (error) {
+    if (error?.code === "unsupported_emoji") return unsupportedInput();
     result = {
       ...result, outcome:"review", category:"server_enforcement_unavailable",
       reason:"The server enforcement boundary is unavailable, so publication is held rather than trusted to the browser",
@@ -173,6 +183,7 @@ export async function submitWithModeration({
   };
 
   const enforceCandidate = async (candidate) => {
+    if (unsupportedEmojiDecision(candidate)) { unsupportedInput(); return null; }
     let receipt;
     try {
       const clientDecision = moderateContent(candidate, moderationContext || {});
@@ -185,7 +196,8 @@ export async function submitWithModeration({
         actionError(`${moderationGuidance(receipt)} The suggested draft was not published. Edit it before trying again.`, "check");
         return null;
       }
-    } catch (_) {
+    } catch (error) {
+      if (error?.code === "unsupported_emoji") { unsupportedInput(); return null; }
       actionError("We couldn’t check the suggested draft. Your original draft is still here. Try again in a moment.", "check");
       return null;
     }
@@ -196,7 +208,8 @@ export async function submitWithModeration({
         metadata:{ ...publicationMetadata, moderationStatus:"rewritten" },
       });
       return { ...receipt, publicationId:publication.publicationId, publicationAuthorized:publication.authorized, publicationRecord:publication.content };
-    } catch (_) {
+    } catch (error) {
+      if (error?.code === "unsupported_emoji") { unsupportedInput(); return null; }
       actionError("We couldn’t confirm whether the suggested draft was published. Your original draft is still here. Check the feed before trying again.", "publish");
       return null;
     }
@@ -217,6 +230,7 @@ export async function submitWithModeration({
       });
       enforcement = { ...enforcement, publicationId:publication.publicationId, publicationAuthorized:publication.authorized, publicationRecord:publication.content };
     } catch (error) {
+      if (error?.code === "unsupported_emoji") return unsupportedInput();
       result = {
         ...result, outcome:"review", category:"publication_commit_unavailable",
         reason:"The signed moderation decision could not be committed to the server publication ledger, so the content is held",
@@ -327,15 +341,16 @@ export async function submitWithModeration({
           }),
         }));
         if (!submission?.id) throw new Error("Missing submission receipt");
-      } catch {
-        const message = "We couldn’t confirm delivery. Your draft is still here. Try sending it again.";
+      } catch (problem) {
+        const unsupported = problem?.code === "unsupported_emoji";
+        const message = unsupported ? UNSUPPORTED_EMOJI_MESSAGE : "We couldn’t confirm delivery. Your draft is still here. Try sending it again.";
         if (error) {
           error.textContent = message;
           error.scrollIntoView({ block: "nearest" });
         }
-        if (onActionError) onActionError(message, { stage:"review" });
+        if (onActionError) onActionError(message, { stage:unsupported ? "check" : "review", ...(unsupported ? {code:"unsupported_emoji"} : {}) });
         else if (!error) toast(message);
-        if (button) button.textContent = "Try sending again";
+        if (button) button.textContent = unsupported ? "Send for review" : "Try sending again";
         return false;
       }
       if (onReviewSubmitted) onReviewSubmitted(submission);

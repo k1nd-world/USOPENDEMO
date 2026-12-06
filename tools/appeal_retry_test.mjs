@@ -107,3 +107,12 @@ test("public appeal reasons use plain category copy while diagnostics stay in de
   assert.match(outlet.innerHTML, /does not automatically publish your original contribution/);
   assert.match(outlet.innerHTML, /Delivery confirmed/);
 });
+
+test("private appeal statements remain outside the unsupported-emoji product rule", () => {
+  const id = "fixture-private-appeal-emoji";
+  store.getState().moderationEvents.push({id,userId:owner.id,eventType:"block",contentType:"post",reason:"Fixture decision",createdAt:new Date().toISOString()});
+  const statement = "The private review context includes the quoted symbol 🐒.";
+  const result = store.submitAppeal(owner, id, statement);
+  assert.equal(result.ok, true);
+  assert.equal(result.appeal.statement, statement);
+});

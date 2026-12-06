@@ -96,7 +96,15 @@ def main():
     status, _ = trusted.call("/api/moderation/enforce", enforcement("A strong performance."), csrf=False)
     check("Missing CSRF token rejected", status == 403)
 
-    clean_text = "Server-owned contract post " + uuid.uuid4().hex[:10]
+    for emoji in "🐒🐵🙈🙉🙊":
+        status, blocked = trusted.call("/api/moderation/enforce", enforcement(f"A strong performance {emoji}\ufe0f."))
+        check(f"Public post rejects {ascii(emoji)} with correction guidance",
+              status == 400 and blocked.get("code") == "unsupported_emoji" and not blocked.get("receiptId"))
+    status, blocked = trusted.call("/api/publications/commit", {"contentType": "post", "text": "A strong performance 🙉."})
+    check("Publication checks unsupported emoji before recording a post",
+          status == 400 and blocked.get("code") == "unsupported_emoji")
+
+    clean_text = "Server-owned contract post 🎾 " + uuid.uuid4().hex[:10]
     status, clean = trusted.call("/api/moderation/enforce", enforcement(clean_text, forged_user="u_admin"))
     check("Forged identity ignored", status == 200 and clean.get("outcome") == "clean" and clean.get("authenticatedUserId") == "u_trusted" and clean.get("tamperDetected") is True)
     status, publication = trusted.call("/api/publications/commit", {
@@ -191,6 +199,11 @@ def main():
     check("Only moderators can reset the live demonstration", status == 403)
     status, _ = adult.call("/api/moderation/enforce", enforcement("A clean post", content_type="post"))
     check("Non-poster denied post permission", status == 403)
+    status, blocked = adult.call("/api/moderation/enforce", enforcement("A strong point 🙈", content_type="comment"))
+    check("Public comments reject monkey emoji as a validation error",
+          status == 400 and blocked.get("code") == "unsupported_emoji" and not blocked.get("caseId"))
+    status, blocked = adult.call("/api/live-match-room/message", {"text": "A strong point 🐵", "sourceKind": "fan_message"})
+    check("The legacy match room rejects monkey emoji", status == 400 and blocked.get("code") == "unsupported_emoji")
     comment_text = "Thoughtful server comment " + uuid.uuid4().hex[:8]
     status, comment_receipt = adult.call("/api/moderation/enforce", enforcement(comment_text, content_type="comment"))
     status2, comment = adult.call("/api/publications/commit", {
@@ -228,10 +241,16 @@ def main():
     check("Presenter receives the room handoff and redacted operational view", status == 200 and arena_presenter.get("arena", {}).get("roomCode") == "K1ND23" and arena_presenter.get("arena", {}).get("view") == "presenter" and arena_presenter.get("arena", {}).get("capabilities", {}).get("roleSeparatedPayloads") is True)
 
     arena_fan = Client(args.base)
+    status, invalid_name = arena_fan.arena_join("Casey 🐒")
+    check("The public Matchday display name gives a correctable emoji error",
+          status == 400 and invalid_name.get("code") == "unsupported_emoji")
     status, arena_join = arena_fan.arena_join("Casey Court")
     check("Room code issues a temporary audience pass", status == 201 and arena_join.get("session", {}).get("temporary") is True and arena_join.get("session", {}).get("badge") == "Event verified" and bool(arena_fan.arena_csrf))
     status, _ = arena_fan.call("/api/audience-arena/message", {"text": "What a point"}, csrf=False, arena=True)
     check("Arena message requires its separate anti-forgery token", status == 403)
+    status, blocked = arena_fan.call("/api/audience-arena/message", {"text": "What a point 🙊"}, arena=True)
+    check("Matchday rejects monkey emoji without recording a reaction", status == 400
+          and blocked.get("code") == "unsupported_emoji" and not blocked.get("fanDecision"))
     status, arena_praise = arena_fan.call("/api/audience-arena/message", {"text": "Fuck what a great shot"}, arena=True)
     check("Live contextual profanity reaches the athlete", status == 201 and arena_praise.get("fanDecision", {}).get("outcome") == "clean" and arena_praise.get("fanDecision", {}).get("deliveredToAthlete") is True)
     status, arena_criticism = arena_fan.call("/api/audience-arena/message", {"text": "That second serve was too predictable today."}, arena=True)

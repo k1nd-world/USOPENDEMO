@@ -17,7 +17,7 @@ function classes() {
   return { add: (value) => values.add(value), remove: (value) => values.delete(value), contains: (value) => values.has(value) };
 }
 
-function fixture(value = "", start = value.length, end = start, direction = "none") {
+function fixture(value = "", start = value.length, end = start, direction = "none", options = {}) {
   const listeners = new Map();
   const box = { classList: classes(), innerHTML: "" };
   const accepted = [];
@@ -49,7 +49,7 @@ function fixture(value = "", start = value.length, end = start, direction = "non
     if (!event.defaultPrevented) insert(text, "insertFromPaste");
     return event;
   };
-  attachLiveSafetyGuard(textarea, { onSafeInput: (text) => accepted.push(text) });
+  attachLiveSafetyGuard(textarea, { onSafeInput: (text) => accepted.push(text), ...options });
   return { textarea, box, accepted, emit, insert, paste };
 }
 
@@ -213,4 +213,42 @@ test("moving the selection before fallback input updates the restoration point",
   f.emit("input", { inputType: "insertText" });
   assert.equal(f.textarea.value, previous);
   assert.deepEqual([f.textarea.selectionStart, f.textarea.selectionEnd, f.textarea.selectionDirection], [5, 9, "backward"]);
+});
+
+test("unsupported monkey emoji pasted into safe copy preserves the complete draft without an abusive incident", () => {
+  for (const emoji of ["🐒", "🐵\uFE0F", "🙈\uFE0E", "🙉", "👩\u200D🙊"]) {
+    const previous = "Keep this safe sentence and its original ending.";
+    const f = fixture(previous, 5, 9, "backward");
+    f.paste(emoji);
+    assert.equal(f.textarea.value, previous);
+    assert.deepEqual([f.textarea.selectionStart, f.textarea.selectionEnd, f.textarea.selectionDirection], [5, 9, "backward"]);
+    assert.match(f.box.innerHTML, /Remove the monkey emoji and try again\./);
+    assert.doesNotMatch(f.box.innerHTML, /racis|hate|abuse|Text blocked/i);
+    assert.equal(getLiveGuardIncident(f.textarea), null);
+    f.insert("nice");
+    assert.equal(f.box.classList.contains("show"), false);
+  }
+});
+
+test("a pre-existing unsupported emoji draft is kept for correction rather than erased", () => {
+  const original = "Keep my original draft 🐒 and its ending.";
+  const f = fixture(original);
+  assert.equal(f.textarea.value, original);
+  assert.match(f.box.innerHTML, /Your draft is still here/);
+  assert.equal(getLiveGuardIncident(f.textarea), null);
+  const index = original.indexOf("🐒");
+  f.textarea.setSelectionRange(index, index + "🐒".length);
+  f.insert("");
+  assert.equal(f.textarea.value, original.replace("🐒", ""));
+  assert.equal(f.box.classList.contains("show"), false);
+});
+
+test("public-field emoji-only mode leaves other profile checks to the existing save boundary", () => {
+  const f = fixture("", 0, 0, "none", {emojiOnly:true});
+  const text = "Contact us at juniper-team@example.invalid";
+  f.insert(text);
+  assert.equal(f.textarea.value, text);
+  f.insert(" 🙊");
+  assert.equal(f.textarea.value, text);
+  assert.equal(getLiveGuardIncident(f.textarea), null);
 });

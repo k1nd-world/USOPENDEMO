@@ -5,7 +5,7 @@ import { beforeEach, mock, test } from "node:test";
 // Exercise the public page lifecycle with a small DOM double. Browser QA checks
 // actual layout/virtual keyboards; these checks catch accidental composer
 // remounts, duplicate handlers and stale network callbacks without a service.
-let path, outlet, latest, summary, send, timers, sources, messages, joined, previewRequest, joinRequest, leaveRequest;
+let path, outlet, latest, summary, send, timers, sources, messages, joined, previewRequest, joinRequest, leaveRequest, rewriteSuggestion;
 const pages = new URL("../assets/js/pages/", import.meta.url);
 function stub(path, exports) { mock.module(new URL(path, pages), { exports }); }
 stub("../store.js?v=4.24.1.brand1", { isAdmin:() => false, useCurrentUser:() => ({}) });
@@ -13,7 +13,7 @@ stub("../lib/moderationCopy.js", {
   moderationGuidance:() => "Edit the reaction.",
   reactionHeading:d => d.deliveredToAthlete ? "Reaction sent" : "Reaction held for review",
 });
-stub("../moderation.js?v=4.24.1.brand1", { moderateContent:() => ({rewrite:{suggestion:"A safer reaction."}}) });
+stub("../moderation.js?v=4.24.1.brand1", { moderateContent:() => ({rewrite:{suggestion:rewriteSuggestion}}) });
 stub("../intentRewrite.js?v=4.24.1.brand1", { refineRewrite:() => null });
 stub("../lib/ui.js", { toast:message => messages.push(message) });
 stub("../lib/router.js", { current:() => path });
@@ -62,10 +62,12 @@ class Node {
     return this.fire("click");
   }
   focus() { document.activeElement=this; }
+  scrollIntoView(options) { this.scrollRequest=options; }
+  get scrollHeight() { return this.rows.length*80; }
   getBoundingClientRect() {
     const count=this.owner.nodes.stream?.rows.length || 0;
-    const top=(this.kind==="input" ? 700 + count*80 : this.kind==="row" ? 400+this.order*80 : 0)-window.scrollY;
-    return {top,bottom:top+70};
+    const top=(this.kind==="input" ? 700 + count*80 : this.kind==="row" ? 400+this.order*80-this.owner.nodes.stream.scrollTop : this.kind==="stream" ? 400 : 0)-window.scrollY;
+    return {top,bottom:top+(this.kind==="stream" ? this.clientHeight || Math.max(70,count*80) : 70)};
   }
   set innerHTML(value) {
     this._html=value;
@@ -98,14 +100,14 @@ class Outlet {
     }
     if (!value.includes("data-arena-message>")) return;
     this.mounts++;
-    for (const name of ["input","form","submit","stream","score","court","intro","status","decision","leave"]) this.nodes[name]=new Node(this,name);
+    for (const name of ["input","form","submit","stream","score","court","intro","status","decision","leave","jump"]) this.nodes[name]=new Node(this,name);
     this.nodes.input.value=value.match(/<textarea[^>]*>([\s\S]*?)<\/textarea>/)?.[1] || "";
     for (const action of ["sync","send","rewrite","leave"]) {
       const region=new Node(this,`${action}Error`); region.hidden=true;
       for (const selector of ["[data-fan-error-copy]","[data-fan-retry]","[data-fan-rejoin]"]) region.children[selector]=new Node(this,selector);
       this.nodes[`${action}Error`]=region;
     }
-    this.nodes.stream.innerHTML=value.match(/data-fan-stream>([\s\S]*?)<\/div><\/section>/)?.[1] || "";
+    this.nodes.stream.innerHTML=value.match(/data-fan-stream[^>]*>([\s\S]*?)<\/div><\/section>/)?.[1] || "";
   }
   get innerHTML() { return this._html; }
   contains(node) { return Object.values(this.nodes).includes(node) && node.isConnected; }
@@ -116,6 +118,7 @@ class Outlet {
       '[data-fan-stream]':"stream", '[data-fan-score]':"score", '[data-fan-court]':"court",
       '[data-fan-intro]':"intro", '[data-fan-room-status]':"status", '[data-fan-decision]':"decision",
       '[data-arena-leave]':"leave",
+      '[data-jump-to-reaction]':"jump",
       '[data-arena-rewrite]':"rewriteButton", '[data-matchday-retry]':"pageRetry",
       '[data-arena-join]':"joinForm", '[data-arena-join-error]':"joinError",
       '[data-join-error-copy]':"joinErrorCopy", '[data-join-retry]':"joinRetry",
@@ -154,6 +157,7 @@ beforeEach(t => {
   });
   outlet=new Outlet();
   send=async () => ({arena:snapshot(2,1),fanDecision:{outcome:"clean",deliveredToAthlete:true}});
+  rewriteSuggestion="A safer reaction.";
 });
 
 test("SSE updates score, stream and room status without replacing the focused composer", async () => {
@@ -290,7 +294,7 @@ test("invalid room code stays beside its input and clears when edited", async ()
   assert.match(outlet.nodes.joinErrorCopy.textContent,/code isn’t active/);
   assert.equal(outlet.nodes.roomCode.attributes["aria-invalid"],"true");
   assert.equal(outlet.nodes.name.attributes["aria-invalid"],undefined);
-  assert.match(outlet.innerHTML,/name="roomCode"[^>]*aria-describedby="matchday-join-error"/);
+  assert.match(outlet.innerHTML,/name="roomCode"[^>]*aria-describedby="[^"]*matchday-join-error/);
   assert.match(outlet.innerHTML,/id="matchday-join-error" role="alert"/);
   assert.equal(outlet.nodes.roomCode.value,"WRONG");
   await outlet.nodes.name.fire("input");
@@ -395,4 +399,78 @@ test("sync failure has local recovery and a paused room is not reported as expir
   assert.equal(outlet.nodes.sendError.children["[data-fan-retry]"].hidden,false);
   assert.equal(outlet.nodes.sendError.children["[data-fan-rejoin]"].hidden,true);
   assert.equal(input.value,"Draft survives connection loss");
+});
+
+test("entry explains closed room access and offers the community feed", async () => {
+  joined=false; await renderAudienceArena(outlet);
+  assert.match(outlet.innerHTML,/event host or organizer supplies the room code/);
+  assert.match(outlet.innerHTML,/Signing in to the main site or receiving a profile invitation does not supply a room code/);
+  assert.match(outlet.innerHTML,/whether you can join/);
+  assert.match(outlet.innerHTML,/href="\/feed">browse the community feed/);
+  assert.match(outlet.innerHTML,/aria-describedby="matchday-room-code-help matchday-join-error"/);
+});
+
+test("Jump to reaction focuses the existing input without changing draft or selection", async () => {
+  latest=snapshot(1,18); await renderAudienceArena(outlet);
+  const input=outlet.nodes.input;
+  input.value="My unsent reaction"; input.selectionStart=3; input.selectionEnd=8;
+  await outlet.nodes.jump.fire("click");
+  assert.equal(document.activeElement,input);
+  assert.deepEqual(input.scrollRequest,{block:"center",behavior:"instant"});
+  assert.equal(input.value,"My unsent reaction");
+  assert.deepEqual([input.selectionStart,input.selectionEnd],[3,8]);
+  assert.match(outlet.innerHTML,/data-jump-to-reaction aria-controls="matchday-reaction-input"/);
+  assert.match(outlet.innerHTML,/data-fan-stream role="region" aria-labelledby="matchday-conversation-title" tabindex="0"/);
+  sources[0].emit(snapshot(2,18));
+  assert.equal(outlet.nodes.input,input); assert.equal(document.activeElement,input);
+});
+
+test("a bounded conversation keeps the current message in place during a new reaction", async () => {
+  latest=snapshot(1,5); await renderAudienceArena(outlet);
+  const stream=outlet.nodes.stream, input=outlet.nodes.input;
+  window.scrollY=350; stream.clientHeight=160; stream.scrollTop=80; stream.focus();
+  const reading=stream.rows[1], before=reading.getBoundingClientRect().top;
+  sources[0].emit(snapshot(2,6));
+  const after=stream.rows.find(row => row.dataset.arenaMessageId===reading.dataset.arenaMessageId);
+  assert.equal(after.getBoundingClientRect().top,before);
+  assert.equal(stream.scrollTop,160); assert.equal(window.scrollY,350);
+  assert.equal(outlet.nodes.input,input); assert.equal(document.activeElement,stream);
+});
+
+test("the five unsupported emoji stay in the reaction draft and never reach the service", async () => {
+  await renderAudienceArena(outlet);
+  let requests=0;
+  send=async () => {requests++; return {arena:snapshot(2),fanDecision:{outcome:"clean",deliveredToAthlete:true}};};
+  const input=outlet.nodes.input;
+  for (const emoji of ["🐒","🐵","🙈","🙉","🙊"]) {
+    input.value=`A reaction ${emoji}`; input.selectionStart=2; input.selectionEnd=5;
+    await outlet.nodes.form.fire("submit");
+    assert.equal(requests,0); assert.equal(input.value,`A reaction ${emoji}`);
+    assert.deepEqual([input.selectionStart,input.selectionEnd],[2,5]);
+    assert.equal(input.attributes["aria-invalid"],"true");
+    assert.equal(errorCopy(outlet.nodes.sendError),"Remove the monkey emoji and try again.");
+    assert.equal(outlet.nodes.sendError.children["[data-fan-retry]"].hidden,true);
+    assert.doesNotMatch(outlet.nodes.decision.innerHTML,/blocked|abuse|unavailable/i);
+  }
+  input.value="A reaction 🎾"; await input.fire("input");
+  assert.equal(outlet.nodes.sendError.hidden,true); assert.equal(input.attributes["aria-invalid"],undefined);
+  await outlet.nodes.form.fire("submit");
+  assert.equal(requests,1);
+});
+
+test("unsupported suggested versions and authoritative validation preserve the original draft", async () => {
+  await renderAudienceArena(outlet);
+  const input=outlet.nodes.input;
+  input.value="Original reaction"; rewriteSuggestion="Suggested reaction 🐒";
+  let requests=0;
+  send=async () => {requests++; return {arena:snapshot(2),fanDecision:{outcome:"review",deliveredToAthlete:false}};};
+  await outlet.nodes.form.fire("submit");
+  await outlet.nodes.rewriteButton.click();
+  assert.equal(requests,1); assert.equal(input.value,"Original reaction");
+  assert.equal(errorCopy(outlet.nodes.rewriteError),"Remove the monkey emoji and try again.");
+  send=async () => {throw Object.assign(failure(400,"Remove the monkey emoji and try again."),{code:"unsupported_emoji"});};
+  await outlet.nodes.form.fire("submit");
+  assert.equal(input.value,"Original reaction");
+  assert.equal(errorCopy(outlet.nodes.sendError),"Remove the monkey emoji and try again.");
+  assert.equal(input.attributes["aria-invalid"],"true");
 });

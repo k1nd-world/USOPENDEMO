@@ -7,10 +7,33 @@ import {
 } from "../store.js?v=4.24.1.brand1";
 import { escapeHtml, timeAgo, fmtDate, fmtCount } from "../lib/util.js";
 import { authorBadges, heartIcon, commentIcon, toast } from "../lib/ui.js";
-import { navigate, render as renderRoute } from "../lib/router.js";
+import { navigate } from "../lib/router.js";
 import { isPublicExperience } from "../lib/publicExperience.js?v=4.24.1.brand1";
+import { conversationHref, visibleConversationComments } from "../lib/conversation.js";
 
 const activeTabs = new Map();
+const PROFILE_TABS = new Set(["posts", "replies", "about", "followers", "following"]);
+let activityShown, activityNavigationReady = false, activityFocusVersion = 0;
+
+function focusProfileActivity(outlet) {
+  const key = window.location.pathname + window.location.search + window.location.hash;
+  if (!activityNavigationReady && window.addEventListener) {
+    activityNavigationReady = true;
+    window.addEventListener("k1nd:navigate", () => { activityShown = null; activityFocusVersion++; });
+  }
+  let id;
+  try { id = decodeURIComponent(window.location.hash.slice(1)); } catch (_) { return; }
+  if (!/^activity-(post|reply)-[A-Za-z0-9_.-]{1,160}$/.test(id) || activityShown === key) return;
+  const target = document.getElementById(id), version = activityFocusVersion;
+  if (!target || !outlet.contains(target)) return;
+  requestAnimationFrame(() => {
+    if (!target.isConnected || version !== activityFocusVersion || key !== window.location.pathname + window.location.search + window.location.hash) return;
+    const active = document.activeElement;
+    if (active && active !== document.body && active !== document.documentElement) { activityShown = key; return; }
+    target.scrollIntoView({ block:"start" }); target.focus({ preventScroll:true });
+    activityShown = key;
+  });
+}
 
 export function renderPublicProfile(outlet, params = {}) {
   const profileKey = params.id;
@@ -33,10 +56,12 @@ export function renderPublicProfile(outlet, params = {}) {
   const posts = state.posts
     .filter((post) => post.authorId === profile.id && post.moderationStatus !== "removed")
     .sort((a, b) => new Date(b.sampleDisplayAt || b.createdAt) - new Date(a.sampleDisplayAt || a.createdAt));
-  const replies = state.comments
-    .filter((comment) => comment.authorId === profile.id && comment.moderationStatus !== "removed")
+  const publicComments = state.posts.flatMap(post => visibleConversationComments(state, post.id));
+  const replies = publicComments
+    .filter((comment) => comment.authorId === profile.id)
     .sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
-  const tab = activeTabs.get(profile.id) || "posts";
+  const requestedTab = new URLSearchParams(window.location.search).get("tab");
+  const tab = PROFILE_TABS.has(requestedTab) ? requestedTab : activeTabs.get(profile.id) || "posts";
   const ownProfile = isServerAuthenticated() && viewer.id === profile.id;
 
   outlet.innerHTML = `
@@ -80,6 +105,7 @@ export function renderPublicProfile(outlet, params = {}) {
     </div>`;
 
   attachProfileHandlers(outlet.querySelector(".public-profile-wrap"), profile, viewer);
+  focusProfileActivity(outlet);
 }
 
 function tabButton(id, label, count, active) {
@@ -102,41 +128,42 @@ function followButton(viewer, profile) {
 }
 
 function renderTab(tab, profile, viewer, state, posts, replies, publicMode) {
-  if (tab === "replies") return renderReplies(replies, state);
+  if (tab === "replies") return renderReplies(replies, state, profile);
   if (tab === "about") return renderAbout(profile, state, publicMode);
   if (tab === "followers") return renderPeopleList("Followers", getFollowers(profile.id), publicMode);
   if (tab === "following") return renderPeopleList("Following", getFollowing(profile.id), publicMode);
-  return renderPosts(posts, viewer, state);
+  return renderPosts(posts, viewer, state, profile);
 }
 
-function renderPosts(posts, viewer, state) {
+function renderPosts(posts, viewer, state, profile) {
   if (!posts.length) return emptyState("No posts yet", "This user hasn't published a post.");
   return `<div class="profile-post-list">${posts.map((post) => {
     const liked = state.likes.some((like) => like.userId === viewer.id && like.postId === post.id);
     const likeCount = state.likes.filter((like) => like.postId === post.id).length;
-    const commentCount = state.comments.filter((comment) => comment.postId === post.id && comment.moderationStatus !== "removed").length;
-    return `<article class="post profile-post">
-      <div class="post-time">${timeAgo(post.sampleDisplayAt || post.createdAt)} ago · ${escapeHtml(post.sport || "sport")}${post.sampleDisplayAt ? " · Sample post" : ""}</div>
+    const commentCount = visibleConversationComments(state, post.id).length;
+    const href = conversationHref(post.id, { from:profile.id, tab:"posts" });
+    return `<article class="post profile-post" id="activity-post-${escapeHtml(post.id)}" tabindex="-1">
+      <a class="post-time" data-link href="${escapeHtml(href)}" aria-label="View this post and conversation">${timeAgo(post.sampleDisplayAt || post.createdAt)} ago · ${escapeHtml(post.sport || "sport")}${post.sampleDisplayAt ? " · Sample post" : ""}</a>
       <div class="post-body">${escapeHtml(post.content)}</div>
       ${post.imageUrl ? `<div class="post-image"><img src="${post.imageUrl}" alt="${escapeHtml(post.imageAlt || "Post image")}" loading="lazy"></div>` : ""}
       <div class="post-actions">
         <button class="act ${liked ? "act-on" : ""}" data-profile-like="${post.id}" aria-pressed="${liked}" aria-label="Like post">${heartIcon(liked)} <span>${likeCount}</span></button>
-        <a class="act" data-link href="/feed" aria-label="View comments in the feed">${commentIcon()} <span>${commentCount}</span></a>
+        <a class="act" data-link href="${escapeHtml(href)}" aria-label="View conversation, ${commentCount} ${commentCount === 1 ? "comment" : "comments"}">${commentIcon()} <span>${commentCount}</span><span>View conversation</span></a>
       </div>
     </article>`;
   }).join("")}</div>`;
 }
 
-function renderReplies(replies, state) {
+function renderReplies(replies, state, profile) {
   if (!replies.length) return emptyState("No replies yet", "This user hasn't joined a public conversation.");
   return `<div class="profile-reply-list">${replies.map((reply) => {
     const post = state.posts.find((item) => item.id === reply.postId);
     const postAuthor = post ? getProfile(post.authorId) : null;
-    return `<article class="profile-reply-card">
+    return `<article class="profile-reply-card" id="activity-reply-${escapeHtml(reply.id)}" tabindex="-1">
       <div class="post-time">Replying on ${postAuthor ? `<a data-link href="${profilePath(postAuthor)}">${escapeHtml(postAuthor.displayName)}</a>` : "a post"} · ${timeAgo(reply.sampleDisplayAt || reply.createdAt)} ago</div>
       <div class="profile-reply-text">${escapeHtml(reply.content)}</div>
       ${post ? `<div class="quoted-post">${escapeHtml(post.content)}</div>` : ""}
-      <a class="text-link" data-link href="/feed">View feed</a>
+      <a class="text-link" data-link href="${escapeHtml(conversationHref(reply.postId, { replyId:reply.id, from:profile.id, tab:"replies" }))}">View conversation</a>
     </article>`;
   }).join("")}</div>`;
 }
@@ -206,7 +233,7 @@ function attachProfileHandlers(root, profile, viewer) {
     const tab = event.target.closest("[data-profile-tab]");
     if (tab) {
       activeTabs.set(profile.id, tab.dataset.profileTab);
-      renderRoute();
+      navigate(profilePath(profile) + "?tab=" + encodeURIComponent(tab.dataset.profileTab));
     }
   });
 }

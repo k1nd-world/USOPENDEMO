@@ -277,3 +277,35 @@ test("a generic server context label without escalation keeps the specific alleg
   assert.deepEqual(published, []);
   assert.ok(button("Send for review"));
 });
+
+test("unsupported emoji is a correctable input error before moderation, delivery or public records", async () => {
+  const failures = [];
+  server = () => { assert.fail("unsupported emoji must not reach moderation enforcement"); };
+  for (const contentType of ["post", "comment"]) {
+    const result = await submit("Great sporting point 🐒", contentType, {onActionError:(message, info) => failures.push({message, ...info})});
+    assert.equal(result.code, "unsupported_emoji");
+    assert.equal(failures.at(-1).message, "Remove the monkey emoji and try again.");
+    assert.equal(failures.at(-1).code, "unsupported_emoji");
+    assert.deepEqual(events, []);
+    assert.deepEqual(published, []);
+    assert.deepEqual(reviewed, []);
+    assert.equal(dialog, undefined);
+  }
+});
+
+test("server product validation keeps its plain correction instead of becoming a service failure", async () => {
+  const failures = [];
+  const unsupported = Object.assign(new Error("Remove the monkey emoji and try again."), {code:"unsupported_emoji"});
+  server = () => { throw unsupported; };
+  await submit("Keep this original draft.", "post", {onActionError:(message, info) => failures.push({message, ...info})});
+  assert.equal(failures[0].code, "unsupported_emoji");
+  assert.equal(failures[0].message, "Remove the monkey emoji and try again.");
+  assert.deepEqual(events, []);
+  assert.equal(dialog, undefined);
+  server = ({clientDecision}) => clientDecision;
+  commit = () => { throw unsupported; };
+  await submit("Keep this original draft.", "post", {onActionError:(message, info) => failures.push({message, ...info})});
+  assert.equal(failures[1].code, "unsupported_emoji");
+  assert.equal(dialog, undefined);
+  assert.deepEqual(published, []);
+});

@@ -11,6 +11,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from evidence_store import now_iso
+from public_emoji import validate_public_emoji
 
 
 DEFAULT_DEMO_PINS = {
@@ -70,6 +71,7 @@ def _profile_fields(fields, classify):
         if not isinstance(value, str):
             raise ValueError("Profile details must be text.")
         value = unicodedata.normalize("NFC", value.strip())
+        validate_public_emoji(value)
         if len(value) > limit or any(unicodedata.category(c) in {"Cc", "Cf"} and c != "\n" for c in value):
             raise ValueError("A profile field is too long or contains unsupported characters.")
         clean[key] = value

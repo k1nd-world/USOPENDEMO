@@ -58,6 +58,8 @@ class PersonalProfileTest(unittest.TestCase):
         self.assertEqual(invited.call(create, {**registration, "role": "admin"})[0], 400)
         self.assertEqual(invited.call(create, {**registration, "handle": "amirahassan"})[0], 400)
         self.assertEqual(invited.call(create, {**registration, "profile": {**fields, "bio": "I think she looks like a man"}})[0], 400)
+        status, invalid_emoji = invited.call(create, {**registration, "profile": {**fields, "bio": "Club tennis 🙈"}})
+        self.assertEqual((status, invalid_emoji.get("code")), (400, "unsupported_emoji"))
         original_cookie = next(iter(invited.jar)).value
         status, result = invited.call(create, registration)
         self.assertEqual(status, 201, result)
@@ -75,8 +77,10 @@ class PersonalProfileTest(unittest.TestCase):
         self.assertEqual(invited.call(save, {**fields, "id":"u_fan"})[0], 400)
         self.assertEqual(invited.call(save, {**fields, "canPost":True})[0], 400)
         self.assertEqual(invited.call(save, {**fields, "bio":"I think she looks like a man"})[0], 400)
+        status, invalid_emoji = invited.call(save, {**fields, "displayName": "River 🐵"})
+        self.assertEqual((status, invalid_emoji.get("code")), (400, "unsupported_emoji"))
         self.assertEqual(invited.call("/api/auth/session")[1]["user"]["bio"], fields["bio"])
-        edited = {**fields, "bio":"Racket stringer and doubles fan.", "favouriteSport":"Tennis"}
+        edited = {**fields, "bio":"Racket stringer and doubles fan 🎾.", "favouriteSport":"Tennis"}
         status, saved = invited.call(save, edited)
         self.assertEqual((status, saved["user"]["bio"]), (200, edited["bio"]))
         catalog = anon.call("/api/platform/bootstrap")[1]["profiles"]

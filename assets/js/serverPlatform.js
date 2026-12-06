@@ -20,7 +20,11 @@ export async function serverRequest(path, options = {}) {
   if (response.status === 404 && path.startsWith("/api/")) {
     throw new Error("This address is serving only the website files. K1ND.WORLD requires its hosted application service for sign-in and moderation.");
   }
-  if (!response.ok || !payload.ok) throw new Error(payload.error || `Server request failed (${response.status})`);
+  if (!response.ok || !payload.ok) {
+    const error = new Error(payload.error || `Server request failed (${response.status})`);
+    error.code = payload.code;
+    throw error;
+  }
   return payload;
 }
 

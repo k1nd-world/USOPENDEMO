@@ -3,6 +3,7 @@ import sqlite3
 import uuid
 
 from evidence_store import now_iso
+from public_emoji import validate_public_emoji
 
 
 MATCH_ID = "match_k1nd_centre_court_demo"
@@ -148,6 +149,7 @@ class LiveMatchRoom:
         text = str((payload or {}).get("text") or "").strip()
         if not text or len(text) > 700:
             raise ValueError("Match Room messages must contain between 1 and 700 characters.")
+        validate_public_emoji(text)
         source_kind = str((payload or {}).get("sourceKind") or "fan_message")
         if source_kind not in {"fan_message", "accepted_rewrite"}:
             raise ValueError("Unknown Match Room message source.")

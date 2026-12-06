@@ -7,6 +7,7 @@ import re
 import uuid
 
 from evidence_store import now_iso
+from public_emoji import validate_public_emoji
 
 
 PHOTOS = {
@@ -109,6 +110,7 @@ class SubmissionStore:
         text = payload.get("text")
         if not isinstance(text, str) or not text.strip() or len(text) > 5000:
             raise ValueError("A submission must contain between 1 and 5000 characters.")
+        validate_public_emoji(text)
         with self.lock, self.platform.connect() as db:
             db.execute("BEGIN IMMEDIATE")
             receipt = db.execute("SELECT * FROM decisions WHERE receipt_id=?", (payload.get("receiptId"),)).fetchone()

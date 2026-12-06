@@ -7,6 +7,7 @@ import { moderateContent } from "../moderation.js?v=4.24.1.brand1";
 
 import { moderationGuidance } from "./moderationCopy.js";
 import { escapeHtml } from "./util.js";
+import { unsupportedEmojiDecision, UNSUPPORTED_EMOJI_MESSAGE } from "./unsupportedEmoji.js";
 
 function ensureMessageBox(textarea) {
   let box = textarea.parentElement?.querySelector(`[data-live-guard-for="${textarea.dataset.guardId || ""}"]`);
@@ -16,8 +17,12 @@ function ensureMessageBox(textarea) {
   box = document.createElement("div");
   box.className = "live-guard";
   box.dataset.liveGuardFor = id;
+  box.id = `live-guard-${id}`;
   box.setAttribute("role", "status");
   box.setAttribute("aria-live", "assertive");
+  const descriptions = new Set((textarea.getAttribute?.("aria-describedby") || "").split(/\s+/u).filter(Boolean));
+  descriptions.add(box.id);
+  textarea.setAttribute?.("aria-describedby", [...descriptions].join(" "));
   textarea.insertAdjacentElement("afterend", box);
   return box;
 }
@@ -114,7 +119,7 @@ export function clearLiveGuardIncident(textarea) {
   if (textarea?.dataset) delete textarea.dataset.liveGuardIncident;
 }
 
-export function attachLiveSafetyGuard(textarea, { onSafeInput } = {}) {
+export function attachLiveSafetyGuard(textarea, { onSafeInput, emojiOnly = false } = {}) {
   if (!textarea || textarea.dataset.liveGuardAttached === "true") return;
   textarea.dataset.liveGuardAttached = "true";
 
@@ -127,6 +132,13 @@ export function attachLiveSafetyGuard(textarea, { onSafeInput } = {}) {
 
   function show(result, retained = "previous") {
     noticeValue = textarea.value;
+    if (result.category === "unsupported_emoji") {
+      textarea.classList.add("guard-blocked");
+      textarea.setAttribute?.("aria-invalid", "true");
+      box.classList.add("show");
+      box.innerHTML = `<span><strong>Emoji not supported.</strong> ${UNSUPPORTED_EMOJI_MESSAGE} ${retained === "existing" ? "Your draft is still here." : "Your previous draft and selection were kept."}</span>`;
+      return;
+    }
     textarea.dataset.liveGuardIncident = JSON.stringify({
       category: result.category || "blocked_completion",
       reason: result.reason || "A prohibited pattern was stopped before completion",
@@ -143,7 +155,7 @@ export function attachLiveSafetyGuard(textarea, { onSafeInput } = {}) {
   }
 
   function isHardBlocked(value) {
-    const result = moderateContent(value);
+    const result = unsupportedEmojiDecision(value) || (emojiOnly ? {outcome:"clean"} : moderateContent(value));
     return result.outcome === "block" ? result : null;
   }
 
@@ -153,6 +165,7 @@ export function attachLiveSafetyGuard(textarea, { onSafeInput } = {}) {
       textarea.classList.remove("guard-blocked");
       box.classList.remove("show");
       box.innerHTML = "";
+      textarea.removeAttribute?.("aria-invalid");
       noticeValue = null;
       // Keep the existing stopped-fragment check for whitespace-only changes.
       if (!getLiveGuardIncident(textarea)) clearLiveGuardIncident(textarea);
@@ -162,7 +175,7 @@ export function attachLiveSafetyGuard(textarea, { onSafeInput } = {}) {
   }
 
   function reject(result, saved, inserted = "", canRecover = false) {
-    const recovered = canRecover ? recoverSentences(saved, inserted) : null;
+    const recovered = canRecover && result.category !== "unsupported_emoji" ? recoverSentences(saved, inserted) : null;
     restore(textarea, recovered || saved);
     lastSafe = snapshot(textarea);
     show(result, recovered ? "safe_sentences" : "previous");
@@ -255,6 +268,7 @@ export function attachLiveSafetyGuard(textarea, { onSafeInput } = {}) {
   // Never allow an unsafe pre-existing draft to survive a render.
   const initialResult = isHardBlocked(lastSafe.value);
   if (initialResult) {
-    reject(initialResult, { ...lastSafe, value: "", start: 0, end: 0 }, lastSafe.value, true);
+    if (initialResult.category === "unsupported_emoji") show(initialResult, "existing");
+    else reject(initialResult, { ...lastSafe, value: "", start: 0, end: 0 }, lastSafe.value, true);
   }
 }

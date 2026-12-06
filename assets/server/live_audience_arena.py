@@ -8,6 +8,7 @@ import uuid
 from datetime import datetime, timezone
 
 from evidence_store import now_iso
+from public_emoji import validate_public_emoji
 
 
 ARENA_ID = "arena_k1nd_centre_court"
@@ -178,6 +179,7 @@ class LiveAudienceArena:
     @staticmethod
     def _validate_name(value):
         name = re.sub(r"\s+", " ", str(value or "").strip())
+        validate_public_emoji(name)
         if not 2 <= len(name) <= 30:
             raise ValueError("Your event display name must contain between 2 and 30 characters.")
         if not re.fullmatch(r"[\w\-.' ]+", name, re.UNICODE):
@@ -282,6 +284,7 @@ class LiveAudienceArena:
         text = str(payload.get("text") or "").strip()
         if not 1 <= len(text) <= 700:
             raise ValueError("Arena messages must contain between 1 and 700 characters.")
+        validate_public_emoji(text)
         source_kind = str(payload.get("sourceKind") or "fan_message")
         if source_kind not in {"fan_message", "accepted_rewrite"}:
             raise ValueError("Unknown Arena message source.")

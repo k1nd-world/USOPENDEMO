@@ -576,7 +576,8 @@ body.public-experience-active {
 .submission-card-header p { margin-top: 4px; }
 .submission-card .btn { min-height: 44px; display: inline-flex; align-items: center; }
 .submission-legacy { margin-top: 16px; }
-.post[id] { scroll-margin-top: 90px; }
+.post[id], .profile-reply-card[id], .comment-thread[id], .reply-comment[id] { scroll-margin-top: 90px; }
+.conversation-return { margin-bottom: 12px; }
 .appeals-wrap [data-retry-appeal] { min-height: 44px; }
 .action-error:not(:empty) {
   margin: 8px 0 0;
@@ -592,6 +593,38 @@ body.public-experience-active {
 .action-error p { margin: 0; }
 .action-error .btn { min-height: 44px; margin-top: 6px; }
 .action-error[hidden], .action-error [hidden] { display: none; }
+
+/* Matchday keeps a short reading area and a direct route to composing on phones. */
+.matchday-phone-jump, .matchday-reaction-heading { display: none; }
+.matchday-pass-guidance { line-height: 1.5; }
+.public-experience-active #matchday-reaction-input { scroll-margin-block: 88px; }
+@media (max-width: 720px) {
+  .public-experience-active .arena-fan-wrap .arena-fan-hero { padding: 16px; gap: 12px; border-radius: 12px; }
+  .public-experience-active .arena-fan-wrap .arena-fan-hero h1 { font-size: 2.1rem; margin: 7px 0; }
+  .public-experience-active .arena-fan-wrap .arena-fan-hero p { margin: 6px 0 0; line-height: 1.4; font-size: .92rem; }
+  .public-experience-active .arena-fan-wrap .arena-fan-hero .product-match-disclosure { font-size: .78rem; }
+  .public-experience-active .arena-fan-wrap .arena-score-card { padding: 8px 12px; gap: 0; border-radius: 9px; }
+  .public-experience-active .arena-fan-wrap .arena-score-card > span { display: none; }
+  .public-experience-active .arena-fan-wrap .arena-score-card > div { padding: 6px 0; }
+  .public-experience-active .arena-fan-wrap .arena-score-card > div:first-of-type { border-top: 0; }
+  .public-experience-active .arena-fan-wrap .arena-score-card b { font-size: .88rem; }
+  .public-experience-active .arena-fan-wrap .arena-score-card strong { font-size: .95rem; }
+  .public-experience-active .arena-fan-wrap .arena-score-card small { font-size: .75rem; }
+  .public-experience-active .arena-fan-wrap .arena-stream { margin-block: 12px; padding: 14px; gap: 10px; }
+  .public-experience-active .arena-fan-wrap .matchday-conversation-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
+  .public-experience-active .arena-fan-wrap .matchday-conversation-head h2 { font-size: 1.2rem; }
+  .public-experience-active .arena-fan-wrap .matchday-phone-jump { display: inline-flex; align-items: center; min-height: 44px; font-size: .84rem; padding: 8px 12px; }
+  .public-experience-active .arena-fan-wrap [data-fan-stream] { max-block-size: 16rem; max-block-size: min(32svh, 16rem); overflow-y: auto; overflow-x: hidden; scrollbar-gutter: stable; -webkit-overflow-scrolling: touch; }
+  .public-experience-active .arena-fan-wrap [data-fan-stream]:focus-visible { outline: 3px solid var(--brand-accent-ink); outline-offset: 3px; }
+  .public-experience-active .arena-fan-wrap .arena-compose-card { padding: 14px; gap: 10px; }
+  .public-experience-active .arena-fan-wrap .matchday-reaction-heading { display: block; margin: 0; font-size: 1.2rem; }
+  .public-experience-active .arena-fan-wrap .arena-person-row b { font-size: .9rem; }
+  .public-experience-active .arena-fan-wrap .arena-person-row small { font-size: .78rem; }
+  .public-experience-active .arena-fan-wrap #matchday-reaction-input { min-height: 88px; font-size: 1rem; line-height: 1.5; }
+  .public-experience-active .arena-fan-wrap .arena-submit-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
+  .public-experience-active .arena-fan-wrap .arena-submit-row > span { font-size: .78rem; }
+  .public-experience-active .arena-fan-wrap .arena-submit-row .btn { min-height: 44px; }
+}
 @media (max-width: 540px), (max-height: 480px) {
   .modal-dialog .modal-head { padding: 8px 12px; }
   .modal-dialog .modal-title { font-size: 1.1rem; }

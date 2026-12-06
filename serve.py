@@ -28,6 +28,7 @@ from submission_store import SubmissionStore
 from pilot_operations import PilotOperations
 from model_ensemble import ModelEnsemble
 from policy_engine import PolicyEngine, RANK, strongest_outcome
+from public_emoji import UnsupportedPublicEmoji, has_unsupported_public_emoji, validate_public_emoji
 from universal_safety import (
     DEMO_APPEARANCE_ATTACK_REASON,
     DEMO_APPEARANCE_ATTACK_RULE,
@@ -62,8 +63,11 @@ SUBMISSION_JSON_LIMIT = 2 * 1024 * 1024 + 64 * 1024
 IMAGE_LIMIT = 8 * 1024 * 1024
 COOKIE_NAME = "k1nd_session"
 ARENA_COOKIE_NAME = "k1nd_arena_session"
-APP_MODULE_PREFIX = "/assets/december-2026-r6/js/"
-PREVIOUS_APP_MODULE_PREFIXES = ("/assets/december-2026-r5/js/", "/assets/december-2026-r4/js/", "/assets/december-2026-r3/js/", "/assets/december-2026-r2/js/")
+APP_MODULE_PREFIX = "/assets/december-2026-r7/js/"
+PREVIOUS_APP_MODULE_PREFIXES = (
+    "/assets/december-2026-r6/js/", "/assets/december-2026-r5/js/", "/assets/december-2026-r4/js/",
+    "/assets/december-2026-r3/js/", "/assets/december-2026-r2/js/",
+)
 SECURE_COOKIES = os.environ.get("K1ND_SECURE_COOKIES", "").strip().lower() in {"1", "true", "yes", "on"}
 TRUST_PROXY_HEADERS = os.environ.get("K1ND_TRUST_PROXY_HEADERS", "").strip().lower() in {"1", "true", "yes", "on"}
 DEMO_BETTING_CORRECTION = "k1nd-demo-betting-disclosure-2026-11-12.1"
@@ -276,6 +280,8 @@ class SPAHandler(SimpleHTTPRequestHandler):
             return self.send_json(403, {"ok": False, "error": str(error)})
         except ArenaRateLimited as error:
             return self.send_json(429, {"ok": False, "error": str(error), "retryAfter": error.retry_after}, {"Retry-After": str(error.retry_after)})
+        except UnsupportedPublicEmoji as error:
+            return self.send_json(400, {"ok": False, "error": str(error), "code": "unsupported_emoji"})
         except (ValueError, json.JSONDecodeError) as error:
             return self.send_json(400, {"ok": False, "error": str(error)})
         except Exception as error:
@@ -327,6 +333,7 @@ class SPAHandler(SimpleHTTPRequestHandler):
         text = str(payload.get("text", "")).strip()
         if not text or len(text) > 5000:
             raise ValueError("Text must contain between 1 and 5000 characters")
+        validate_public_emoji(text)
         client = payload.get("clientDecision") or {}
         client_outcome = client.get("outcome")
         invalid_client = client_outcome not in RANK
@@ -490,6 +497,7 @@ class SPAHandler(SimpleHTTPRequestHandler):
         if content_type in {"post", "comment"} and is_demo_appearance_attack(text):
             raise ValueError(DEMO_APPEARANCE_ATTACK_REASON)
         if content_type in {"post", "comment"}:
+            validate_public_emoji(text)
             posting_block = public_posting_block(text)
             if posting_block:
                 raise ValueError(posting_block[1])
@@ -515,7 +523,7 @@ class SPAHandler(SimpleHTTPRequestHandler):
 
         def publication_guard(text):
             # Human review does not bypass the existing hard-block safeguards.
-            return (is_demo_betting_disclosure(text) or is_demo_appearance_attack(text)
+            return (has_unsupported_public_emoji(text) or is_demo_betting_disclosure(text) or is_demo_appearance_attack(text)
                     or public_posting_block(text) or SAFETY.classify(text)["outcome"] == "block")
 
         submission, changed = SUBMISSIONS.resolve(session["user"], payload, SAFETY.classify, publication_guard)

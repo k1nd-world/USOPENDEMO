@@ -26,10 +26,18 @@ export function onRouteChange(fn) { onChange = fn; }
 export function setOutlet(el) { outlet = el; }
 
 export function navigate(path, replace = false) {
-  if (path === current()) { render(); return; }
+  const sameUrl = path === current() + window.location.search + window.location.hash;
+  if (sameUrl) { announceNavigation(); render(); return; }
   if (replace) history.replaceState({}, "", path);
   else history.pushState({}, "", path);
+  announceNavigation();
   render();
+}
+
+function announceNavigation() {
+  window.dispatchEvent(new CustomEvent("k1nd:navigate", {
+    detail:{ url:window.location.pathname + window.location.search + window.location.hash },
+  }));
 }
 
 export function current() {
@@ -66,6 +74,7 @@ export function render() {
 // Intercept clicks on internal links marked with data-link.
 function interceptLinks() {
   document.addEventListener("click", (e) => {
+    if (e.defaultPrevented || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || (e.button != null && e.button !== 0)) return;
     const a = e.target.closest("a[data-link]");
     if (!a) return;
     const href = a.getAttribute("href");
@@ -79,7 +88,7 @@ let started = false;
 export function startRouter(outletEl) {
   outlet = outletEl;
   if (!started) {
-    window.addEventListener("popstate", render);
+    window.addEventListener("popstate", () => { announceNavigation(); render(); });
     interceptLinks();
     started = true;
   }

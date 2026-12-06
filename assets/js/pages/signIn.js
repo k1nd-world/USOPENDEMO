@@ -3,6 +3,7 @@ import { loginServerSession } from "../serverPlatform.js?v=4.24.1.brand1";
 import { navigate } from "../lib/router.js";
 import { escapeHtml } from "../lib/util.js";
 import { toast } from "../lib/ui.js";
+import { conversationHref, conversationRequest } from "../lib/conversation.js";
 
 const PREVIEW_ACCOUNTS = [
   { id:"u_adult", name:"Priya Anand" },
@@ -12,6 +13,14 @@ const PREVIEW_ACCOUNTS = [
   { id:"u_admin", name:"Jordan Blake" },
 ];
 
+export function signInDestination(search = window.location.search) {
+  const params = new URLSearchParams(search);
+  const next = params.get("next");
+  if (next === "submissions" || next === "appeals") return "/" + next;
+  const request = conversationRequest(search);
+  return next === "conversation" && request.postId ? conversationHref(request.postId, request) : "/feed";
+}
+
 export function renderSignIn(outlet) {
   if (isServerAuthenticated()) {
     const user = useCurrentUser();
@@ -19,7 +28,7 @@ export function renderSignIn(outlet) {
       <span class="eyebrow">Your account</span><h1>Signed in as ${escapeHtml(user.displayName)}</h1>
       <p class="muted">Pick up where you left off.</p>
       <div><a class="btn btn-teal" data-link href="/profile">${user.personalProfile ? "My profile" : "Create my profile"}</a>
-      <a class="btn btn-ghost" data-link href="/feed">Continue to feed</a></div>
+      <a class="btn btn-ghost" data-link href="${escapeHtml(signInDestination())}">${new URLSearchParams(window.location.search).get("next") === "conversation" ? "Return to conversation" : "Continue to feed"}</a></div>
     </div></section>`;
     return;
   }
@@ -69,8 +78,7 @@ export function renderSignIn(outlet) {
       const account = selected === "personal" ? "member_" + form.elements.handle.value.trim().toLowerCase() : selected;
       await loginServerSession(account, form.elements.pin.value);
       toast("Signed in");
-      const next = new URLSearchParams(window.location.search).get("next");
-      navigate(next === "submissions" || next === "appeals" ? "/" + next : "/feed");
+      navigate(signInDestination());
     } catch (problem) {
       error.textContent = problem.message || "Sign-in failed"; error.hidden = false;
     } finally {
