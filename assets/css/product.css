@@ -486,3 +486,78 @@ body.public-experience-active {
   .appeals-wrap .info-card { padding: 18px; }
   .appeals-wrap .appeal-form > .btn { width: 100%; }
 }
+
+/* Keep dismissal and actions visible while long decision details scroll. */
+.modal-overlay-bounded {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 100vh;
+  height: 100dvh;
+  overflow: hidden;
+  padding: max(12px, env(safe-area-inset-top)) max(12px, env(safe-area-inset-right)) max(12px, env(safe-area-inset-bottom)) max(12px, env(safe-area-inset-left));
+}
+.modal-overlay-bounded .modal-dialog {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  max-height: 100%;
+  padding: 0;
+  overflow: hidden;
+}
+.modal-dialog .modal-head {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 16px 12px 20px;
+  border-bottom: 1px solid var(--line);
+}
+.modal-dialog .modal-title { min-width: 0; margin: 0; overflow-wrap: anywhere; }
+.modal-dialog .modal-close {
+  flex: 0 0 44px;
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  margin-left: auto;
+  padding: 0;
+  border: 1px solid var(--line-strong);
+  border-radius: 8px;
+  background: var(--bg);
+  color: var(--ink);
+  font: inherit;
+  font-size: 1.75rem;
+  line-height: 1;
+  cursor: pointer;
+}
+.modal-dialog .modal-close:focus-visible { outline: 3px solid #946600; outline-offset: 2px; }
+.modal-dialog .modal-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  margin: 0;
+  padding: 16px 20px;
+  overflow-y: auto;
+  overflow-x: hidden;
+  overflow-wrap: anywhere;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+}
+.modal-dialog .modal-actions {
+  flex: 0 0 auto;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 12px 20px;
+  border-top: 1px solid var(--line);
+}
+.modal-dialog .modal-actions:empty { display: none; }
+.modal-dialog .modal-actions .btn { min-height: 44px; white-space: normal; }
+@media (max-width: 540px), (max-height: 480px) {
+  .modal-dialog .modal-head { padding: 8px 12px; }
+  .modal-dialog .modal-title { font-size: 1.1rem; }
+  .modal-dialog .modal-body { padding: 12px; }
+  .modal-dialog .modal-actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); padding: 8px 12px; gap: 6px; }
+  .modal-dialog .modal-actions .btn { min-width: 0; width: 100%; padding: 9px 10px; line-height: 1.25; }
+}

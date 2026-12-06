@@ -59,7 +59,8 @@ JSON_LIMIT = 512 * 1024
 IMAGE_LIMIT = 8 * 1024 * 1024
 COOKIE_NAME = "k1nd_session"
 ARENA_COOKIE_NAME = "k1nd_arena_session"
-APP_MODULE_PREFIX = "/assets/december-2026-r2/js/"
+APP_MODULE_PREFIX = "/assets/december-2026-r3/js/"
+PREVIOUS_APP_MODULE_PREFIX = "/assets/december-2026-r2/js/"
 SECURE_COOKIES = os.environ.get("K1ND_SECURE_COOKIES", "").strip().lower() in {"1", "true", "yes", "on"}
 TRUST_PROXY_HEADERS = os.environ.get("K1ND_TRUST_PROXY_HEADERS", "").strip().lower() in {"1", "true", "yes", "on"}
 DEMO_BETTING_CORRECTION = "k1nd-demo-betting-disclosure-2026-11-12.1"
@@ -98,8 +99,10 @@ class SPAHandler(SimpleHTTPRequestHandler):
     def send_head(self):
         # Relative imports inherit this release path, keeping the browser's
         # entire module graph together even when older assets are cached.
-        if self.path.startswith(APP_MODULE_PREFIX):
-            self.path = "/assets/js/" + self.path[len(APP_MODULE_PREFIX):]
+        for prefix in (APP_MODULE_PREFIX, PREVIOUS_APP_MODULE_PREFIX):
+            if self.path.startswith(prefix):
+                self.path = "/assets/js/" + self.path[len(prefix):]
+                break
         # Resolve using the static handler's own decoding and normalization.
         # GET and HEAD both pass here before a file can be opened.
         target = Path(self.translate_path(self.path)).resolve()
