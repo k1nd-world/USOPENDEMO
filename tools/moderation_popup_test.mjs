@@ -112,6 +112,22 @@ test("ordinary swearing and criticism still publish without a popup", async () =
   assert.equal(dialog, undefined);
   assert.deepEqual(published, [text]);
 });
+test("a retained safe draft after blocked input still needs author review and is never silently published", async () => {
+  const text = "The return went wide. The next rally was excellent.";
+  await submitWithModeration({
+    text, contentType:"post", user:fixtureUser,
+    guardIncident:{category:"personal_contact", retained:"safe_sentences", blockedValue:text},
+    onPublish:(value) => published.push(value), onEditRequest:() => { edited = true; },
+  });
+  assert.equal(dialog.title, "Edit your post");
+  assert.deepEqual(published, []);
+  assert.deepEqual(events, ["warning"]);
+  assert.match(dialog.bodyHtml, /Review the retained draft before publishing/);
+  assert.doesNotMatch(dialog.bodyHtml, /contains no clear sporting point/);
+  assert.equal(button("Publish suggested draft"), undefined);
+  button("Edit post").onClick();
+  assert.equal(edited, true);
+});
 test("server-only block has precedence; arbitrary reason text is escaped", async () => {
   server = () => ({outcome:"block",category:"new_policy",reason:"Fixture <tag>"});
   await submit("Juniper chose to receive in the third.");
@@ -146,6 +162,7 @@ test("blocked paste keeps the draft intact and displays a short actionable reaso
   const listeners = {};
   const input = {
     value:"The return went wide.", dataset:{}, classList:box.classList,
+    setSelectionRange(){},
     parentElement:{querySelector:() => box},
     addEventListener:(name,handler) => { listeners[name] = handler; },
   };

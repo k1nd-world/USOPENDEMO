@@ -21,6 +21,71 @@ let feedViewer;
 let feedMode = "all";
 const openThreads = new Set();
 let linkedPostShown;
+let pendingActionFocus = null;
+let focusActionVersion = 0;
+
+function focusUrl() {
+  return window.location.pathname + window.location.search + window.location.hash;
+}
+
+// Only an explicit feed action requests restoration. Background refreshes and
+// ordinary navigation never capture a focus target of their own.
+function withFeedActionFocus(root, button, update, preferred = null) {
+  if (!root?.isConnected || !button || !root.contains(button)) return update();
+  const post = button.closest(".post");
+  const snapshot = {
+    version:++focusActionVersion, url:focusUrl(), viewerId:feedViewer, origin:button,
+    postId:post?.id || null,
+    postIds:[...root.querySelectorAll(".post")].map(item => item.id),
+    control:preferred || { action:button.dataset.action, id:button.dataset.id, user:button.dataset.user, mode:button.dataset.mode },
+  };
+  pendingActionFocus = snapshot;
+  try { return update(); }
+  finally {
+    // Failed/no-op actions may not redraw; do not leak their request into a
+    // later unrelated store update.
+    if (pendingActionFocus === snapshot) pendingActionFocus = null;
+  }
+}
+
+function matchingControl(scope, control, exact = true) {
+  if (!scope) return null;
+  const selector = control.action === "comment-input" ? "[data-comment-input]" : "[data-action]";
+  return [...scope.querySelectorAll(selector)].find(item => !item.disabled
+    && (control.action === "comment-input" || item.dataset.action === control.action)
+    && (!exact || ["id", "user", "mode"].every(key => control[key] === undefined || item.dataset[key] === control[key]))
+    && item.getClientRects().length) || null;
+}
+
+function restoreFeedActionFocus(outlet, viewer) {
+  const snapshot = pendingActionFocus;
+  if (!snapshot) return false;
+  pendingActionFocus = null;
+  if (snapshot.url !== focusUrl() || snapshot.viewerId !== viewer?.id) return false;
+  requestAnimationFrame(() => {
+    if (!outlet.isConnected || snapshot.version !== focusActionVersion || snapshot.url !== focusUrl()
+      || snapshot.viewerId !== (isServerAuthenticated() ? useCurrentUser().id : undefined)) return;
+    const root = outlet.querySelector(".feed-wrap");
+    if (!root) return;
+    const posts = [...root.querySelectorAll(".post")];
+    const samePost = posts.find(post => post.id === snapshot.postId);
+    let target = matchingControl(snapshot.postId ? samePost : root, snapshot.control);
+    if (!target && snapshot.postId) {
+      // When unfollowing removes a Following item, continue with the next
+      // surviving post, then the previous one, then the selected feed filter.
+      const index = snapshot.postIds.indexOf(snapshot.postId);
+      const nearby = [...snapshot.postIds.slice(index + 1), ...snapshot.postIds.slice(0, index).reverse()];
+      const fallbackPost = samePost || nearby.map(id => posts.find(post => post.id === id)).find(Boolean);
+      target = matchingControl(fallbackPost, snapshot.control, false)
+        || fallbackPost?.querySelector("a[href], button:not([disabled]), textarea:not([disabled])");
+    }
+    target ||= root.querySelector('[data-action="feed-mode"][aria-pressed="true"]');
+    const active = document.activeElement;
+    if (active && active !== document.body && active !== document.documentElement && active !== snapshot.origin && active !== target) return;
+    target?.focus({ preventScroll:true });
+  });
+  return true;
+}
 
 export function renderFeed(outlet) {
   const user = useCurrentUser();
@@ -60,8 +125,10 @@ export function renderFeed(outlet) {
     </div>`;
 
   attachHandlers(outlet.querySelector(".feed-wrap"), viewer);
+  const restoringActionFocus = restoreFeedActionFocus(outlet, viewer);
 
-  if (linkedPost && linkedPost !== linkedPostShown) {
+  if (restoringActionFocus && linkedPost) linkedPostShown = linkedPost;
+  if (!restoringActionFocus && linkedPost && linkedPost !== linkedPostShown) {
     const target = document.getElementById(`post-${linkedPost}`);
     if (target && outlet.contains(target)) {
       requestAnimationFrame(() => {
@@ -286,8 +353,10 @@ function attachHandlers(root, user) {
     if (!["feed-mode", "thread"].includes(action) && (!user || !isServerAuthenticated() || useCurrentUser().id !== user.id)) return;
 
     if (action === "feed-mode") {
-      feedMode = btn.dataset.mode === "following" ? "following" : "all";
-      renderRoute();
+      withFeedActionFocus(root, btn, () => {
+        feedMode = btn.dataset.mode === "following" ? "following" : "all";
+        renderRoute();
+      });
     } else if (action === "thread") {
       const thread = document.getElementById(btn.getAttribute("aria-controls"));
       if (!thread) return;
@@ -298,24 +367,27 @@ function attachHandlers(root, user) {
       else openThreads.delete(id);
     } else if (action === "follow") {
       const target = getProfile(btn.dataset.user);
-      const result = toggleFollow(user.id, btn.dataset.user);
+      const result = withFeedActionFocus(root, btn, () => toggleFollow(user.id, btn.dataset.user));
       if (!result.ok) toast(result.error || "Unable to follow this user");
       else toast(result.following ? `Following ${target?.displayName || "user"}` : `Unfollowed ${target?.displayName || "user"}`);
     } else if (action === "like") {
       const s = getState();
       const liked = s.likes.some((l) => l.userId === user.id && l.postId === id);
-      liked ? removeLike(user.id, id) : addLike(user.id, id);
+      withFeedActionFocus(root, btn, () => liked ? removeLike(user.id, id) : addLike(user.id, id));
     } else if (action === "repost") {
-      const res = toggleRepost(user, id);
+      const res = withFeedActionFocus(root, btn, () => toggleRepost(user, id));
       if (!res.ok) toast(res.error || "Unable to repost");
       else toast(res.reposted ? "Reposted to your verified network" : "Repost removed");
     } else if (action === "reply") {
-      replyTargets[btn.dataset.post] = { commentId: id, authorId: btn.dataset.author };
-      renderRoute();
-      requestAnimationFrame(() => document.querySelector(`[data-comment-input][data-id="${btn.dataset.post}"]`)?.focus());
+      withFeedActionFocus(root, btn, () => {
+        replyTargets[btn.dataset.post] = { commentId: id, authorId: btn.dataset.author };
+        renderRoute();
+      }, { action:"comment-input", id:btn.dataset.post });
     } else if (action === "reply-cancel") {
-      delete replyTargets[id];
-      renderRoute();
+      withFeedActionFocus(root, btn, () => {
+        delete replyTargets[id];
+        renderRoute();
+      }, { action:"comment-input", id });
     } else if (action === "comment") {
       submitComment(user, id, root);
     } else if (action === "trust") {
@@ -343,11 +415,14 @@ async function submitComment(user, postId, root) {
       commentDrafts[postId] = "";
       const parentId = pendingParentId;
       delete replyTargets[postId];
-      const saved = addComment(user, postId, finalText, meta.status || "clean", parentId, {
+      const publish = () => addComment(user, postId, finalText, meta.status || "clean", parentId, {
         intervention:meta.intervention,
         conversationContext:meta.conversationContext || moderationContext,
         serverReceipt:meta.serverReceipt,
       }); // emits → feed re-renders
+      const submit = matchingControl(root, { action:"comment", id:postId });
+      const saved = root.isConnected && [ta, submit].includes(document.activeElement)
+        ? withFeedActionFocus(root, submit, publish, { action:"comment-input", id:postId }) : publish();
       if (!saved.ok) toast(saved.error || "The comment was not published");
     },
     onReviewSubmitted: () => {

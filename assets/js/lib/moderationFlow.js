@@ -88,11 +88,11 @@ export async function submitWithModeration({
     result = {
       outcome: "warning",
       category: "stopped_prohibited_completion",
-      reason: "A prohibited term was stopped before completion",
+      reason: "Blocked input was stopped. Review the retained draft before publishing.",
       rewriteSuggestion: undefined,
       rewrite: {
-        status:"needs_author_point", preservedPoint:"None detected", removed:"Potential prohibited hateful language",
-        rationale:"The stopped draft contains no clear sporting point. K1ND.WORLD will not invent one; state the real point in your own words.",
+        status:"needs_author_review", preservedPoint:"Retained draft text", removed:"Blocked input",
+        rationale:"Your retained text is still a draft. Review it and make any needed edits before trying again.",
       },
     };
   }

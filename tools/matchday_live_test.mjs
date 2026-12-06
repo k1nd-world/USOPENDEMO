@@ -1,0 +1,235 @@
+// node --experimental-test-module-mocks --test tools/matchday_live_test.mjs
+import assert from "node:assert/strict";
+import { beforeEach, mock, test } from "node:test";
+
+// Exercise the public page lifecycle with a small DOM double. Browser QA checks
+// actual layout/virtual keyboards; these checks catch accidental composer
+// remounts, duplicate handlers and stale network callbacks without a service.
+let path, outlet, latest, summary, send, timers, sources, messages, joined;
+const pages = new URL("../assets/js/pages/", import.meta.url);
+function stub(path, exports) { mock.module(new URL(path, pages), { exports }); }
+stub("../store.js?v=4.24.1.brand1", { isAdmin:() => false, useCurrentUser:() => ({}) });
+stub("../lib/moderationCopy.js", {
+  moderationGuidance:() => "Edit the reaction.",
+  reactionHeading:d => d.deliveredToAthlete ? "Reaction sent" : "Reaction held for review",
+});
+stub("../moderation.js?v=4.24.1.brand1", { moderateContent:() => ({rewrite:{suggestion:"A safer reaction."}}) });
+stub("../intentRewrite.js?v=4.24.1.brand1", { refineRewrite:() => null });
+stub("../lib/ui.js", { toast:message => messages.push(message) });
+stub("../lib/router.js", { current:() => path });
+stub("../arenaPlatform.js?v=4.24.1.brand1", {
+  audienceArenaEventsUrl:() => "/fictional-events",
+  getArenaPublicPreview:async () => ({arena:latest}),
+  getArenaSessionState:() => ({authenticated:joined, displayName:"River", badge:"Event verified"}),
+  getAudienceArenaSummary:() => summary(),
+  hydrateArenaSession:async () => {},
+  joinAudienceArena:async () => ({arena:latest}),
+  leaveAudienceArena:async () => { joined=false; },
+  resetAudienceArena:async () => {}, runAudienceArenaRehearsal:async () => {},
+  updateAudienceArenaControls:async () => {},
+  sendAudienceArenaMessage:(...args) => send(...args),
+});
+const { renderAudienceArena, closeMatchdayView } = await import(new URL("audienceArena.js", pages));
+
+function snapshot(revision, count=0) {
+  return {
+    revision, event:{id:"fictional-court",court:"Centre Court",round:"Quarter-final",score:{player:"Mara",opponent:"Sofia",sets:`6–4 ${revision}–2`}},
+    state:{status:revision > 1 ? "paused" : "open",shieldLevel:"balanced"},
+    roomStream:Array.from({length:count}, (_,i) => ({messageId:`message-${i}`,displayName:"Rory",safePreview:`Reaction ${i}`,outcome:"clean",deliveredToAthlete:true,category:"clean",latencyMs:1,createdAt:new Date().toISOString()})),
+  };
+}
+class Node {
+  constructor(owner, kind) {
+    this.owner=owner; this.kind=kind; this.listeners={}; this._html="";
+    this.value=""; this.disabled=false; this.textContent=""; this.isConnected=true;
+    this.selectionStart=0; this.selectionEnd=0; this.selectionDirection="none";
+    this.scrollTop=0; this.scrollLeft=0; this.dataset={}; this.rows=[];
+  }
+  addEventListener(name, fn) { (this.listeners[name] ||= []).push(fn); }
+  async fire(name, target=this) {
+    for (const fn of this.listeners[name] || []) await fn({currentTarget:this,target,preventDefault(){}});
+  }
+  querySelector(selector) { return this.owner.querySelector(selector); }
+  querySelectorAll() { return this.rows; }
+  focus() { document.activeElement=this; }
+  getBoundingClientRect() {
+    const count=this.owner.nodes.stream?.rows.length || 0;
+    const top=(this.kind==="input" ? 700 + count*80 : this.kind==="row" ? 400+this.order*80 : 0)-window.scrollY;
+    return {top,bottom:top+70};
+  }
+  set innerHTML(value) {
+    this._html=value;
+    if (this.kind==="stream") {
+      this.rows.forEach(row => { row.isConnected=false; });
+      this.rows=[...value.matchAll(/data-arena-message-id="([^"]*)"/g)].map((match,order) => {
+        const row=new Node(this.owner,"row"); row.dataset.arenaMessageId=match[1]; row.order=order; return row;
+      });
+    }
+  }
+  get innerHTML() { return this._html; }
+}
+class Outlet {
+  constructor() { this.nodes={}; this.mounts=0; this._html=""; }
+  set innerHTML(value) {
+    Object.values(this.nodes).forEach(node => { node.isConnected=false; });
+    if (Object.values(this.nodes).includes(document.activeElement)) document.activeElement={};
+    this.nodes={}; this._html=value;
+    if (!value.includes("data-arena-message>")) return;
+    this.mounts++;
+    for (const name of ["input","form","submit","stream","score","court","intro","status","decision","leave"]) this.nodes[name]=new Node(this,name);
+    this.nodes.stream.innerHTML=value.match(/data-fan-stream>([\s\S]*?)<\/div><\/section>/)?.[1] || "";
+  }
+  get innerHTML() { return this._html; }
+  contains(node) { return Object.values(this.nodes).includes(node) && node.isConnected; }
+  querySelector(selector) {
+    const key={
+      '[name="message"]':"input", '[data-arena-message]':"form",
+      '[data-arena-message] button[type="submit"]':"submit", 'button[type="submit"]':"submit",
+      '[data-fan-stream]':"stream", '[data-fan-score]':"score", '[data-fan-court]':"court",
+      '[data-fan-intro]':"intro", '[data-fan-room-status]':"status", '[data-fan-decision]':"decision",
+      '[data-arena-leave]':"leave",
+    }[selector];
+    return this.nodes[key] || null;
+  }
+}
+class Source {
+  constructor() { this.listeners={}; this.closed=false; sources.push(this); }
+  addEventListener(name, fn) { this.listeners[name]=fn; }
+  close() { this.closed=true; }
+  emit(arena) { this.listeners.arena({data:JSON.stringify({arena})}); }
+}
+for (const name of ["window","document","EventSource"]) {
+  if (!(name in globalThis)) Object.defineProperty(globalThis,name,{value:undefined,writable:true,configurable:true});
+}
+beforeEach(t => {
+  closeMatchdayView();
+  path="/arena"; joined=true; latest=snapshot(1); summary=async () => ({arena:latest});
+  timers=[]; sources=[]; messages=[];
+  const viewport={location:{search:""},scrollX:0,scrollY:600,innerHeight:900,EventSource:Source,
+    scrollTo({left,top}) { this.scrollX=left; this.scrollY=top; }};
+  t.mock.property(globalThis,"window",viewport);
+  t.mock.property(globalThis,"document",{activeElement:{},body:{contains:el => el===outlet}});
+  t.mock.property(globalThis,"EventSource",Source);
+  t.mock.method(globalThis,"setTimeout",fn => { const timer={fn,cancelled:false}; timers.push(timer); return timer; });
+  t.mock.method(globalThis,"clearTimeout",timer => { if (timer) timer.cancelled=true; });
+  t.mock.property(globalThis,"FormData",class { constructor(form) { this.form=form; } get() { return this.form.owner.nodes.input.value; } });
+  outlet=new Outlet();
+  send=async () => ({arena:snapshot(2,1),fanDecision:{outcome:"clean",deliveredToAthlete:true}});
+});
+
+test("SSE updates score, stream and room status without replacing the focused composer", async () => {
+  await renderAudienceArena(outlet);
+  const input=outlet.nodes.input, form=outlet.nodes.form;
+  input.value="A reaction still being composed."; input.selectionStart=2; input.selectionEnd=10; input.selectionDirection="backward"; input.focus();
+  await input.fire("input");
+  const top=input.getBoundingClientRect().top;
+  sources[0].emit(snapshot(2,1));
+  sources[0].emit(snapshot(3,2));
+  assert.equal(outlet.mounts,1);
+  assert.equal(outlet.nodes.input,input); assert.equal(outlet.nodes.form,form);
+  assert.equal(document.activeElement,input);
+  assert.equal(input.value,"A reaction still being composed.");
+  assert.deepEqual([input.selectionStart,input.selectionEnd,input.selectionDirection],[2,10,"backward"]);
+  assert.equal(input.getBoundingClientRect().top,top);
+  assert.equal(input.listeners.input.length,1); assert.equal(form.listeners.submit.length,1);
+  assert.match(outlet.nodes.score.innerHTML,/6–4 3–2/);
+  assert.equal(outlet.nodes.stream.rows.length,2);
+  assert.match(outlet.nodes.status.innerHTML,/paused/);
+  sources[0].emit(snapshot(2,0));
+  assert.equal(outlet.nodes.stream.rows.length,2,"older SSE snapshot cannot roll the room back");
+});
+
+test("polling fallback preserves input identity and ignores an older in-flight response", async () => {
+  window.EventSource=null;
+  await renderAudienceArena(outlet);
+  const input=outlet.nodes.input; input.value="Unsent draft"; input.focus();
+  latest=snapshot(2,1);
+  await timers.find(timer => !timer.cancelled).fn();
+  assert.equal(outlet.nodes.input,input); assert.equal(document.activeElement,input);
+  assert.equal(input.value,"Unsent draft"); assert.equal(outlet.nodes.stream.rows.length,1);
+  let resolve;
+  summary=() => new Promise(done => {resolve=done;});
+  const poll=timers.at(-1).fn();
+  path="/feed"; closeMatchdayView();
+  resolve({arena:snapshot(3,2)}); await poll;
+  assert.equal(outlet.nodes.stream.rows.length,1);
+  assert.equal(timers.filter(timer => !timer.cancelled).length,0,"in-flight poll did not schedule another timer after close");
+});
+
+test("closed SSE callbacks cannot alter a new visit or close its live source", async () => {
+  await renderAudienceArena(outlet);
+  const old=sources[0];
+  closeMatchdayView(); await renderAudienceArena(outlet);
+  assert.equal(old.closed,true);
+  old.emit(snapshot(9,9)); old.onerror();
+  assert.equal(outlet.nodes.stream.rows.length,0);
+  assert.equal(sources[1].closed,false);
+  sources[1].emit(snapshot(2,1));
+  assert.equal(outlet.nodes.stream.rows.length,1);
+});
+
+test("own clean/warning/review results keep the composer and preserve newer typing", async () => {
+  await renderAudienceArena(outlet);
+  const input=outlet.nodes.input, form=outlet.nodes.form;
+  input.value="Original reaction"; await input.fire("input");
+  await form.fire("submit");
+  assert.equal(input.value,""); assert.equal(outlet.nodes.input,input);
+  assert.match(outlet.nodes.decision.innerHTML,/Reaction sent/);
+  for (const outcome of ["warning","review"]) {
+    input.value="Draft needs editing";
+    send=async () => ({arena:snapshot(3),fanDecision:{outcome,deliveredToAthlete:false}});
+    await form.fire("submit");
+    assert.equal(input.value,"Draft needs editing");
+    assert.match(outlet.nodes.decision.innerHTML,/Edit reaction/);
+    assert.match(outlet.nodes.decision.innerHTML,/Send this version/);
+  }
+  let resolve;
+  send=() => new Promise(done => {resolve=done;});
+  input.value="Submitted draft";
+  const pending=form.fire("submit");
+  input.value="Newer unsent thought"; await input.fire("input");
+  resolve({arena:snapshot(4,2),fanDecision:{outcome:"clean",deliveredToAthlete:true}});
+  await pending;
+  assert.equal(input.value,"Newer unsent thought");
+  assert.equal(outlet.nodes.submit.disabled,false);
+});
+
+test("sending and live messages cannot repaint after leaving the route", async () => {
+  await renderAudienceArena(outlet);
+  let resolve;
+  send=() => new Promise(done => {resolve=done;});
+  outlet.nodes.input.value="Pending reaction";
+  const pending=outlet.nodes.form.fire("submit");
+  path="/feed"; closeMatchdayView();
+  resolve({arena:snapshot(5,5),fanDecision:{outcome:"clean",deliveredToAthlete:true}});
+  await pending;
+  sources[0].emit(snapshot(6,6));
+  assert.equal(outlet.mounts,1);
+  assert.equal(outlet.nodes.stream.rows.length,0);
+  assert.equal(outlet.nodes.input.value,"Pending reaction");
+});
+
+test("edit and rewrite controls remain active, and Leave invalidates the old stream", async () => {
+  await renderAudienceArena(outlet);
+  const input=outlet.nodes.input;
+  input.value="Original reaction";
+  send=async () => ({arena:snapshot(2),fanDecision:{outcome:"review",deliveredToAthlete:false}});
+  await outlet.nodes.form.fire("submit");
+  await outlet.nodes.decision.fire("click",{closest:selector => selector==="[data-edit-reaction]" ? {} : null});
+  assert.equal(document.activeElement,input);
+  const rewriteButton={disabled:false};
+  send=async (text,sourceKind) => {
+    assert.equal(text,"A safer reaction."); assert.equal(sourceKind,"accepted_rewrite");
+    return {arena:snapshot(3,1),fanDecision:{outcome:"clean",deliveredToAthlete:true}};
+  };
+  await outlet.nodes.decision.fire("click",{closest:selector => selector==="[data-arena-rewrite]" ? rewriteButton : null});
+  assert.equal(input.value,""); assert.equal(outlet.nodes.input,input);
+  assert.match(outlet.nodes.decision.innerHTML,/Reaction sent/);
+  const source=sources[0];
+  await outlet.nodes.leave.fire("click");
+  await Promise.resolve();
+  assert.equal(source.closed,true);
+  assert.match(outlet.innerHTML,/Join the conversation/);
+  source.emit(snapshot(9,9));
+  assert.match(outlet.innerHTML,/Join the conversation/);
+});
