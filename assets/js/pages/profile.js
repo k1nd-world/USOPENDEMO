@@ -104,7 +104,7 @@ function ownerTools(user) {
   return `<section class="info-card profile-owner-card" aria-labelledby="profile-owner-title" data-profile-owner-tools>
     <div><span class="eyebrow">Site management</span><h2 id="profile-owner-title">Owner controls</h2>
       <p>Manage invitations, profile photos, contributions awaiting review, reports and appeals across K1ND.WORLD.</p>
-      <p class="profile-section-help">Unlock with your separate moderator password. You stay signed in with this personal profile.</p></div>
+      <p class="profile-section-help">Unlock with your separate Owner password. You stay signed in with this personal profile.</p></div>
     <a class="btn btn-teal" data-link href="/owner" data-owner-controls-link>Open owner controls</a>
   </section>`;
 }

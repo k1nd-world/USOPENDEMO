@@ -1,6 +1,7 @@
 """Private owner grants against fictional profiles in disposable SQLite only."""
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -20,6 +21,12 @@ from owner_access import OwnerAccess
 
 PROFILE_PASSWORD = 'fictional shared publisher password'
 STAFF_PASSWORD = 'fictional separate moderator password'
+OWNER_PASSWORD = 'fictional Owner unlock password'
+
+
+def owner_verifier(password, salt=b'test-owner-salt!'):
+    digest = hashlib.pbkdf2_hmac('sha256', password.encode('utf-8'), salt, 600_000)
+    return salt.hex() + ':' + digest.hex()
 
 
 class OwnerAccessTest(unittest.TestCase):
@@ -140,6 +147,33 @@ class OwnerAccessTest(unittest.TestCase):
         self.assertFalse(self.access.status(self.session)['eligible'])
         self.env['K1ND_OWNER_PROFILE_ID'] = self.session['user']['id']
         self.assertFalse(self.access.status(self.session)['unlocked'])
+
+    def test_owner_password_is_independent_and_its_rotation_revokes_existing_grants(self):
+        self.access.unlock(self.session, STAFF_PASSWORD)
+        self.env['K1ND_OWNER_PASSWORD_VERIFIER'] = owner_verifier(OWNER_PASSWORD)
+        self.assertFalse(self.access.status(self.session)['unlocked'])
+        for rejected in (STAFF_PASSWORD, PROFILE_PASSWORD, ' ' * 20, 'x' * 129):
+            with self.assertRaisesRegex(PermissionError, 'Owner password was not recognised'):
+                self.access.unlock(self.session, rejected)
+        with self.assertRaisesRegex(PermissionError, 'does not have owner access'):
+            self.access.unlock(self.personal('fictionalheadquarters'), OWNER_PASSWORD)
+        self.assertTrue(self.access.unlock(self.session, OWNER_PASSWORD)['unlocked'])
+
+        self.env['K1ND_MODERATOR_PASSWORD'] = 'fictional rotated moderator password'
+        self.assertTrue(self.access.status(self.session)['unlocked'])
+        old_verifier = self.env['K1ND_OWNER_PASSWORD_VERIFIER']
+        self.env['K1ND_OWNER_PASSWORD_VERIFIER'] = owner_verifier('fictional rotated Owner password')
+        # Apply rotation before any account requests reach this instance.
+        self.alternate()
+        self.env['K1ND_OWNER_PASSWORD_VERIFIER'] = old_verifier
+        self.assertFalse(self.access.status(self.session)['unlocked'])
+
+    def test_invalid_owner_verifier_does_not_fall_back_to_moderator_password(self):
+        for verifier in ('', 'malformed', 'a' * 32 + ':' + 'b' * 63):
+            self.env['K1ND_OWNER_PASSWORD_VERIFIER'] = verifier
+            self.assertFalse(self.access.status(self.session)['unlocked'])
+            with self.assertRaisesRegex(PermissionError, 'Owner password is not configured'):
+                self.access.unlock(self.session, STAFF_PASSWORD)
 
     def test_failure_limit_is_durable_atomic_and_scoped_to_owner_and_address(self):
         stores = [self.access,self.alternate()]

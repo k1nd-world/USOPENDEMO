@@ -104,7 +104,9 @@ test("private Owner controls link appears only for a server-eligible signed-in o
   const ownerHtml = render();
   assert.match(ownerHtml, /href="\/owner" data-owner-controls-link/);
   assert.match(ownerHtml, /Site management/);
-  assert.match(ownerHtml, /separate moderator password/);
+  assert.match(ownerHtml, /separate Owner password/);
+  assert.match(ownerHtml, /You stay signed in with this personal profile/);
+  assert.doesNotMatch(ownerHtml, /moderator password|moderatorPassword/i);
   assert.ok(ownerHtml.indexOf('id="member-profile-name"') < ownerHtml.indexOf("data-profile-owner-tools"));
   assert.ok(ownerHtml.indexOf("data-profile-owner-tools") < ownerHtml.indexOf("data-profile-account-activity"));
   const personalActivity = ownerHtml.slice(ownerHtml.indexOf("data-profile-account-activity"));

@@ -80,8 +80,9 @@ JSON_LIMIT = 512 * 1024
 PHOTO_PREPARATION_SLOT = Lock()
 COOKIE_NAME = "k1nd_session"
 ARENA_COOKIE_NAME = "k1nd_arena_session"
-APP_MODULE_PREFIX = "/assets/december-2026-r17/js/"
+APP_MODULE_PREFIX = "/assets/december-2026-r18/js/"
 PREVIOUS_APP_MODULE_PREFIXES = (
+    "/assets/december-2026-r17/js/",
     "/assets/december-2026-r16/js/",
     "/assets/december-2026-r15/js/",
     "/assets/december-2026-r14/js/",
@@ -279,10 +280,10 @@ class SPAHandler(SimpleHTTPRequestHandler):
             if clean == "/api/profile/avatars/review": return self.handle_avatar_review()
             if clean in {"/api/owner/unlock", "/api/owner/lock"}:
                 session = self.require_session(csrf=True)
-                payload = self.read_json()
+                payload = self.read_json(limit=2048)
                 if clean == "/api/owner/unlock":
                     if not isinstance(payload, dict) or set(payload) != {"password"}:
-                        raise ValueError("Enter the separate moderator password.")
+                        raise ValueError("Enter the separate Owner password.")
                     status = OWNER_ACCESS.unlock(session, payload["password"], self.request_client_address())
                 else:
                     if not isinstance(payload, dict) or payload:

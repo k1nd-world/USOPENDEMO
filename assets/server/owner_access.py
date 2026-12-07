@@ -3,12 +3,14 @@ import hashlib
 import hmac
 import json
 import os
+import re
 from datetime import datetime, timedelta, timezone
 
 
 GRANT_MINUTES = 15
 FAILURE_LIMIT = 8
 FAILURE_MINUTES = 10
+OWNER_PASSWORD_ROUNDS = 600_000
 
 
 class OwnerAccess:
@@ -26,21 +28,58 @@ class OwnerAccess:
                 );
                 CREATE INDEX IF NOT EXISTS idx_owner_staff_expiry ON owner_staff_grants(expires_at);
             """)
+            owner, _, version = self._config()
+            self._invalidate_rotated(db, owner, version, datetime.now(timezone.utc))
+
+    def _credential(self):
+        verifier = self.environ.get("K1ND_OWNER_PASSWORD_VERIFIER")
+        if verifier is not None:
+            if not isinstance(verifier, str) or not re.fullmatch(r"[0-9a-f]{32}:[0-9a-f]{64}", verifier):
+                return None
+            salt, digest = verifier.split(":")
+            return bytes.fromhex(salt), bytes.fromhex(digest)
+
+        password = self.environ.get("K1ND_MODERATOR_PASSWORD", "")
+        if not isinstance(password, str) or len(password) < 16 or not password.strip():
+            return None
+        try:
+            return None, password.encode("utf-8")
+        except UnicodeError:
+            return None
 
     def _config(self):
         owner = self.environ.get("K1ND_OWNER_PROFILE_ID", "")
         if not isinstance(owner, str) or not owner or len(owner) > 80:
-            owner = None
-        password = self.environ.get("K1ND_MODERATOR_PASSWORD", "")
-        if not isinstance(password, str) or len(password) < 16 or not password.strip():
-            password = None
+            return None, None, None
         try:
-            version = hmac.new(self.platform.evidence.secret,
-                b"k1nd-owner-access-v1\0" + owner.encode("utf-8") + b"\0" + password.encode("utf-8"),
-                hashlib.sha256).hexdigest() if owner and password else None
+            owner_key = owner.encode("utf-8")
         except UnicodeError:
-            password, version = None, None
-        return owner, password, version
+            return None, None, None
+        credential = self._credential()
+        if credential is None:
+            return owner, None, None
+        salt, expected = credential
+        if salt is None:
+            message = b"k1nd-owner-access-v1\0" + owner_key + b"\0" + expected
+        else:
+            message = b"k1nd-owner-access-v2\0" + owner_key + b"\0" + salt + expected
+        version = hmac.new(self.platform.evidence.secret, message, hashlib.sha256).hexdigest()
+        return owner, credential, version
+
+    @staticmethod
+    def _matches(credential, password):
+        salt, expected = credential
+        if not isinstance(password, str):
+            return False
+        if salt is not None and (not 16 <= len(password) <= 128 or not password.strip()):
+            return False
+        try:
+            candidate = password.encode("utf-8")
+        except UnicodeError:
+            return False
+        if salt is not None:
+            candidate = hashlib.pbkdf2_hmac("sha256", candidate, salt, OWNER_PASSWORD_ROUNDS)
+        return hmac.compare_digest(candidate, expected)
 
     @staticmethod
     def _empty(eligible=False):
@@ -116,7 +155,7 @@ class OwnerAccess:
         address = str(remote_address or "local")[:120]
         with self._mutex, self.platform.connect() as db:
             db.execute("BEGIN IMMEDIATE")
-            owner, password, version = self._config()
+            owner, configured_credential, version = self._config()
             now = datetime.now(timezone.utc)
             failure_key = "owner-access:" + str(owner or "")
             self._invalidate_rotated(db, owner, version, now)
@@ -124,26 +163,27 @@ class OwnerAccess:
             if not row:
                 db.commit()
                 raise PermissionError("This signed-in account does not have owner access.")
-            if not password or not version:
+            if not configured_credential or not version:
                 # Commit a configuration invalidation even though unlock fails.
                 db.commit()
-                raise PermissionError("Owner access requires a separately configured moderator password.")
+                raise PermissionError("The Owner password is not configured.")
             failures = db.execute("""SELECT COUNT(*) FROM auth_failures WHERE user_id=?
                 AND remote_address=? AND created_at>=?""", (failure_key, address,
                 (now - timedelta(minutes=FAILURE_MINUTES)).isoformat())).fetchone()[0]
             if failures >= FAILURE_LIMIT:
                 db.commit()
                 raise PermissionError("Too many unsuccessful owner-access attempts. Try again in ten minutes.")
-            try:
-                valid = isinstance(credential, str) and hmac.compare_digest(password.encode("utf-8"), credential.encode("utf-8"))
-            except UnicodeError:
-                valid = False
-            if not valid:
+            if not self._matches(configured_credential, credential):
                 db.execute("INSERT INTO auth_failures(user_id,remote_address,created_at) VALUES (?,?,?)",
                            (failure_key, address, now.isoformat()))
                 db.commit()
-                raise PermissionError("The moderator password was not recognised.")
-            expiry = min(now + timedelta(minutes=GRANT_MINUTES), self._date(row["session_expires"]))
+                raise PermissionError("The Owner password was not recognised.")
+            now = datetime.now(timezone.utc)
+            session_expiry = self._date(row["session_expires"])
+            if session_expiry <= now:
+                db.commit()
+                raise PermissionError("Sign in again to unlock Owner controls.")
+            expiry = min(now + timedelta(minutes=GRANT_MINUTES), session_expiry)
             db.execute("""INSERT INTO owner_staff_grants(token_hash,user_id,credential_version,granted_at,expires_at,revoked_at)
                 VALUES (?,?,?,?,?,NULL) ON CONFLICT(token_hash) DO UPDATE SET
                 user_id=excluded.user_id,credential_version=excluded.credential_version,

@@ -7,6 +7,7 @@ import threading
 import unittest
 from unittest.mock import patch
 
+from owner_access_test import owner_verifier
 from personal_profile_test import InviteForm
 from server_contract_test import Client
 
@@ -15,9 +16,11 @@ class OwnerControlsHTTPTest(unittest.TestCase):
     def test_owner_workspace_requires_a_separate_session_unlock(self):
         moderator_password = "fixture moderator password only"
         publisher_password = "fixture publisher password only"
+        owner_password = "fixture Owner unlock password only"
         with tempfile.TemporaryDirectory(prefix="k1nd-owner-http-") as temp, patch.dict(os.environ, {
             "K1ND_DATA_DIR": temp, "K1ND_DEMO_PIN": "6253", "K1ND_SECURE_COOKIES": "0",
             "K1ND_MODERATOR_PASSWORD": moderator_password, "K1ND_OWNER_PROFILE_ID": "member_n1m",
+            "K1ND_OWNER_PASSWORD_VERIFIER": owner_verifier(owner_password),
         }):
             root = Path(__file__).resolve().parents[1]
             app = runpy.run_path(str(root / "serve.py"), run_name="owner_controls_http_test")
@@ -30,15 +33,17 @@ class OwnerControlsHTTPTest(unittest.TestCase):
                 thread = threading.Thread(target=http.serve_forever, daemon=True)
                 thread.start()
                 try:
-                    self.check_scope(app, f"http://127.0.0.1:{http.server_port}", moderator_password, publisher_password)
+                    self.check_scope(app, f"http://127.0.0.1:{http.server_port}", moderator_password,
+                                     publisher_password, owner_password)
                 finally:
                     http.shutdown()
                     thread.join()
 
-    def check_scope(self, app, base, moderator_password, publisher_password):
+    def check_scope(self, app, base, moderator_password, publisher_password, owner_password):
         guest, staff = Client(base), Client(base)
         self.assertEqual(guest.call("/api/owner/status")[0], 401)
         self.assertFalse(guest.call("/api/platform/bootstrap")[1]["ownerAccess"]["eligible"])
+        self.assertIn(staff.login("u_admin", owner_password)[0], (401, 403))
         self.assertEqual(staff.login("u_admin", moderator_password)[0], 200)
 
         def create(handle):
@@ -59,10 +64,11 @@ class OwnerControlsHTTPTest(unittest.TestCase):
 
         invite_path = "/api/profile/invitations"
         self.assertEqual(owner.call(invite_path)[0], 403)
-        self.assertEqual(hq.call("/api/owner/unlock", {"password": moderator_password})[0], 403)
+        self.assertEqual(hq.call("/api/owner/unlock", {"password": owner_password})[0], 403)
+        self.assertEqual(owner.call("/api/owner/unlock", {"password": moderator_password})[0], 403)
         self.assertEqual(owner.call("/api/owner/unlock", {"password": publisher_password})[0], 403)
-        self.assertEqual(owner.call("/api/owner/unlock", {"password": moderator_password}, csrf=False)[0], 403)
-        status, result = owner.call("/api/owner/unlock", {"password": moderator_password})
+        self.assertEqual(owner.call("/api/owner/unlock", {"password": owner_password}, csrf=False)[0], 403)
+        status, result = owner.call("/api/owner/unlock", {"password": owner_password})
         self.assertEqual(status, 200)
         self.assertTrue(result["ownerAccess"]["unlocked"])
         for path in (invite_path, "/api/submissions/review", "/api/appeals/review", "/api/reports/review"):

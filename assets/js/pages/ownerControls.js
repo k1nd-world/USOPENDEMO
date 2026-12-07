@@ -19,14 +19,14 @@ export function renderOwnerControls(outlet, mountWorkflows) {
   outlet.innerHTML = `<div class="owner-controls-page" data-owner-controls>
     <div class="page-head"><div><span class="eyebrow">Private account tools</span><h1>Owner controls</h1></div>
       <a class="text-link" data-link href="/profile">Back to my profile</a></div>
-    <p class="owner-controls-intro">You stay signed in as <strong>@${escapeHtml(actor.handle)}</strong>. Enter your separate moderator password to use these private tools.</p>
+    <p class="owner-controls-intro">You stay signed in as <strong>@${escapeHtml(actor.handle)}</strong>. Enter your separate Owner password to use these private tools.</p>
     <section class="info-card owner-controls-access" aria-labelledby="owner-access-heading">
       <h2 id="owner-access-heading" data-owner-access-heading tabindex="-1">Checking access</h2>
       <p class="muted" role="status" aria-live="polite" data-owner-status>Checking your owner session…</p>
       <p class="action-error" id="owner-access-error" role="alert" data-owner-error hidden></p>
       <form data-owner-unlock-form hidden>
-        <label class="field"><span>Moderator password</span><input type="password" name="moderatorPassword" autocomplete="current-password" required maxlength="128" aria-describedby="owner-password-help owner-access-error" data-owner-password></label>
-        <p class="muted" id="owner-password-help">Use the moderator password, separate from your personal sign-in password. Access locks automatically when the owner session expires.</p>
+        <label class="field"><span>Owner password</span><input type="password" name="ownerPassword" autocomplete="current-password" required maxlength="128" aria-describedby="owner-password-help owner-access-error" data-owner-password></label>
+        <p class="muted" id="owner-password-help">Your Owner password unlocks only Owner controls. It is separate from your personal sign-in password. Access locks automatically when the owner session expires.</p>
         <button class="btn btn-teal" type="submit" data-owner-unlock>Unlock owner controls</button>
       </form>
       <div class="owner-controls-actions">
@@ -77,7 +77,7 @@ export function renderOwnerControls(outlet, mountWorkflows) {
       ? `Private tools are available until ${new Date(access.expiresAt).toLocaleTimeString([], { hour:"2-digit", minute:"2-digit" })}. Your personal profile stays signed in.`
       : !verified ? "Private tools stay hidden until the server confirms access."
       : !access.eligible ? "This account does not have owner access."
-      : "Enter your moderator password to unlock the private tools. Your personal profile stays signed in.";
+      : "Enter your Owner password to unlock the private tools. Your personal profile stays signed in.";
     if (!open) { unmount(); return; }
     if (!mounted) {
       workflows.innerHTML = `<section class="adm-section" data-profile-invitations></section>
@@ -103,17 +103,17 @@ export function renderOwnerControls(outlet, mountWorkflows) {
     if (!current() || busy || !verified || !getOwnerAccess(actor).eligible) return;
     const secret = password.value;
     password.value = "";
-    if (!secret) { showError("Enter your moderator password.", true); password.focus(); return; }
+    if (!secret) { showError("Enter your Owner password.", true); password.focus(); return; }
     busy = true; showError(""); paint();
     try {
       const access = await unlockOwnerAccess(actor, secret);
       if (!current()) return;
       verified = true;
-      if (!access.unlocked) showError("The server did not unlock owner controls. Enter your moderator password to try again.", true);
+      if (!access.unlocked) showError("The server did not unlock owner controls. Enter your Owner password to try again.", true);
     } catch (failure) {
       if (current()) showError(failure?.code === "owner_access_changed"
         ? "Your session changed. Check owner access again."
-        : "We couldn’t unlock owner controls. Check your moderator password and try again.", true);
+        : "We couldn’t unlock owner controls. Check your Owner password and try again.", true);
     } finally {
       if (current()) { busy = false; paint(); (allowed() ? heading : password).focus(); }
     }

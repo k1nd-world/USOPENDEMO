@@ -74,6 +74,11 @@ test("fresh server status gates cached access and exposes a labelled password fo
   await mount();
   assert.equal(mounts.length, 0); assert.equal(node("workflows").hidden, true);
   assert.match(outlet.innerHTML, /type="password".*autocomplete="current-password".*aria-describedby="owner-password-help owner-access-error"/);
+  assert.match(outlet.innerHTML, /<span>Owner password<\/span><input type="password" name="ownerPassword"/);
+  assert.match(outlet.innerHTML, /Owner password unlocks only Owner controls/);
+  assert.match(outlet.innerHTML, /separate from your personal sign-in password/);
+  assert.match(outlet.innerHTML, /You stay signed in as/);
+  assert.doesNotMatch(outlet.innerHTML, /moderator password|moderatorPassword/i);
   assert.match(outlet.innerHTML, /role="alert"/);
   finish(closed()); await settle();
   assert.equal(node("unlock-form").hidden, false);
@@ -84,7 +89,7 @@ test("unlock keeps identity, clears password immediately and mounts all four wor
   await mount();
   let finish;
   request = () => new Promise(resolve => { finish = resolve; });
-  node("password").value = "fictional-moderator-password";
+  node("password").value = "fictional-owner-password";
   const pending = node("unlock-form").fire("submit"); await settle();
   assert.equal(node("password").value, ""); assert.equal(node("unlock").disabled, true);
   await node("unlock-form").fire("submit");
@@ -109,9 +114,23 @@ test("unlock and status errors persist beyond a toast timeout and clear on recov
   mock.timers.tick(6000);
   assert.equal(node("error").hidden, false); assert.equal(node("password").attrs.get("aria-invalid"), "true");
   assert.equal(node("password").value, ""); assert.equal(document.activeElement, node("password"));
+  assert.match(node("error").textContent, /Check your Owner password/);
   await node("password").fire("input"); assert.equal(node("error").hidden, true);
   request = async () => opened(); node("password").value = "fictional-correct-password";
   await node("unlock-form").fire("submit"); assert.equal(mounts.length, 1);
+});
+
+test("empty and unconfirmed unlocks ask for the independent Owner password", async () => {
+  await mount();
+  await node("unlock-form").fire("submit");
+  assert.equal(node("error").textContent, "Enter your Owner password.");
+  assert.equal(requests.filter(item => item.stage === "unlock").length, 0);
+  request = async () => closed();
+  node("password").value = "fictional-unconfirmed-owner-password";
+  await node("unlock-form").fire("submit");
+  assert.match(node("error").textContent, /Enter your Owner password to try again/);
+  assert.match(node("status").textContent, /Your personal profile stays signed in/);
+  assert.doesNotMatch(node("error").textContent + node("status").textContent, /moderator password/i);
 });
 
 test("expiry, confirmed lock and failed lock immediately clear workflow contents", async () => {
