@@ -11,6 +11,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from evidence_store import now_iso
+from member_notifications import init_notifications, record_publication_notifications
 from moderator_access import staff_password_required, moderator_credential_matches
 from pilot_participation import validate_personal_participation
 from post_attachment import validate_image_bytes, validate_post_attachment
@@ -171,6 +172,7 @@ class PlatformStore:
                 );
                 CREATE INDEX IF NOT EXISTS idx_cases_queue ON moderation_cases(status, priority, created_at DESC);
             """)
+            init_notifications(db)
             invite_columns = {row["name"] for row in db.execute("PRAGMA table_info(profile_invitations)")}
             for name, definition in (("public_id", "TEXT"), ("account_type", "TEXT NOT NULL DEFAULT 'member'"),
                                      ("created_at", "TEXT"), ("created_by", "TEXT")):
@@ -557,31 +559,90 @@ class PlatformStore:
                 })
             return {"posts": posts, "comments": comments}
 
-    def validate_member_participation(self, user, content_type, metadata=None, receipt_id=None):
+    @staticmethod
+    def _conversation_post(db, post_id):
+        return db.execute("SELECT content_id,sport,moderation_status FROM platform_posts WHERE content_id=?", (post_id,)).fetchone()
+
+    @staticmethod
+    def _conversation_comment(db, comment_id):
+        return db.execute("""SELECT content_id,post_id,parent_id,moderation_status FROM platform_comments
+            WHERE content_id=? AND NOT (content_id=? AND author_id=? AND post_id=? AND content=?)
+            AND NOT (content_id=? AND author_id=? AND post_id=? AND content=?)""",
+            (comment_id, *DEMO_HIDDEN_COMMENT, *APPEARANCE_HIDDEN_COMMENT)).fetchone()
+
+    @staticmethod
+    def _check_comment_receipt_scope(db, receipt_id, post_id, parent_id):
+        scope = db.execute("SELECT post_id,parent_id FROM personal_comment_receipts WHERE receipt_id=?", (receipt_id,)).fetchone()
+        if not scope or tuple(scope) != (post_id, parent_id):
+            raise PermissionError("Check this comment again in the conversation where you want to post it.")
+
+    def validate_member_participation(self, user, content_type, metadata=None, receipt_id=None, *, db=None):
         if user.get("personalProfile") is not True:
             return
+        if db is None:
+            with self.lock, self.connect() as connection:
+                return self.validate_member_participation(user, content_type, metadata, receipt_id, db=connection)
         metadata = metadata if isinstance(metadata, dict) else {}
         post_id, parent_id = metadata.get("postId"), metadata.get("parentId") or None
-        with self.lock, self.connect() as db:
-            def post_lookup(item):
-                return db.execute("SELECT content_id,sport,moderation_status FROM platform_posts WHERE content_id=?", (item,)).fetchone()
-
-            def comment_lookup(item):
-                return db.execute("""SELECT content_id,post_id,parent_id,moderation_status FROM platform_comments
-                    WHERE content_id=? AND NOT (content_id=? AND author_id=? AND post_id=? AND content=?)
-                    AND NOT (content_id=? AND author_id=? AND post_id=? AND content=?)""",
-                    (item, *DEMO_HIDDEN_COMMENT, *APPEARANCE_HIDDEN_COMMENT)).fetchone()
-
-            validate_personal_participation(user, content_type, post_id, parent_id, post_lookup, comment_lookup)
-            if content_type == "comment" and receipt_id is not None:
-                scope = db.execute("SELECT post_id,parent_id FROM personal_comment_receipts WHERE receipt_id=?", (receipt_id,)).fetchone()
-                if not scope or tuple(scope) != (post_id, parent_id):
-                    raise PermissionError("Check this comment again in the conversation where you want to post it.")
+        validate_personal_participation(user, content_type, post_id, parent_id,
+                                        lambda item: self._conversation_post(db, item),
+                                        lambda item: self._conversation_comment(db, item))
+        if content_type == "comment" and receipt_id is not None:
+            self._check_comment_receipt_scope(db, receipt_id, post_id, parent_id)
 
     def bind_personal_comment_receipt(self, receipt_id, metadata):
         with self.lock, self.connect() as db:
             db.execute("INSERT INTO personal_comment_receipts VALUES (?,?,?)",
                        (receipt_id, metadata["postId"], metadata.get("parentId") or None))
+
+    def validate_held_comment(self, db, user, metadata, receipt_id):
+        post_id, parent_id = metadata["postId"], metadata.get("parentId")
+        if user.get("personalProfile") is True:
+            self.validate_member_participation(user, "comment", metadata, receipt_id, db=db)
+            return self._conversation_post(db, post_id)["sport"]
+        if user.get("role") == "observer":
+            raise PermissionError("Only verified participants can comment.")
+        self._check_comment_receipt_scope(db, receipt_id, post_id, parent_id)
+        post = self._conversation_post(db, post_id)
+        if not post or post["moderation_status"] == "removed":
+            raise PermissionError("This conversation is no longer available.")
+        seen = set()
+        while parent_id:
+            parent = self._conversation_comment(db, parent_id)
+            if (parent_id in seen or not parent or parent["post_id"] != post_id
+                    or parent["moderation_status"] == "removed"):
+                raise PermissionError("The reply must belong to this available conversation.")
+            seen.add(parent_id)
+            parent_id = parent["parent_id"]
+        return post["sport"]
+
+    def publish_reviewed_comment(self, db, publication_id, author, text, metadata, evidence, created):
+        user = _public_profile(author)
+        self.validate_held_comment(db, user, metadata, evidence["serverReceipt"]["id"])
+        return self._create_comment_publication(db, publication_id, user, text,
+                                                {**metadata, "moderationStatus": "approved_after_review"}, evidence, created)
+
+    def _create_comment_publication(self, db, publication_id, user, text, metadata, evidence, created):
+        if user.get("role") == "observer" and not user.get("personalProfile"):
+            raise PermissionError("Only verified participants can comment.")
+        post_id = str(metadata.get("postId") or "")
+        parent_id = str(metadata.get("parentId") or "") or None
+        if not db.execute("SELECT 1 FROM platform_posts WHERE content_id=?", (post_id,)).fetchone():
+            raise ValueError("The post being replied to does not exist.")
+        if parent_id and not db.execute("SELECT 1 FROM platform_comments WHERE content_id=? AND post_id=?", (parent_id, post_id)).fetchone():
+            raise ValueError("The parent comment does not belong to this post.")
+        existing = db.execute("SELECT content_id FROM platform_comments WHERE publication_id=?", (publication_id,)).fetchone()
+        if existing:
+            return self._comment(db, existing["content_id"])
+        content_id = "c_" + uuid.uuid4().hex
+        db.execute("""INSERT INTO platform_comments
+            (content_id,publication_id,post_id,parent_id,author_id,content,moderation_status,moderation_json,created_at)
+            VALUES (?,?,?,?,?,?,?,?,?)""", (
+            content_id, publication_id, post_id, parent_id, user["id"], text,
+            str(metadata.get("moderationStatus") or "clean")[:40], json.dumps(evidence), created,
+        ))
+        record_publication_notifications(db, user["id"], text, post_id, comment_id=content_id, parent_id=parent_id)
+        return self._comment(db, content_id)
 
     def create_publication(self, publication_id, receipt_id, user, content_type, text, metadata=None):
         metadata = metadata or {}
@@ -595,7 +656,7 @@ class PlatformStore:
             if actor is None:
                 raise PermissionError("Sign in with an active account to publish.")
             user = _public_profile(actor)
-            self.validate_member_participation(user, content_type, metadata, receipt_id or "")
+            self.validate_member_participation(user, content_type, metadata, receipt_id or "", db=db)
             if content_type == "post":
                 if not user.get("canPost"):
                     raise PermissionError("This account does not have trusted-poster permission.")
@@ -612,28 +673,10 @@ class PlatformStore:
                     attachment["imageUrl"], attachment["imageAlt"], attachment["photoKey"],
                     str(metadata.get("moderationStatus") or "clean")[:40], json.dumps(evidence), created,
                 ))
+                record_publication_notifications(db, user["id"], text, content_id)
                 return self._post(db, content_id)
             if content_type == "comment":
-                if user.get("role") == "observer" and not user.get("personalProfile"):
-                    raise PermissionError("Only verified participants can comment.")
-                post_id = str(metadata.get("postId") or "")
-                parent_id = str(metadata.get("parentId") or "") or None
-                if not db.execute("SELECT 1 FROM platform_posts WHERE content_id=?", (post_id,)).fetchone():
-                    raise ValueError("The post being replied to does not exist.")
-                if parent_id and not db.execute("SELECT 1 FROM platform_comments WHERE content_id=? AND post_id=?", (parent_id, post_id)).fetchone():
-                    raise ValueError("The parent comment does not belong to this post.")
-                existing = db.execute("SELECT content_id FROM platform_comments WHERE publication_id=?", (publication_id,)).fetchone()
-                if existing:
-                    return self._comment(db, existing["content_id"])
-                content_id = "c_" + uuid.uuid4().hex
-                created = now_iso()
-                db.execute("""INSERT INTO platform_comments
-                    (content_id,publication_id,post_id,parent_id,author_id,content,moderation_status,moderation_json,created_at)
-                    VALUES (?,?,?,?,?,?,?,?,?)""", (
-                    content_id, publication_id, post_id, parent_id, user["id"], text,
-                    str(metadata.get("moderationStatus") or "clean")[:40], json.dumps(evidence), created,
-                ))
-                return self._comment(db, content_id)
+                return self._create_comment_publication(db, publication_id, user, text, metadata, evidence, now_iso())
             raise ValueError("Content type must be post or comment.")
 
     def _post(self, db, content_id):

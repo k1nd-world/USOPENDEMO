@@ -31,8 +31,17 @@ test("needs-review copy distinguishes a suggestion from an actual submission", (
   const message = publicModerationMessage({outcome:"review",category:"integrity_allegation"}, {item:"post",canSendForReview:true});
   assert.match(message.nextAction, /not been published or sent for review yet/);
   assert.match(message.nextAction, /choose Send for review/);
-  const local = publicModerationMessage({outcome:"review"}, {item:"comment",canSendForReview:true});
-  assert.match(local.nextAction, /saved on this device/);
+  for (const item of ["post", "comment", "reply"]) {
+    for (const outcome of ["warning", "review"]) {
+      const durable = publicModerationMessage({outcome}, {item,canSendForReview:true});
+      assert.match(durable.nextAction, /After delivery is confirmed/);
+      assert.match(durable.nextAction, /only you and the moderation team can see it until approval/);
+      assert.match(durable.nextAction, /My submissions/);
+      assert.doesNotMatch(durable.nextAction, /saved on this device|this preview|has been sent|was sent/);
+    }
+  }
+  const unavailable = publicModerationMessage({outcome:"review"}, {item:"comment",canSendForReview:false});
+  assert.doesNotMatch(unavailable.nextAction, /delivery is confirmed|My submissions|Send for review/);
 });
 
 test("service failure and uncertain publication have different truthful recovery actions", () => {

@@ -18,6 +18,7 @@ import { feedWelcomeHtml, attachFeedWelcome } from "../lib/feedWelcome.js";
 import { isPersonalPilotConversation, personalPilotHref } from "../lib/personalParticipation.js";
 import { postDateHtml, showSocialError } from "../lib/socialPresentation.js";
 import { attachMentionSuggestions, renderMentions } from "../lib/mentions.js";
+import { attachPeopleDiscovery, peopleDiscoveryHtml } from "../lib/peopleDiscovery.js";
 import { updateSocialPreference } from "../serverPlatform.js?v=4.24.1.brand1";
 
 // In-progress comment text, preserved across store-driven re-renders.
@@ -25,6 +26,7 @@ let commentDrafts = {};
 let replyTargets = {};
 let feedViewer;
 let feedMode = "all";
+let discoveryView = {open:null, query:""};
 const openThreads = new Set();
 let linkedConversationShown;
 let conversationNavigationReady = false;
@@ -112,6 +114,7 @@ function restoreFeedActionFocus(outlet, viewer) {
     const active = document.activeElement;
     if (active && active !== document.body && active !== document.documentElement && active !== snapshot.origin && active !== target) return;
     target?.focus({ preventScroll:true });
+    if (snapshot.control.selection) target?.setSelectionRange?.(...snapshot.control.selection);
   });
   return true;
 }
@@ -126,6 +129,7 @@ export function renderFeed(outlet) {
   if (feedViewer !== viewer?.id) {
     commentDrafts = {};
     replyTargets = {};
+    discoveryView = {open:null, query:""};
     openThreads.clear();
     feedViewer = viewer?.id;
   }
@@ -136,6 +140,7 @@ export function renderFeed(outlet) {
   const posts = displayMode === "following"
     ? allPosts.filter((post) => viewer && (post.authorId === viewer.id || isFollowing(viewer.id, post.authorId)))
     : allPosts;
+  const discovery = displayMode === "following" ? {profiles:s.profiles, posts:allPosts, viewer, profilePath, isFollowing} : null;
   const linkedPost = request.postId && allPosts.find(post => post.id === request.postId);
   const linkedReply = linkedPost && request.replyId && visibleConversationComments(s, linkedPost.id).find(comment => comment.id === request.replyId);
   const newConversation = request.requested && linkedConversationShown !== focusUrl();
@@ -163,13 +168,17 @@ export function renderFeed(outlet) {
         </div>
         ${signedIn && !canComment(user) ? observerBanner(user) : ""}
         ${feedWelcomeHtml({signedIn, readingConversation:request.requested})}
-        <div class="feed">${posts.length ? posts.map((p) => renderPost(p, viewer, s, publicMode, request)).join("") : displayMode === "following" ? followingEmpty(signedIn) : '<p class="activity-empty">No posts yet.</p>'}</div>
+        ${discovery && !viewer ? '<div class="activity-empty feed-empty"><b>See posts from people you follow</b><a class="btn btn-primary btn-sm" data-link href="/sign-in">Sign in to view Following</a></div>' : ""}
+        ${discovery ? peopleDiscoveryHtml(discoveryView, discovery, !posts.length) : ""}
+        <div class="feed">${posts.length ? posts.map((p) => renderPost(p, viewer, s, publicMode, request)).join("") : discovery ? "" : '<p class="activity-empty">No posts yet.</p>'}</div>
       </section>
       ${publicMode ? feedSidebar(signedIn, allPosts) : ""}
     </div>`;
 
-  attachHandlers(outlet.querySelector(".feed-wrap"), viewer);
-  attachFeedWelcome(outlet.querySelector(".feed-wrap"));
+  const root = outlet.querySelector(".feed-wrap");
+  attachHandlers(root, viewer);
+  attachFeedWelcome(root);
+  if (discovery) attachPeopleDiscovery(root?.querySelector("[data-people-discovery]"), discoveryView, discovery);
   const restoringActionFocus = restoreFeedActionFocus(outlet, viewer);
 
   if (request.requested && restoringActionFocus) linkedConversationShown = focusUrl();
@@ -228,18 +237,6 @@ function observerBanner(user) {
   return `<div class="observer-banner product-join-banner">
     <span>This sample account has browsing access.</span>
     <a class="btn btn-primary btn-sm" data-link href="/verify">View verification details</a>
-  </div>`;
-}
-
-function followingEmpty(signedIn) {
-  if (!signedIn) return `<div class="activity-empty feed-empty">
-    <b>See posts from people you follow</b>
-    <a class="btn btn-primary btn-sm" data-link href="/sign-in">Sign in to view Following</a>
-  </div>`;
-  return `<div class="activity-empty feed-empty">
-    <b>Your following feed is ready</b>
-    <span>Follow players, coaches and trusted voices from the community feed to build it.</span>
-    <button class="btn btn-teal btn-sm" data-action="feed-mode" data-mode="all">Discover people</button>
   </div>`;
 }
 
@@ -433,8 +430,9 @@ function attachHandlers(root, user) {
       btn.setAttribute("aria-expanded", String(show));
       if (show) openThreads.add(id);
       else openThreads.delete(id);
-    } else if (action === "follow" || action === "like") {
-      updateFeedSocial(root, btn, user, action, action === "follow" ? btn.dataset.user : id);
+    } else if (action === "follow" || action === "discover-follow" || action === "like") {
+      if (action === "discover-follow") discoveryView.open = true;
+      updateFeedSocial(root, btn, user, action === "like" ? "like" : "follow", action === "like" ? id : btn.dataset.user);
     } else if (action === "repost") {
       const res = withFeedActionFocus(root, btn, () => toggleRepost(user, id));
       if (!res.ok) toast(res.error || "Unable to repost");
@@ -495,13 +493,19 @@ async function submitComment(user, postId, root) {
   const pendingParentId = replyTargets[postId]?.commentId || null;
   if (!canComment(user, postId, pendingParentId)) return;
   const moderationContext = getConversationEnvelope({ postId, parentId:pendingParentId, currentAuthorId:user.id });
+  const submittedRoute = focusUrl(), submittedNavigation = conversationFocusVersion;
+  const sameContext = () => isServerAuthenticated() && useCurrentUser().id === user.id
+    && submittedRoute === focusUrl() && submittedNavigation === conversationFocusVersion;
+  const activeRoot = () => root.isConnected ? root : document.getElementById("outlet")?.querySelector(".feed-wrap");
   await submitWithModeration({
     user, contentType: "comment", text, postId, parentId: pendingParentId,
     moderationContext,
     guardIncident: getLiveGuardIncident(ta),
     onActionError: (message) => {
-      if (!root.isConnected || useCurrentUser().id !== user.id || !ta || ta.value !== text) return;
-      const error = root.querySelector(`[data-comment-error][data-id="${postId}"]`);
+      if (!sameContext()) return;
+      const active = activeRoot(), input = active?.querySelector(`[data-comment-input][data-id="${postId}"]`);
+      if (!input || input.value !== text) return;
+      const error = active.querySelector(`[data-comment-error][data-id="${postId}"]`);
       if (error) { error.textContent = message; error.hidden = false; }
     },
     onPublish: (finalText, meta = {}) => {
@@ -518,12 +522,17 @@ async function submitComment(user, postId, root) {
         ? withFeedActionFocus(root, submit, publish, { action:"comment-input", id:postId }) : publish();
       if (!saved.ok) toast(saved.error || "The comment was not published");
     },
-    onReviewSubmitted: () => {
-      commentDrafts[postId] = "";
-      delete replyTargets[postId];
+    onReviewSubmitted: (submission) => {
+      if (!isServerAuthenticated() || useCurrentUser().id !== user.id) return;
+      const sameDraft = (commentDrafts[postId] ?? ta?.value) === text
+        && (replyTargets[postId]?.commentId || null) === pendingParentId;
+      if (sameDraft) { commentDrafts[postId] = ""; delete replyTargets[postId]; }
+      if (sameContext() && sameDraft) navigate(`/submissions?sent=${encodeURIComponent(submission.id)}`);
+      else toast("Your contribution was received for review. Check My submissions for its status.");
     },
     onEditRequest: () => {
-      const t = root.querySelector(`[data-comment-input][data-id="${postId}"]`);
+      if (!sameContext()) return;
+      const t = activeRoot()?.querySelector(`[data-comment-input][data-id="${postId}"]`);
       if (t) { t.focus(); const v = t.value; t.value = ""; t.value = v; }
     },
   });
@@ -532,7 +541,8 @@ async function submitComment(user, postId, root) {
 async function updateFeedSocial(root, button, user, kind, targetId) {
   if (button.dataset.pending) return;
   const active = !(kind === "like" ? hasLiked(user.id, targetId) : isFollowing(user.id, targetId));
-  const scope = button.closest(".post");
+  const discovery = button.dataset.action === "discover-follow";
+  const scope = button.closest(discovery ? "[data-people-row]" : ".post");
   const route = focusUrl();
   showSocialError(scope, "");
   button.dataset.pending = "true";
@@ -543,6 +553,10 @@ async function updateFeedSocial(root, button, user, kind, targetId) {
       commitSocialSnapshot(result.social, user.id, false);
     } else if (root.isConnected && (document.activeElement === button || document.activeElement === document.body)) {
       withFeedActionFocus(root, button, () => commitSocialSnapshot(result.social, user.id));
+    } else if (discovery && root.isConnected && document.activeElement?.matches?.("[data-people-search]") && root.contains(document.activeElement)) {
+      const search = document.activeElement;
+      withFeedActionFocus(root, search, () => commitSocialSnapshot(result.social, user.id),
+        {action:"people-search", selection:[search.selectionStart, search.selectionEnd, search.selectionDirection]});
     } else {
       commitSocialSnapshot(result.social, user.id);
     }

@@ -91,6 +91,7 @@ export function moderationReason(result = {}) {
 }
 
 export function publicModerationMessage(result = {}, { item = "post", canSendForReview = false, hasSuggestedDraft = false } = {}) {
+  const reviewPrivacy = canSendForReview ? " After delivery is confirmed, only you and the moderation team can see it until approval. Track the decision in My submissions." : "";
   if (result.category === "unsupported_emoji") return {
     reason:"This emoji is not supported.", nextAction:"Remove the monkey emoji and try again. Your draft is still here.",
   };
@@ -111,12 +112,12 @@ export function publicModerationMessage(result = {}, { item = "post", canSendFor
   if (result.outcome === "review") return {
     reason: moderationReason(result),
     nextAction: canSendForReview
-      ? `Your ${item} has not been published or sent for review yet. Edit it or choose Send for review.${item === "comment" ? " Comment review in this preview is saved on this device." : ""}`
+      ? `Your ${item} has not been published or sent for review yet. Edit it or choose Send for review.${reviewPrivacy}`
       : `Your ${item} was not published. Return to your draft and try again.`,
   };
   return {
     reason: moderationReason(result),
-    nextAction: `${moderationGuidance(result)} Your original was not published. Edit your ${item}${hasSuggestedDraft ? ", choose a suggested draft" : ""}${canSendForReview ? " or send it for review" : ""}.`,
+    nextAction: `${moderationGuidance(result)} Your original was not published. Edit your ${item}${hasSuggestedDraft ? ", choose a suggested draft" : ""}${canSendForReview ? " or send it for review" : ""}.${reviewPrivacy}`,
   };
 }
 

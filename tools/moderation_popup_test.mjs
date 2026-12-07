@@ -43,7 +43,7 @@ beforeEach(() => {
     assert.equal(path, "/api/submissions");
     assert.equal(body.receiptId, "fictional-receipt");
     reviewed.push(body.text);
-    return {ok:true, submission:{id:"fictional-submission"}};
+    return {ok:true, durable:true, submission:{id:"fictional-submission",receiptId:body.receiptId,contentType:body.contentType,status:"pending"}};
   };
 });
 
@@ -78,7 +78,7 @@ test("the post review dialog stays open until delivery is confirmed", async () =
   deliverReview = async (_path, body) => {
     attempts.push(body);
     if (attempts.length === 1) throw new Error("disconnected");
-    return {ok:true, submission:{id:"fictional-submission"}};
+    return {ok:true, durable:true, submission:{id:"fictional-submission",receiptId:body.receiptId,contentType:body.contentType,status:"pending"}};
   };
   await submit(text);
   const action = button("Send for review");
@@ -88,6 +88,58 @@ test("the post review dialog stays open until delivery is confirmed", async () =
   assert.equal(attempts[1].text, text);
   assert.deepEqual(published, []);
 });
+test("held comments and replies use the durable owner queue with exact signed conversation metadata", async () => {
+  const text = "I think the umpire took a bribe on the North Bay tie-break.", receipts = [], delivered = [];
+  const failures = [];
+  server = input => { receipts.push(input); return input.clientDecision; };
+  const attempts = [];
+  deliverReview = async (_path, body) => {
+    attempts.push(body);
+    if (attempts.length === 1) throw new Error("fictional response lost after commit");
+    return {ok:true,durable:true,submission:{id:"fictional-held-reply",receiptId:body.receiptId,contentType:"comment",kind:"reply",status:"pending"}};
+  };
+  await submit(text, "comment", { postId:"fictional-post", parentId:"fictional-parent", onReviewSubmitted:row => delivered.push(row), onActionError:(message, info) => failures.push({message, ...info}) });
+  assert.equal(dialog.title, "Comment needs review");
+  assert.match(dialog.bodyHtml, /data-submission-delivery-error/);
+  assert.match(dialog.bodyHtml, /After delivery is confirmed, only you and the moderation team can see it until approval/);
+  assert.match(dialog.bodyHtml, /My submissions/);
+  assert.doesNotMatch(dialog.bodyHtml, /Comment review in this preview|saved on this device/);
+  const action = button("Send for review");
+  assert.equal(await action.onClick(), false); assert.equal(delivered.length, 0);
+  assert.match(failures[0].message, /draft is still here/);
+  assert.equal(await action.onClick(), undefined);
+  assert.equal(delivered.length, 1); assert.equal(receipts.length, 1);
+  assert.deepEqual(attempts[0], attempts[1]);
+  assert.deepEqual(attempts[1].metadata, {postId:"fictional-post",parentId:"fictional-parent"});
+  assert.equal(attempts[1].contentType, "comment"); assert.equal(attempts[1].text, text);
+  assert.equal(attempts[1].receiptId, "fictional-receipt");
+  assert.deepEqual(published, []); assert.deepEqual(toasts, []);
+  await action.onClick(); assert.equal(delivered.length, 1); assert.equal(attempts.length, 2);
+});
+
+test("unconfirmed/mismatched review receipts never clear a comment draft or count as delivery", async () => {
+  const failures = [], delivered = [];
+  await submit("I think the umpire took a bribe on the North Bay tie-break.", "comment", {postId:"fictional-post",onReviewSubmitted:item => delivered.push(item),onActionError:message => failures.push(message)});
+  for (const response of [
+    {ok:true,submission:{id:"fictional-submission",receiptId:"fictional-receipt",contentType:"comment"}},
+    {ok:true,durable:true,submission:{id:"fictional-submission",receiptId:"different-receipt",contentType:"comment"}},
+    {ok:true,durable:true,submission:{id:"fictional-submission",receiptId:"fictional-receipt",contentType:"post"}},
+  ]) {
+    deliverReview = async () => response;
+    assert.equal(await button("Send for review").onClick(), false);
+  }
+  assert.equal(delivered.length, 0); assert.equal(failures.length, 3); assert.deepEqual(published, []);
+});
+
+test("a second in-flight review action cannot send another request", async () => {
+  let finish, attempts = 0, delivered = 0;
+  deliverReview = async (_path, body) => { attempts++; return new Promise(resolve => { finish = () => resolve({ok:true,durable:true,submission:{id:"fictional-once",receiptId:body.receiptId,contentType:body.contentType,status:"pending"}}); }); };
+  await submit("I think the umpire took a bribe on the North Bay tie-break.", "comment", {postId:"fictional-post",onReviewSubmitted:() => delivered++});
+  const first = button("Send for review").onClick();
+  assert.equal(await button("Send for review").onClick(), false); assert.equal(attempts, 1);
+  finish(); await first; assert.equal(delivered, 1);
+});
+
 test("warning and technical failure stay distinct from a hard block", async () => {
   await submit("That line judge is an idiot.");
   assert.equal(dialog.title, "Edit your post");

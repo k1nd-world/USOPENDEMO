@@ -26,6 +26,7 @@ from live_match_room import LiveMatchRoom
 from live_audience_arena import LiveAudienceArena, ArenaRateLimited, ARENA_ID
 from tournament_operations import TournamentOperations
 from platform_store import PlatformStore
+from member_notifications import MemberNotifications
 from member_safety import MemberSafetyStore
 from moderator_access import staff_password_required
 from owner_access import OwnerAccess
@@ -58,6 +59,7 @@ PLATFORM = PlatformStore(ROOT, EVIDENCE)
 OWNER_ACCESS = OwnerAccess(PLATFORM)
 POST_LINK_REMOVAL = PostLinkRemoval(PLATFORM)
 SOCIAL = SocialStore(PLATFORM)
+NOTIFICATIONS = MemberNotifications(PLATFORM)
 MEMBER_SAFETY = MemberSafetyStore(PLATFORM, EVIDENCE)
 SUBMISSIONS = SubmissionStore(PLATFORM, EVIDENCE)
 CONTEXT = ContextualAdapter()
@@ -78,8 +80,9 @@ JSON_LIMIT = 512 * 1024
 PHOTO_PREPARATION_SLOT = Lock()
 COOKIE_NAME = "k1nd_session"
 ARENA_COOKIE_NAME = "k1nd_arena_session"
-APP_MODULE_PREFIX = "/assets/december-2026-r16/js/"
+APP_MODULE_PREFIX = "/assets/december-2026-r17/js/"
 PREVIOUS_APP_MODULE_PREFIXES = (
+    "/assets/december-2026-r16/js/",
     "/assets/december-2026-r15/js/",
     "/assets/december-2026-r14/js/",
     "/assets/december-2026-r13/js/",
@@ -264,6 +267,10 @@ class SPAHandler(SimpleHTTPRequestHandler):
         try:
             if clean == "/api/auth/login": return self.handle_login()
             if clean == "/api/auth/logout": return self.handle_logout()
+            if clean == "/api/notifications/read":
+                self.close_connection = True
+                recipient = self.require_session(csrf=True)["user"]["id"]
+                return self.send_json(200, {"ok": True, **NOTIFICATIONS.mark_read(recipient, self.read_json(limit=1024))})
             if clean == "/api/profile/create": return self.handle_profile_create()
             if clean == "/api/profile/save": return self.handle_profile_save()
             if clean == "/api/profile/password": return self.handle_profile_password()
@@ -520,7 +527,8 @@ class SPAHandler(SimpleHTTPRequestHandler):
             "matchedRuleIds": server["matchedRuleIds"], "mediaSha256": media_sha, "targetUserId": target_id,
         }
         receipt = EVIDENCE.record_decision(row)
-        if content_type == "comment" and user.get("personalProfile"):
+        if (content_type == "comment" and isinstance(context.get("postId"), str) and context["postId"]
+                and (context.get("parentId") is None or isinstance(context["parentId"], str))):
             PLATFORM.bind_personal_comment_receipt(receipt["receiptId"], context)
         case_id = PLATFORM.create_case(receipt, context)
         operations = PILOT.after_decision(receipt, context, case_id)
@@ -708,11 +716,9 @@ class SPAHandler(SimpleHTTPRequestHandler):
 
     def handle_submission(self):
         session = self.require_session(csrf=True)
-        if not session["user"].get("canPost"):
-            raise Forbidden("This account does not have posting permission.")
         payload = self.read_json(limit=POST_JSON_LIMIT)
         if not isinstance(payload, dict):
-            raise ValueError("Provide the post and its moderation receipt.")
+            raise ValueError("Provide the submission and its moderation receipt.")
         submission, created = SUBMISSIONS.submit(session["user"], payload, SAFETY.classify)
         return self.send_json(201 if created else 200, {"ok": True, "durable": True, "submission": submission})
 
@@ -1008,6 +1014,15 @@ class SPAHandler(SimpleHTTPRequestHandler):
             if clean == "/api/owner/status":
                 session = self.require_session(csrf=False)
                 return self.send_json(200, {"ok": True, "ownerAccess": OWNER_ACCESS.status(session)})
+            if clean in {"/api/notifications", "/api/notifications/unread"}:
+                recipient = self.require_session(csrf=False)["user"]["id"]
+                if clean.endswith("/unread"):
+                    return self.send_json(200, {"ok": True, "unread": NOTIFICATIONS.unread(recipient)})
+                cursor = query.get("before", [None])[0]
+                if cursor is not None and not re.fullmatch(r"[0-9]{1,19}", cursor):
+                    raise ValueError("Choose a valid notifications page.")
+                return self.send_json(200, {"ok": True, **NOTIFICATIONS.list_for_member(
+                    recipient, int(cursor) if cursor is not None else None)})
             if clean == "/api/platform/bootstrap":
                 session = self.current_session()
                 user = session["user"] if session else None

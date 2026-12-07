@@ -3,7 +3,7 @@
 // through here BEFORE anything is written to the public store.
 
 import { moderateContent } from "../moderation.js?v=4.24.1.brand1";
-import { logModerationEvent, submitForEnhancedReview, getBehaviourProfile } from "../store.js?v=4.24.1.brand1";
+import { logModerationEvent, getBehaviourProfile } from "../store.js?v=4.24.1.brand1";
 import { openModal } from "./modal.js";
 import { navigate } from "./router.js";
 import { moderationGuidance, publicModerationMessage } from "./moderationCopy.js";
@@ -320,54 +320,50 @@ export async function submitWithModeration({
         ${reasons.rationale && reasons.status !== "server_required" ? `<span>${escapeHtml(reasons.rationale)}</span>` : ""}
       </div>` : "";
 
-  const canSendForReview = !technicalFailure && (contentType !== "post" || (
+  const canSendForReview = !technicalFailure && ["post", "comment"].includes(contentType) && (
     enforcement?.receiptId && enforcement.signature && ["warning", "review"].includes(enforcement.outcome)
-  ));
+  );
+  // Keep the exact signed identity and conversation metadata for every retry.
+  // A lost response may already have committed this receipt on the server.
+  const reviewPayload = canSendForReview ? JSON.stringify({
+    contentType, receiptId:enforcement.receiptId, signature:enforcement.signature,
+    text:trimmed, metadata:publicationMetadata,
+  }) : null;
+  let reviewSending = false, reviewDelivered = false;
   const submitReview = async (button) => {
-    if (contentType === "post") {
-      const error = button?.closest("[role=dialog]")?.querySelector("[data-post-review-error]");
+    if (!canSendForReview || reviewSending) return false;
+    if (reviewDelivered) return;
+    reviewSending = true;
+    try {
+      const error = button?.closest("[role=dialog]")?.querySelector("[data-submission-delivery-error]");
       if (error) error.textContent = "";
       if (button) button.textContent = "Sending…";
       let submission;
       try {
-        ({ submission } = await serverRequest("/api/submissions", {
+        const response = await serverRequest("/api/submissions", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            receiptId: enforcement.receiptId,
-            signature: enforcement.signature,
-            text: trimmed,
-            metadata: publicationMetadata,
-          }),
-        }));
-        if (!submission?.id) throw new Error("Missing submission receipt");
+          body: reviewPayload,
+        });
+        submission = response.submission;
+        if (response.durable !== true || !submission?.id || submission.receiptId !== enforcement.receiptId
+          || submission.contentType !== contentType) throw new Error("Missing durable submission receipt");
       } catch (problem) {
         const unsupported = problem?.code === "unsupported_emoji";
         const message = unsupported ? UNSUPPORTED_EMOJI_MESSAGE : "We couldn’t confirm delivery. Your draft is still here. Try sending it again.";
         if (error) {
           error.textContent = message;
-          error.scrollIntoView({ block: "nearest" });
+          error.scrollIntoView?.({ block: "nearest" });
         }
         if (onActionError) onActionError(message, { stage:unsupported ? "check" : "review", ...(unsupported ? {code:"unsupported_emoji"} : {}) });
         else if (!error) toast(message);
         if (button) button.textContent = unsupported ? "Send for review" : "Try sending again";
         return false;
       }
-      if (onReviewSubmitted) onReviewSubmitted(submission);
-      else toast("Post sent for review");
-      return;
-    }
-    const res = submitForEnhancedReview(user, {
-      contentType, text: trimmed, postId, parentId, imageUrl, imageAlt, photoKey,
-      imageAnalysis, reason: result.reason, category: result.category,
-      contextEvidence:eventContext(),
-    });
-    if (!res.ok) {
-      actionError("We couldn’t save this comment for review on this device. Your draft is still here. Try again.", "review");
-      return false;
-    }
-    toast("Comment saved for review on this device");
-    if (onReviewSubmitted) onReviewSubmitted(res.review);
+      reviewDelivered = true;
+      if (onReviewSubmitted) await onReviewSubmitted(submission);
+      else toast(`${itemTitle} received for review. Track it in My submissions.`);
+    } finally { reviewSending = false; }
   };
 
   const presentation = mediaUnavailable && !publicationUnconfirmed && result.category !== "server_enforcement_unavailable"
@@ -380,7 +376,7 @@ export async function submitWithModeration({
     bodyHtml: `
       <p>${escapeHtml(message.reason)}</p>
       <p class="muted">${escapeHtml(message.nextAction)}</p>
-      ${contentType === "post" && canSendForReview ? '<p class="form-error" role="alert" data-post-review-error></p>' : ""}
+      ${canSendForReview ? '<p class="form-error" role="alert" data-submission-delivery-error data-post-review-error></p>' : ""}
       ${drafts}
       <details><summary>Decision details</summary><p>${escapeHtml(result.reason)}</p>
       ${behaviour.count ? `<div class="behaviour-friction ${behaviour.stage}"><b>${escapeHtml(behaviour.label)}</b><span>${escapeHtml(behaviour.message)} · ${behaviour.count} intervention${behaviour.count === 1 ? "" : "s"} this demo session.</span></div>` : ""}

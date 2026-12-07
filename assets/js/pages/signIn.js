@@ -18,7 +18,7 @@ const PREVIEW_ACCOUNTS = [
 export function signInDestination(search = window.location.search) {
   const params = new URLSearchParams(search);
   const next = params.get("next");
-  if (next === "submissions" || next === "appeals") return "/" + next;
+  if (["submissions", "appeals", "notifications"].includes(next)) return "/" + next;
   if (next === "public-profile") return returnToSocialProfile(params);
   const request = conversationRequest(search);
   return next === "conversation" && request.postId ? conversationHref(request.postId, request) : "/feed";
@@ -28,7 +28,7 @@ export function renderSignIn(outlet) {
   if (isServerAuthenticated()) {
     const user = useCurrentUser();
     const next = new URLSearchParams(window.location.search).get("next");
-    const continueLabel = { conversation:"Return to conversation", "public-profile":"Return to profile", appeals:"View appeals", submissions:"View submissions" }[next] || "Continue to feed";
+    const continueLabel = { conversation:"Return to conversation", "public-profile":"Return to profile", appeals:"View appeals", submissions:"View submissions", notifications:"View notifications" }[next] || "Continue to feed";
     outlet.innerHTML = `<section class="auth-shell"><div class="auth-card card card-pad stack">
       <span class="eyebrow">Your account</span><h1>Signed in as ${escapeHtml(user.displayName)}</h1>
       <p class="muted">Pick up where you left off.</p>

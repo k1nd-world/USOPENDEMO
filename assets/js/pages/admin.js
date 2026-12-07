@@ -28,6 +28,7 @@ import { getServerEvidenceSummary, getServerHealth } from "../serverEvidence.js?
 import { getModerationCases, getEvaluationSummary, updateModerationCase, serverRequest } from "../serverPlatform.js?v=4.24.1.brand1";
 import { getAppealReviewQueue, getReportReviewQueue, decideMemberAppeal, resolveMemberReport } from "../lib/memberSafety.js";
 import { mountInvitationAdmin } from "../lib/invitationAdmin.js";
+import { mountSubmissionReview } from "../lib/submissionReview.js";
 
 export function renderAdmin(outlet) {
   const user = useCurrentUser();
@@ -50,10 +51,11 @@ export function renderAdmin(outlet) {
 export function mountMemberReviewTools(outlet, hasAccess) {
   const reviewer = useCurrentUser().id;
   const canReview = () => outlet.isConnected && useCurrentUser().id === reviewer && hasAccess();
-  hydratePostSubmissions(outlet, canReview);
+  const submissionCleanup = mountSubmissionReview(outlet.querySelector("[data-post-submissions-review]"), canReview);
   hydrateAppealQueue(outlet, canReview);
   hydrateReportInbox(outlet, canReview);
-  return mountInvitationAdmin(outlet.querySelector("[data-profile-invitations]"), canReview);
+  const invitationCleanup = mountInvitationAdmin(outlet.querySelector("[data-profile-invitations]"), canReview);
+  return () => { submissionCleanup(); invitationCleanup(); };
 }
 
 async function hydrateAppealQueue(outlet, canReview) {
@@ -101,52 +103,6 @@ async function hydrateReportInbox(outlet, canReview) {
     }));
   } catch {
     if (current()) { panel.innerHTML = '<div class="adm-head"><h3>Member report inbox unavailable</h3></div><p role="alert">The server inbox could not be loaded. No reports have been changed.</p><button class="btn btn-ghost" data-safety-retry>Retry reports</button>'; panel.querySelector("[data-safety-retry]")?.addEventListener("click",() => hydrateReportInbox(outlet, canReview)); }
-  }
-}
-
-async function hydratePostSubmissions(outlet, canReview) {
-  const panel = outlet.querySelector("[data-post-submissions-review]");
-  if (!panel || !canReview()) return;
-  const current = () => panel.isConnected && canReview();
-  try {
-    const result = await serverRequest("/api/submissions/review");
-    if (!current()) return;
-    const rows = result.submissions || [];
-    panel.innerHTML = `<div class="adm-head"><div><h3>Submitted posts for review</h3><p class="adm-intro">Private server queue. Read the original and inspect its attachment before deciding. Your reason will be visible to the author; leave out restricted wording and private evidence.</p></div><span class="adm-count">${rows.length} pending</span></div>
-      ${rows.length ? rows.map((item) => `<form class="review-item" data-submission-review="${escapeHtml(item.id)}">
-        <div class="review-item-head"><strong>${escapeHtml(getProfile(item.userId)?.displayName || item.userId)}</strong><span>${escapeHtml(item.sport)} · ${timeAgo(item.createdAt)} ago</span></div>
-        <div class="reported-content">${escapeHtml(item.text)}</div>
-        ${item.metadata?.imageUrl ? `<a href="${escapeHtml(item.metadata.imageUrl)}" target="_blank" rel="noopener" aria-label="Inspect submitted image"><img src="${escapeHtml(item.metadata.imageUrl)}" alt="${escapeHtml(item.metadata.imageAlt || "Submitted image")}" style="display:block;max-width:100%;max-height:360px;object-fit:contain;margin:12px 0"></a>` : ""}
-        <label class="field"><span>Reason for the author</span><textarea name="reason" required minlength="12" maxlength="600" rows="3" placeholder="Explain the decision in safe, clear language."></textarea></label>
-        <p class="form-error" data-submission-error role="alert" hidden></p>
-        <div class="report-actions"><button class="btn btn-teal btn-sm" type="submit" name="decision" value="approved">Approve and publish</button><button class="btn btn-danger btn-sm" type="submit" name="decision" value="declined">Decline</button></div>
-      </form>`).join("") : '<div class="adm-empty">No submitted posts are awaiting review.</div>'}`;
-    panel.querySelectorAll("[data-submission-review]").forEach((form) => form.addEventListener("submit", async (event) => {
-      event.preventDefault();
-      const buttons = [...form.querySelectorAll("button")];
-      const error = form.querySelector("[data-submission-error]");
-      const decision = event.submitter?.value;
-      if (!decision || !current()) return;
-      buttons.forEach((button) => { button.disabled = true; });
-      error.hidden = true;
-      try {
-        await serverRequest("/api/submissions/resolve", {method:"POST", headers:{"Content-Type":"application/json"},
-          body:JSON.stringify({submissionId:form.dataset.submissionReview, decision, reason:form.elements.reason.value})});
-        if (current()) {
-          toast(decision === "approved" ? "Post approved and published" : "Post declined. The author can read your reason.");
-          await hydratePostSubmissions(outlet, canReview);
-        }
-      } catch (problem) {
-        if (!current()) return;
-        error.textContent = problem.message || "The decision was not saved. Try again.";
-        error.hidden = false;
-        buttons.forEach((button) => { button.disabled = false; });
-      }
-    }));
-  } catch (problem) {
-    if (!current()) return;
-    panel.innerHTML = `<div class="adm-head"><h3>Submitted posts for review</h3></div><p role="alert">${escapeHtml(problem.message || "The private queue could not be loaded.")}</p><button class="btn btn-ghost" data-submissions-retry>Try again</button>`;
-    panel.querySelector("[data-submissions-retry]")?.addEventListener("click", () => hydratePostSubmissions(outlet, canReview));
   }
 }
 
@@ -440,12 +396,12 @@ function paint(outlet) {
       </div>
 
       <div class="adm-section enhanced-section" id="post-submissions-review" data-post-submissions-review>
-        <div class="adm-head"><h3>Loading submitted posts for review…</h3></div>
+        <div class="adm-head"><h3>Loading submitted posts, comments and replies…</h3></div>
       </div>
 
       <div class="adm-section enhanced-section">
         <div class="adm-head">
-          <div><h3>On this device: legacy post and comment review</h3><p class="adm-intro">Existing local items keep their device-only preview behavior. Newly submitted posts use the private server queue above.</p></div>
+          <div><h3>On this device: legacy post and comment review</h3><p class="adm-intro">These older preview records were never delivered through the server queue. New posts, comments and replies sent for review use the private server queue above.</p></div>
           <span class="adm-count">${enhanced.length} pending</span>
         </div>
         ${enhanced.length ? enhanced.map(enhancedItem).join("") : `<div class="adm-empty">The enhanced moderation queue is clear.</div>`}

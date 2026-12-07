@@ -1,11 +1,12 @@
 import { canPublish, getState, isServerAuthenticated, useCurrentUser } from "../store.js?v=4.24.1.brand1";
 import { serverRequest } from "../serverPlatform.js?v=4.24.1.brand1";
 import { escapeHtml } from "../lib/util.js";
+import { submissionKind, submissionTitle, submissionPublicationHref, submissionContextHref } from "../lib/submissionPresentation.js";
 
 const statuses = {
-  pending: { label: "Under review", className: "badge-review", message: "Your post has been received and is private while a moderator reviews it. Check My submissions again for the decision." },
-  approved: { label: "Published", className: "badge-ok", message: "A moderator approved your post and it was published. Choose View post to open it." },
-  declined: { label: "Not published", className: "badge-warn", message: "A moderator declined this post. Use the reason below when writing a new post." },
+  pending: { label: "Under review", className: "badge-review" },
+  approved: { label: "Published", className: "badge-ok" },
+  declined: { label: "Not published", className: "badge-warn" },
 };
 const dateAndTime = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
 
@@ -20,22 +21,29 @@ function submissionCard(item, highlighted) {
   const created = submissionDate(item.createdAt);
   const resolved = submissionDate(item.resolvedAt);
   const sport = item.sport ? item.sport[0].toUpperCase() + item.sport.slice(1) : "";
-  const publicationLink = item.status === "approved" && item.postId
-    ? `<a class="btn btn-ghost" href="/feed?post=${encodeURIComponent(item.postId)}">View post</a>` : "";
+  const kind = submissionKind(item), title = submissionTitle(item);
+  const publicationHref = submissionPublicationHref(item), contextHref = submissionContextHref(item);
+  const publicationLink = publicationHref
+    ? `<a class="btn btn-ghost" href="${escapeHtml(publicationHref)}">View ${kind}</a>` : "";
+  const message = item.status === "pending"
+    ? `Your ${kind} has been received and is private while a moderator reviews it. Refresh status for the decision.`
+    : item.status === "approved" ? `A moderator approved your ${kind} and it was published.`
+    : `A moderator declined this ${kind}. Use the reason below when writing a new ${kind}.`;
   const reason = item.decisionReason || item.reason;
 
   return `<li><article class="info-card submission-card${highlighted ? " submission-card-highlighted" : ""}">
     <div class="submission-card-header">
-      <div><h2>${sport ? `${escapeHtml(sport)} post` : "Post"}</h2>
+      <div><h2>${sport ? `${escapeHtml(sport)} ${kind}` : title}</h2>
         ${created ? `<p class="muted">Sent <time datetime="${escapeHtml(item.createdAt)}">${escapeHtml(created)}</time></p>` : ""}
       </div>
       <span class="badge ${state.className}">${state.label}</span>
     </div>
-    <p>${state.message}</p>
+    <p>${message}</p>
     ${item.status !== "pending" && reason ? `<p>${escapeHtml(reason)}</p>` : ""}
     ${resolved ? `<p class="muted">Decided <time datetime="${escapeHtml(item.resolvedAt)}">${escapeHtml(resolved)}</time></p>` : ""}
     ${publicationLink}
-    ${item.status === "declined" && canPublish(useCurrentUser()) ? '<a class="btn btn-ghost" data-link href="/create">Write a new post</a>' : ""}
+    ${!publicationHref && contextHref ? `<a class="btn btn-ghost" href="${escapeHtml(contextHref)}">Return to conversation</a>` : ""}
+    ${item.status === "declined" && kind === "post" && canPublish(useCurrentUser()) ? '<a class="btn btn-ghost" data-link href="/create">Write a new post</a>' : ""}
   </article></li>`;
 }
 
@@ -43,41 +51,49 @@ export function renderSubmissions(outlet) {
   const signedIn = isServerAuthenticated();
   const user = useCurrentUser();
   const sentId = new URLSearchParams(window.location.search).get("sent");
-  const hasEarlierPosts = signedIn && getState().reviewQueue.some(item => item.userId === user.id && item.contentType === "post");
+  const hasEarlierItems = signedIn && getState().reviewQueue.some(item => item.userId === user.id && ["post", "comment"].includes(item.contentType));
   outlet.innerHTML = `<section class="submissions-wrap" aria-labelledby="submissions-title">
     <div class="submissions-heading">
       ${signedIn ? '<a class="text-link" data-link href="/profile">Back to my profile</a>' : ""}
       <h1 id="submissions-title" tabindex="-1">My submissions</h1>
-      <p>Track posts you sent for review. Only you and the moderation team can see your submissions.</p>
+      <p>Track posts, comments and replies received for review. Pending submissions stay private to you and the moderation team.</p>
+      ${signedIn ? '<button class="btn btn-ghost" type="button" data-refresh-submissions>Refresh status</button>' : ""}
     </div>
     ${signedIn ? '<p class="submission-feedback" data-submission-feedback role="status"></p><div data-submission-results aria-busy="true"></div>' : `<div class="info-card submission-card">
       <h2>Sign in to see your submissions</h2>
       <a class="btn btn-teal" data-link href="/sign-in?next=submissions">Sign in</a>
     </div>`}
-    ${hasEarlierPosts ? '<p class="submission-legacy muted">Earlier posts submitted from this browser were saved on this device. My submissions tracks posts received by the server.</p>' : ""}
+    ${hasEarlierItems ? '<p class="submission-legacy muted">Earlier preview posts and comments saved only on this device were not delivered through this queue. My submissions shows contributions received by the server.</p>' : ""}
   </section>`;
   if (!signedIn) return;
 
   const section = outlet.querySelector(".submissions-wrap");
   const results = section.querySelector("[data-submission-results]");
   const feedback = section.querySelector("[data-submission-feedback]");
+  const refresh = section.querySelector("[data-refresh-submissions]");
+  const current = () => section.isConnected && isServerAuthenticated() && useCurrentUser().id === user.id;
+  let loading = false;
   if (sentId) section.querySelector("h1").focus();
 
   const load = async () => {
+    if (!current() || loading) return;
+    loading = true; refresh.disabled = true;
     feedback.textContent = "Loading your submissions…";
     results.setAttribute("aria-busy", "true");
     try {
       const { submissions } = await serverRequest("/api/submissions");
-      if (!section.isConnected || !isServerAuthenticated() || useCurrentUser().id !== user.id) return;
-      feedback.textContent = submissions.some(item => item.id === sentId) ? "Post sent for review." : "";
+      if (!current()) return;
+      if (!Array.isArray(submissions)) throw new Error("Missing submissions");
+      const sent = submissions.find(item => item.id === sentId);
+      feedback.textContent = sent ? `${submissionTitle(sent)} received for review.` : "";
       results.innerHTML = submissions.length ? `<ul class="submissions-list">${submissions.map(item => submissionCard(item, item.id === sentId)).join("")}</ul>`
         : `<div class="info-card submission-card">
-            <h2>No posts sent for review yet</h2>
-            <p>When you send a post for review, its status will appear here.</p>
+            <h2>No submissions sent for review yet</h2>
+            <p>When you send a post, comment or reply for review, its status will appear here.</p>
             <a class="btn btn-ghost" data-link href="${canPublish(user) ? "/create" : "/feed"}">${canPublish(user) ? "Create a post" : "Browse the feed"}</a>
           </div>`;
     } catch {
-      if (!section.isConnected || useCurrentUser().id !== user.id) return;
+      if (!current()) return;
       feedback.textContent = "";
       results.innerHTML = `<div class="info-card submission-card">
         <p role="alert">We couldn’t load your submissions. Try again.</p>
@@ -87,12 +103,13 @@ export function renderSubmissions(outlet) {
         const button = event.currentTarget;
         button.disabled = true;
         await load();
-        if (section.isConnected) (results.querySelector("[data-retry-submissions]") || section.querySelector("h1")).focus();
+        if (current()) (results.querySelector("[data-retry-submissions]") || section.querySelector("h1")).focus();
       });
     } finally {
-      results.setAttribute("aria-busy", "false");
+      loading = false;
+      if (current()) { results.setAttribute("aria-busy", "false"); refresh.disabled = false; }
     }
   };
 
-  load();
+  refresh.addEventListener("click", load); load();
 }

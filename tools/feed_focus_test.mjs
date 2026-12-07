@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { beforeEach, mock, test } from "node:test";
 
-let state, following, outlet, frames, signedIn = true, focusCalls, scrollCalls;
+let state, following, outlet, frames, signedIn = true, focusCalls, scrollCalls, socialFailure;
 const navigationListeners = new Set();
 const user = { id:"fictional-viewer" };
 const people = {
@@ -33,7 +33,10 @@ stub("../store.js?v=4.24.1.brand1", {
   getConversationEnvelope:() => ({ conversationHistory:[] }),
 });
 stub("../serverPlatform.js?v=4.24.1.brand1", {
-  updateSocialPreference:async (kind, id, active) => ({ social:{kind, id, active} }),
+  updateSocialPreference:async (kind, id, active) => {
+    if (socialFailure) throw new Error(socialFailure);
+    return { social:{kind, id, active} };
+  },
   serverRequest:async () => ({}),
 });
 stub("../lib/ui.js", { heartIcon:() => "", commentIcon:() => "", flagIcon:() => "", authorBadges:() => "", toast:() => {} });
@@ -81,11 +84,19 @@ class Root {
     const mode = html.includes('data-mode="following" aria-pressed="true"') ? "following" : "all";
     this.filters = ["all", "following"].map(value => new Control({ action:"feed-mode", mode:value }));
     this.activeFilter = this.filters.find(item => item.dataset.mode === mode);
+    this.discovery = [...html.matchAll(/data-action="discover-follow" data-user="([^"]+)"[^>]* aria-pressed="(true|false)"/g)].map(([, id, pressed]) => {
+      const control = new Control({action:"discover-follow", user:id});
+      const error = {hidden:true, textContent:""};
+      control.pressed = pressed === "true";
+      control.discoverError = error;
+      control.closest = selector => selector === "[data-people-row]" ? {querySelector:() => error} : selector === "[data-action]" ? control : null;
+      return control;
+    });
     this.posts = state.posts.filter(post => post.moderationStatus !== "removed" && (mode === "all" || following.has(post.authorId))).map(post => new Post(post));
     this.targets = [...this.posts, ...[...html.matchAll(/id="(comment-[^"]+)"/g)].map(match => new Target(match[1]))];
     if (html.includes('id="conversation-notice"')) this.targets.push(new Target("conversation-notice"));
   }
-  get controls() { return [...this.filters, ...this.posts.flatMap(post => post.controls)]; }
+  get controls() { return [...this.filters, ...this.discovery, ...this.posts.flatMap(post => post.controls)]; }
   contains(item) { return this.controls.includes(item); }
   querySelectorAll(selector) { return selector === ".post" ? this.posts : this.controls.filter(item => selector === "[data-comment-input]" ? item.dataset.input : item.dataset.action); }
   querySelector(selector) { return selector.includes('aria-pressed="true"') ? this.activeFilter : null; }
@@ -105,6 +116,7 @@ function flush() { const ready = frames; frames = []; ready.forEach(callback => 
 beforeEach(() => {
   state = { profiles:Object.values(people), posts:[{ id:"p1", authorId:"a", content:"First", createdAt:"2026-12-06T12:00:00Z" }, { id:"p2", authorId:"b", content:"Second", createdAt:"2026-12-06T11:00:00Z" }], likes:[], reposts:[], comments:[] };
   following = new Set(["a", "b"]); frames = []; focusCalls = []; scrollCalls = []; signedIn = true;
+  socialFailure = "";
   globalThis.window ||= {
     addEventListener:(type, listener) => { if (type === "k1nd:navigate") navigationListeners.add(listener); },
     dispatchEvent:event => navigationListeners.forEach(listener => listener(event)),
@@ -239,4 +251,31 @@ test("known tags link in feed posts, comments, nested replies and public profile
   renderPublicProfile(profileOutlet, {id:"a"});
   assert.equal(tagLinks(profileOutlet.innerHTML).length, 6, "three replies each include the original post");
   assert.match(profileOutlet.innerHTML, /and @missing &lt;b&gt;/);
+});
+
+test("following discovery shows saved follow state, restores its focus and keeps existing posts in sync", async () => {
+  following.clear();
+  activate(outlet.root.filters[1]); flush();
+  assert.match(outlet.root.html, /data-people-discovery open>/);
+  const first = outlet.root.discovery.find(button => button.dataset.user === "a");
+  assert.equal(first.pressed, false);
+  activate(first); await Promise.resolve(); flush();
+  assert.equal(following.has("a"), true);
+  assert.match(outlet.root.html, /class="post" id="post-p1"/);
+  assert.match(outlet.root.html, /data-people-discovery open>/);
+  const updated = outlet.root.discovery.find(button => button.dataset.user === "a");
+  assert.equal(updated.pressed, true);
+  assert.equal(document.activeElement, updated);
+});
+
+test("a failed discovery follow keeps the row and displays an inline error", async () => {
+  following.clear();
+  activate(outlet.root.filters[1]); flush();
+  const first = outlet.root.discovery.find(button => button.dataset.user === "a");
+  socialFailure = "Could not save Follow. Try again.";
+  activate(first); await Promise.resolve(); flush();
+  assert.equal(first.discoverError.hidden, false);
+  assert.equal(first.discoverError.textContent, socialFailure);
+  assert.equal(following.has("a"), false);
+  assert.equal(document.activeElement, first);
 });

@@ -10,6 +10,7 @@ import {
 import { renderFeed } from "./pages/feed.js?v=4.24.1.brand1";
 import { renderCreate } from "./pages/create.js?v=4.24.1.journeys2";
 import { renderSubmissions } from "./pages/submissions.js";
+import { renderNotifications } from "./pages/notifications.js";
 import { renderVerify } from "./pages/verify.js?v=4.24.1.journeys2";
 import { renderProfile } from "./pages/profile.js?v=4.24.1.journeys2";
 import { renderAthlete } from "./pages/athlete.js?v=4.24.1.brand1";
@@ -33,6 +34,7 @@ import { renderTournamentOperations } from "./pages/tournamentOperations.js?v=4.
 import { bootstrapServerPlatform, logoutServerSession } from "./serverPlatform.js?v=4.24.1.brand1";
 import { getAudiencePreset, isPresenterLocked, setPresenterLocked } from "./lib/demoMode.js?v=4.24.1.brand1";
 import { escapeHtml } from "./lib/util.js";
+import { refreshNotificationBadge, startNotificationBadge } from "./lib/notificationBadge.js";
 import {
   isPublicExperience, isModeratorSession,
 } from "./lib/publicExperience.js?v=4.24.1.brand1";
@@ -71,6 +73,13 @@ function verifiedSealSvg() {
   </svg>`;
 }
 
+function notificationLink() {
+  return `<a class="notification-bell" data-notifications-link data-link href="/notifications" aria-label="Notifications">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 8a6 6 0 0 0-12 0v4c0 2-1 3-2 4h16c-1-1-2-2-2-4V8M10 20h4"/></svg>
+    <span data-notifications-count aria-hidden="true" hidden></span>
+  </a>`;
+}
+
 function buildTopbar() {
   const user = useCurrentUser();
   const authenticated = isServerAuthenticated();
@@ -89,6 +98,7 @@ function buildTopbar() {
         <div class="topbar-spacer"></div>
         <div class="roleswitch product-account">
           ${moderator ? '<a class="btn btn-quiet btn-sm workspace-enter" data-link href="/admin">Moderation workspace</a><a class="btn btn-quiet btn-sm workspace-exit" data-link href="/feed">Back to app</a>' : ""}
+          ${authenticated && user.personalProfile ? notificationLink() : ""}
           ${authenticated
             ? `<a class="session-identity" data-link href="/profile" aria-label="Profile for ${userLabel}"><img class="avatar avatar-xs" src="${userAvatar}" alt=""><span><b>${userLabel}</b></span></a><button id="session-logout" class="btn btn-quiet btn-sm" type="button">Sign out</button>`
             : '<a class="btn product-sign-in btn-sm" data-link href="/sign-in">Sign in</a>'}
@@ -110,6 +120,7 @@ function mountShell() {
     catch (error) { window.alert(error.message || "Could not sign out"); }
   });
   document.getElementById("exit-presenter")?.addEventListener("click", () => setPresenterLocked(false));
+  void refreshNotificationBadge();
 }
 
 // Re-render the shell chrome whenever the store changes (role, data, etc.).
@@ -143,6 +154,7 @@ registerRoute("/profile", renderProfile);
 registerRoute("/owner", (outlet) => renderOwnerControls(outlet, mountMemberReviewTools));
 registerRoute("/appeals", renderAppeals);
 registerRoute("/submissions", renderSubmissions);
+registerRoute("/notifications", renderNotifications);
 registerPatternRoute("/user/:id", renderPublicProfile);
 const presenterOnly = (handler) => (outlet, params) => {
   if (!isModeratorSession()) {
@@ -190,6 +202,9 @@ function updateNavActive(path) {
     if (active) a.setAttribute("aria-current", "page");
     else a.removeAttribute("aria-current");
   });
+  const bell = document.querySelector("[data-notifications-link]");
+  if (path === "/notifications") bell?.setAttribute("aria-current", "page");
+  else bell?.removeAttribute("aria-current");
 }
 onRouteChange(updateNavActive);
 
@@ -199,6 +214,7 @@ async function boot() {
   catch (error) { console.error("Platform bootstrap failed", error); }
   mountShell();
   startRouter(document.getElementById("outlet"));
+  startNotificationBadge();
 }
 boot();
 

@@ -92,7 +92,7 @@ function accountActivity(user) {
     <h2 id="profile-account-activity-title">Your submissions and appeals</h2>
     <p class="profile-section-help">Track requests you have made from this profile.</p>
     <div class="profile-account-links">
-      <a class="profile-account-link" data-link href="/submissions" data-profile-submissions><strong>My submissions</strong><span>Track posts you sent for review.</span></a>
+      <a class="profile-account-link" data-link href="/submissions" data-profile-submissions><strong>My submissions</strong><span>Track posts, comments and replies you sent for review.</span></a>
       <a class="profile-account-link" data-link href="/appeals" data-profile-appeals><strong>Appeal decisions</strong><span>Ask for a review and check your appeals.</span></a>
     </div>
     ${user.personalProfile ? "" : `<div class="profile-account-tools"><a class="text-link" data-link href="/verify">Verification details</a>${isAdmin(user) ? '<a class="text-link" data-link href="/admin">Moderation workspace</a>' : ""}</div>`}
@@ -103,7 +103,7 @@ function ownerTools(user) {
   if (!getOwnerAccess(user).eligible) return "";
   return `<section class="info-card profile-owner-card" aria-labelledby="profile-owner-title" data-profile-owner-tools>
     <div><span class="eyebrow">Site management</span><h2 id="profile-owner-title">Owner controls</h2>
-      <p>Manage invitations, profile photos, posts awaiting review, reports and appeals across K1ND.WORLD.</p>
+      <p>Manage invitations, profile photos, contributions awaiting review, reports and appeals across K1ND.WORLD.</p>
       <p class="profile-section-help">Unlock with your separate moderator password. You stay signed in with this personal profile.</p></div>
     <a class="btn btn-teal" data-link href="/owner" data-owner-controls-link>Open owner controls</a>
   </section>`;
