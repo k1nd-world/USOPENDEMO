@@ -1,0 +1,145 @@
+import { useCurrentUser, isServerAuthenticated } from "../store.js?v=4.24.1.brand1";
+import { escapeHtml } from "../lib/util.js";
+import {
+  isOwnerActor, getOwnerAccess, subscribeOwnerAccess,
+  refreshOwnerAccess, unlockOwnerAccess, lockOwnerAccess,
+} from "../lib/ownerAccess.js";
+
+// Each workflow owns its dedicated panel. The page only mounts/unmounts the
+// group when access changes, so one queue can refresh without replacing others.
+export function renderOwnerControls(outlet, mountWorkflows) {
+  const actor = useCurrentUser();
+  if (!isServerAuthenticated() || !isOwnerActor(actor)) {
+    outlet.innerHTML = `<section class="product-access-card owner-controls-page"><span class="eyebrow">Private account tools</span><h1>Owner controls</h1>
+      <p>Owner controls are unavailable to this account.</p><a class="btn btn-ghost" data-link href="/profile">Back to my profile</a></section>`;
+    return () => {};
+  }
+  let alive = true, verified = false, busy = false, workflowCleanup = null, mounted = false;
+  outlet.innerHTML = `<div class="owner-controls-page" data-owner-controls>
+    <div class="page-head"><div><span class="eyebrow">Private account tools</span><h1>Owner controls</h1></div>
+      <a class="text-link" data-link href="/profile">Back to my profile</a></div>
+    <p class="owner-controls-intro">You stay signed in as <strong>@${escapeHtml(actor.handle)}</strong>. Enter your separate moderator password to use these private tools.</p>
+    <section class="info-card owner-controls-access" aria-labelledby="owner-access-heading">
+      <h2 id="owner-access-heading" data-owner-access-heading tabindex="-1">Checking access</h2>
+      <p class="muted" role="status" aria-live="polite" data-owner-status>Checking your owner session…</p>
+      <p class="action-error" id="owner-access-error" role="alert" data-owner-error hidden></p>
+      <form data-owner-unlock-form hidden>
+        <label class="field"><span>Moderator password</span><input type="password" name="moderatorPassword" autocomplete="current-password" required maxlength="128" aria-describedby="owner-password-help owner-access-error" data-owner-password></label>
+        <p class="muted" id="owner-password-help">Use the moderator password, separate from your personal sign-in password. Access locks automatically when the owner session expires.</p>
+        <button class="btn btn-teal" type="submit" data-owner-unlock>Unlock owner controls</button>
+      </form>
+      <div class="owner-controls-actions">
+        <button class="btn btn-ghost" type="button" data-owner-refresh hidden>Check access again</button>
+        <button class="btn btn-ghost" type="button" data-owner-lock hidden>Lock owner controls</button>
+      </div>
+    </section>
+    <div class="owner-controls-workflows" data-owner-workflows hidden></div>
+  </div>`;
+  const page = outlet.querySelector("[data-owner-controls]");
+  const heading = page.querySelector("[data-owner-access-heading]");
+  const status = page.querySelector("[data-owner-status]");
+  const error = page.querySelector("[data-owner-error]");
+  const form = page.querySelector("[data-owner-unlock-form]");
+  const password = page.querySelector("[data-owner-password]");
+  const unlock = page.querySelector("[data-owner-unlock]");
+  const refresh = page.querySelector("[data-owner-refresh]");
+  const lock = page.querySelector("[data-owner-lock]");
+  const workflows = page.querySelector("[data-owner-workflows]");
+  function current() {
+    return alive && page.isConnected && outlet.contains(page) && isServerAuthenticated()
+      && useCurrentUser()?.id === actor.id && isOwnerActor(useCurrentUser());
+  }
+  function allowed() { return current() && verified && !busy && getOwnerAccess(actor).unlocked; }
+  function unmount() {
+    if (mounted) { mounted = false; workflowCleanup?.(); workflowCleanup = null; }
+    workflows.hidden = true;
+    workflows.innerHTML = "";
+  }
+  function showError(message, invalidPassword = false) {
+    error.textContent = message;
+    error.hidden = !message;
+    password.setAttribute("aria-invalid", String(invalidPassword));
+  }
+  function paint() {
+    if (!current()) return;
+    const access = getOwnerAccess(actor), open = allowed();
+    form.hidden = !verified || !access.eligible || open;
+    unlock.disabled = busy;
+    password.disabled = busy;
+    form.setAttribute("aria-busy", String(busy));
+    unlock.textContent = busy ? "Unlocking…" : "Unlock owner controls";
+    refresh.hidden = busy || verified;
+    lock.hidden = !access.unlocked;
+    lock.disabled = busy;
+    heading.textContent = open ? "Owner controls unlocked" : verified ? "Owner controls locked" : "Confirm owner access";
+    status.textContent = busy ? "Confirming owner access…" : open
+      ? `Private tools are available until ${new Date(access.expiresAt).toLocaleTimeString([], { hour:"2-digit", minute:"2-digit" })}. Your personal profile stays signed in.`
+      : !verified ? "Private tools stay hidden until the server confirms access."
+      : !access.eligible ? "This account does not have owner access."
+      : "Enter your moderator password to unlock the private tools. Your personal profile stays signed in.";
+    if (!open) { unmount(); return; }
+    if (!mounted) {
+      workflows.innerHTML = `<section class="adm-section" data-profile-invitations></section>
+        <section class="adm-section" data-post-submissions-review></section>
+        <section class="adm-section" data-server-reports></section>
+        <section class="adm-section" data-server-appeals></section>`;
+      workflows.hidden = false;
+      mounted = true;
+      workflowCleanup = mountWorkflows?.(workflows, allowed) || null;
+    }
+  }
+  async function check() {
+    if (!current() || busy) return;
+    busy = true; verified = false; showError(""); paint();
+    try { await refreshOwnerAccess(actor); if (current()) verified = true; }
+    catch (_) { if (current()) showError("We couldn’t confirm owner access. Check access again to retry."); }
+    finally { if (current()) { busy = false; paint(); } }
+  }
+  form.addEventListener("submit", async event => {
+    event.preventDefault();
+    if (!current() || busy || !verified || !getOwnerAccess(actor).eligible) return;
+    const secret = password.value;
+    password.value = "";
+    if (!secret) { showError("Enter your moderator password.", true); password.focus(); return; }
+    busy = true; showError(""); paint();
+    try {
+      const access = await unlockOwnerAccess(actor, secret);
+      if (!current()) return;
+      verified = true;
+      if (!access.unlocked) showError("The server did not unlock owner controls. Enter your moderator password to try again.", true);
+    } catch (failure) {
+      if (current()) showError(failure?.code === "owner_access_changed"
+        ? "Your session changed. Check owner access again."
+        : "We couldn’t unlock owner controls. Check your moderator password and try again.", true);
+    } finally {
+      if (current()) { busy = false; paint(); (allowed() ? heading : password).focus(); }
+    }
+  });
+  password.addEventListener("input", () => { if (current()) showError(""); });
+  refresh.addEventListener("click", check);
+  lock.addEventListener("click", async () => {
+    if (!current() || busy) return;
+    busy = true; verified = false; password.value = ""; showError(""); paint();
+    try {
+      const access = await lockOwnerAccess(actor);
+      if (!current()) return;
+      verified = !access.unlocked;
+      if (access.unlocked) showError("We couldn’t confirm the lock. Lock owner controls again or check access.");
+    } catch (_) { if (current()) showError("We couldn’t confirm the lock. Private tools are hidden here. Lock owner controls again or check access."); }
+    finally { if (current()) { busy = false; paint(); (verified ? password : refresh).focus(); } }
+  });
+  const unsubscribe = subscribeOwnerAccess(() => {
+    if (!current()) { cleanup(); return; }
+    paint();
+  });
+  function cleanup() {
+    if (!alive) return;
+    alive = false; password.value = ""; unmount(); unsubscribe();
+    window.removeEventListener("k1nd:navigate", cleanup);
+    window.removeEventListener("pagehide", cleanup);
+  }
+  window.addEventListener("k1nd:navigate", cleanup);
+  window.addEventListener("pagehide", cleanup);
+  check();
+  return cleanup;
+}

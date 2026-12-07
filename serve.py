@@ -26,6 +26,7 @@ from tournament_operations import TournamentOperations
 from platform_store import PlatformStore
 from member_safety import MemberSafetyStore
 from moderator_access import staff_password_required
+from owner_access import OwnerAccess
 from pilot_participation import pilot_participation_config
 from post_attachment import MAX_IMAGE_BYTES, POST_JSON_LIMIT, validate_image_bytes, validate_post_attachment
 from post_link_removal import PostLinkRemoval
@@ -49,6 +50,7 @@ os.chdir(ROOT)
 POLICY = PolicyEngine()
 EVIDENCE = EvidenceStore(ROOT)
 PLATFORM = PlatformStore(ROOT, EVIDENCE)
+OWNER_ACCESS = OwnerAccess(PLATFORM)
 POST_LINK_REMOVAL = PostLinkRemoval(PLATFORM)
 SOCIAL = SocialStore(PLATFORM)
 MEMBER_SAFETY = MemberSafetyStore(PLATFORM, EVIDENCE)
@@ -70,8 +72,9 @@ TOURNAMENT = TournamentOperations(EVIDENCE, AUDIENCE_ARENA, STARTUP_GATE, ROOT)
 JSON_LIMIT = 512 * 1024
 COOKIE_NAME = "k1nd_session"
 ARENA_COOKIE_NAME = "k1nd_arena_session"
-APP_MODULE_PREFIX = "/assets/december-2026-r13/js/"
+APP_MODULE_PREFIX = "/assets/december-2026-r14/js/"
 PREVIOUS_APP_MODULE_PREFIXES = (
+    "/assets/december-2026-r13/js/",
     "/assets/december-2026-r12/js/",
     "/assets/december-2026-r11/js/",
     "/assets/december-2026-r10/js/",
@@ -226,9 +229,16 @@ class SPAHandler(SimpleHTTPRequestHandler):
 
     def require_admin(self, csrf=False):
         session = self.require_session(csrf=csrf)
-        if session["user"].get("role") != "admin":
-            raise Forbidden("Moderator permission is required.")
-        return session
+        if session["user"].get("role") == "admin":
+            return session
+        path = self.path.split("?", 1)[0]
+        if path in {"/api/profile/invitations", "/api/submissions/review", "/api/submissions/resolve",
+                    "/api/appeals/review", "/api/appeals/adjudicate", "/api/reports/review", "/api/reports/resolve"}:
+            if OWNER_ACCESS.status(session)["unlocked"]:
+                # Legacy queue stores check a moderator role, but actions are
+                # attributed to the real owner and the profile stays personal.
+                return {**session, "user": {**session["user"], "role": "admin"}}
+        raise Forbidden("Moderator permission is required.")
 
     def current_arena_session(self):
         return AUDIENCE_ARENA.session(self.raw_arena_token())
@@ -249,6 +259,18 @@ class SPAHandler(SimpleHTTPRequestHandler):
             if clean == "/api/profile/create": return self.handle_profile_create()
             if clean == "/api/profile/save": return self.handle_profile_save()
             if clean == "/api/profile/password": return self.handle_profile_password()
+            if clean in {"/api/owner/unlock", "/api/owner/lock"}:
+                session = self.require_session(csrf=True)
+                payload = self.read_json()
+                if clean == "/api/owner/unlock":
+                    if not isinstance(payload, dict) or set(payload) != {"password"}:
+                        raise ValueError("Enter the separate moderator password.")
+                    status = OWNER_ACCESS.unlock(session, payload["password"], self.request_client_address())
+                else:
+                    if not isinstance(payload, dict) or payload:
+                        raise ValueError("An empty request is required to lock owner controls.")
+                    status = OWNER_ACCESS.lock(session)
+                return self.send_json(200, {"ok": True, "ownerAccess": status})
             if clean == "/api/posts/remove-links": return self.handle_remove_post_links()
             if clean == "/api/profile/invitations":
                 admin = self.require_admin(csrf=True)["user"]
@@ -328,7 +350,8 @@ class SPAHandler(SimpleHTTPRequestHandler):
         cookie = self.session_cookie(COOKIE_NAME, session["token"], 28800)
         user = session["user"]
         return self.send_json(status, {"ok": True, "authenticated": True, "user": user, "csrfToken": session["csrfToken"], "expiresAt": session["expiresAt"],
-                                       "social": SOCIAL.snapshot(user["id"]), "myReports": MEMBER_SAFETY.reports_for(user)}, {"Set-Cookie": cookie})
+                                       "social": SOCIAL.snapshot(user["id"]), "myReports": MEMBER_SAFETY.reports_for(user),
+                                       "ownerAccess": OWNER_ACCESS.status(session)}, {"Set-Cookie": cookie})
 
     def handle_profile_create(self):
         previous = self.current_session()
@@ -878,12 +901,16 @@ class SPAHandler(SimpleHTTPRequestHandler):
             if clean == "/api/auth/session":
                 session = self.current_session()
                 return self.send_json(200, {"ok": True, "authenticated": bool(session), "user": session["user"] if session else None, "csrfToken": session["csrfToken"] if session else None, "expiresAt": session["expiresAt"] if session else None})
+            if clean == "/api/owner/status":
+                session = self.require_session(csrf=False)
+                return self.send_json(200, {"ok": True, "ownerAccess": OWNER_ACCESS.status(session)})
             if clean == "/api/platform/bootstrap":
                 session = self.current_session()
                 user = session["user"] if session else None
                 return self.send_json(200, {"ok": True, "profiles": PLATFORM.list_profiles(), **PLATFORM.feed(),
                     "participation": pilot_participation_config(), "social": SOCIAL.snapshot(user["id"] if user else None),
                     "staffPasswordRequired": staff_password_required(),
+                    "ownerAccess": OWNER_ACCESS.status(session),
                     "myReports": MEMBER_SAFETY.reports_for(user) if user else [],
                     "session": {"authenticated": bool(session), "user": user, "csrfToken": session["csrfToken"] if session else None, "expiresAt": session["expiresAt"] if session else None}})
             if clean == "/api/profile/invitations":

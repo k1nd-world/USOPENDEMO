@@ -25,14 +25,14 @@ function metadata(invitation) {
 
 // This component owns only its dedicated panel. Its one-time code never enters
 // the public store, a URL, local storage, recent-history markup or a log.
-export function mountInvitationAdmin(panel) {
+export function mountInvitationAdmin(panel, hasAccess = () => isAdmin(useCurrentUser())) {
   if (!panel) return () => {};
   mountedPanels.get(panel)?.();
   const ownerId = useCurrentUser()?.id;
   let disposed = false, creating = false, loading = false, loadVersion = 0;
   let invitations = [], shownInvitationId = null;
   const authorized = () => !disposed && panel.isConnected && isServerAuthenticated()
-    && useCurrentUser()?.id === ownerId && isAdmin(useCurrentUser());
+    && useCurrentUser()?.id === ownerId && hasAccess();
   if (!authorized()) {
     panel.innerHTML = '<p class="muted">Invitation management is available to signed-in staff.</p>';
     return () => {};

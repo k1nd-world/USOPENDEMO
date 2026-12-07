@@ -9,7 +9,8 @@ import { sealSvg, authorBadges, toast } from "../lib/ui.js";
 import { isPublicExperience } from "../lib/publicExperience.js?v=4.24.1.brand1";
 import { attachLiveSafetyGuard } from "../lib/liveGuard.js?v=4.24.1.brand1";
 import { hasUnsupportedEmoji, UNSUPPORTED_EMOJI_MESSAGE } from "../lib/unsupportedEmoji.js";
-import { PERSONAL_PILOT_ACCESS, PERSONAL_PUBLISHER_ACCESS, PERSONAL_INVITATION_ACCESS, personalPilotHref } from "../lib/personalParticipation.js";
+import { PERSONAL_PILOT_ACCESS, PERSONAL_INVITATION_ACCESS, personalPilotHref } from "../lib/personalParticipation.js";
+import { getOwnerAccess } from "../lib/ownerAccess.js";
 
 let profileNavigationVersion = 0;
 let profileNavigationReady = false;
@@ -73,7 +74,7 @@ function statusPill(status) {
 }
 
 function accessNote(user) {
-  if (user.personalProfile) return canPublish(user) ? PERSONAL_PUBLISHER_ACCESS : PERSONAL_PILOT_ACCESS;
+  if (user.personalProfile) return canPublish(user) ? "You can also follow people, like posts, and comment or reply in designated pilot conversations." : PERSONAL_PILOT_ACCESS;
   if (isAdmin(user)) {
     const actions = [canPublish(user) ? "post" : "", canComment(user) ? "comment" : ""].filter(Boolean);
     return actions.length ? `This staff preview account can ${actions.join(", ")} and use the moderation workspace.` : "This staff preview account has browsing and moderation workspace access.";
@@ -86,12 +87,34 @@ function accessNote(user) {
 
 function accountActivity(user) {
   return `<section class="info-card profile-account-activity" aria-labelledby="profile-account-activity-title" data-profile-account-activity>
-    <h2 id="profile-account-activity-title">Account activity</h2>
+    <h2 id="profile-account-activity-title">Your submissions and appeals</h2>
+    <p class="profile-section-help">Track requests you have made from this profile.</p>
     <div class="profile-account-links">
       <a class="profile-account-link" data-link href="/submissions" data-profile-submissions><strong>My submissions</strong><span>Track posts you sent for review.</span></a>
       <a class="profile-account-link" data-link href="/appeals" data-profile-appeals><strong>Appeal decisions</strong><span>Ask for a review and check your appeals.</span></a>
     </div>
-    <div class="profile-account-tools">${user.personalProfile ? `<a class="text-link" data-link href="${escapeHtml(personalPilotHref())}" data-personal-pilot-link>Join a pilot conversation</a>${canPublish(user) ? '<a class="text-link" data-link href="/create">Create a post</a>' : ""}` : `<a class="text-link" data-link href="/verify">Verification details</a>${isAdmin(user) ? '<a class="text-link" data-link href="/admin">Moderation workspace</a>' : ""}`}</div>
+    ${user.personalProfile ? "" : `<div class="profile-account-tools"><a class="text-link" data-link href="/verify">Verification details</a>${isAdmin(user) ? '<a class="text-link" data-link href="/admin">Moderation workspace</a>' : ""}</div>`}
+  </section>`;
+}
+
+function ownerTools(user) {
+  if (!getOwnerAccess(user).eligible) return "";
+  return `<section class="info-card profile-owner-card" aria-labelledby="profile-owner-title" data-profile-owner-tools>
+    <div><span class="eyebrow">Site management</span><h2 id="profile-owner-title">Owner controls</h2>
+      <p>Manage invitations, posts awaiting review, reports and appeals across K1ND.WORLD.</p>
+      <p class="profile-section-help">Unlock with your separate moderator password. You stay signed in with this personal profile.</p></div>
+    <a class="btn btn-teal" data-link href="/owner" data-owner-controls-link>Open owner controls</a>
+  </section>`;
+}
+
+function participationHome(user) {
+  const publishing = canPublish(user);
+  return `<section class="info-card profile-participation-home" aria-labelledby="profile-participation-title" ${publishing ? "data-profile-publishing" : "data-profile-member-access"}>
+    <div><h2 id="profile-participation-title">${publishing ? "Publishing" : "Your access"}</h2>
+      ${publishing ? `<p class="profile-capability" data-profile-publishing-capability>You can publish posts as @${escapeHtml(user.handle || user.id)}.</p>` : ""}
+      <p class="profile-access-note" data-profile-access>${escapeHtml(accessNote(user))}</p></div>
+    ${publishing ? '<a class="btn btn-teal" data-link href="/create" data-profile-create-post>Create a post</a>'
+      : user.personalProfile ? `<a class="btn btn-ghost" data-link href="${escapeHtml(personalPilotHref())}" data-personal-pilot-link>Join a pilot conversation</a>` : ""}
   </section>`;
 }
 
@@ -125,13 +148,14 @@ export function renderProfile(outlet) {
 
   outlet.innerHTML = `
     <div class="profile-wrap member-profile-page" data-member-profile-id="${escapeHtml(user.id)}">
-      <div class="page-head"><span class="eyebrow">Your profile</span></div>
+      <div class="page-head"><span class="eyebrow">Your public profile</span></div>
 
       <section class="profile-header member-profile-card" aria-labelledby="member-profile-name" data-profile-summary>
         <img class="avatar avatar-lg" src="${user.avatarUrl}" alt="">
         <div class="who">
           <h1 id="member-profile-name">${escapeHtml(user.displayName)}</h1>
           <span class="member-handle">@${escapeHtml(user.handle || user.id)}</span>
+          ${user.personalProfile ? '<span class="profile-bio-label">Public bio</span>' : ""}
           ${user.bio ? `<p class="member-profile-bio">${escapeHtml(user.bio)}</p>` : user.personalProfile ? '<p class="member-profile-bio muted">Add a bio to introduce yourself to the community.</p>' : ""}
           <p class="member-profile-meta">Member since ${fmtDate(user.createdAt)}</p>
           ${publicMode ? "" : `<div class="row gap-8 wrap">${statusPill(user.verificationStatus)}${authorBadges(user)}<span class="badge">${escapeHtml(user.role)}</span></div>`}
@@ -139,10 +163,10 @@ export function renderProfile(outlet) {
         </div>
         <div class="member-profile-actions">
           ${user.personalProfile ? '<button class="btn btn-teal" type="button" data-profile-edit-toggle aria-expanded="false" aria-controls="profile-fields">Edit profile</button>' : ""}
-          <a class="btn btn-ghost" data-link href="${profilePath(user)}" data-public-profile-preview>Preview public profile</a>
+          <a class="btn btn-ghost" data-link href="${profilePath(user)}" data-public-profile-preview aria-describedby="profile-public-preview-help">Preview public profile</a>
+          <p id="profile-public-preview-help" class="profile-public-preview-help">See your name, bio and contributions as other people see them.</p>
         </div>
       </section>
-      <p class="profile-access-note" data-profile-access>${escapeHtml(accessNote(user))}</p>
 
       ${user.personalProfile ? `<form class="info-card profile-edit-card profile-edit-form" id="profile-fields" data-profile-edit-form hidden>
           <h2>Edit profile</h2>
@@ -163,6 +187,8 @@ export function renderProfile(outlet) {
           <p class="form-error" role="alert" data-profile-error hidden></p>
         </form>` : ""}
 
+      ${ownerTools(user)}
+      ${participationHome(user)}
       ${accountActivity(user)}
       ${!user.personalProfile ? `<details class="profile-invitation-secondary"><summary>Create a personal profile with an invitation</summary>${createProfileSection(false)}</details>` : ""}
 

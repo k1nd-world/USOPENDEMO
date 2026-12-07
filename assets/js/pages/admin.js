@@ -44,17 +44,22 @@ export function renderAdmin(outlet) {
   }
   paint(outlet);
   hydrateServerEvidence(outlet);
-  hydratePostSubmissions(outlet);
-  hydrateAppealQueue(outlet);
-  hydrateReportInbox(outlet);
-  mountInvitationAdmin(outlet.querySelector("[data-profile-invitations]"));
+  mountMemberReviewTools(outlet, () => isAdmin(useCurrentUser()));
 }
 
-async function hydrateAppealQueue(outlet) {
+export function mountMemberReviewTools(outlet, hasAccess) {
+  const reviewer = useCurrentUser().id;
+  const canReview = () => outlet.isConnected && useCurrentUser().id === reviewer && hasAccess();
+  hydratePostSubmissions(outlet, canReview);
+  hydrateAppealQueue(outlet, canReview);
+  hydrateReportInbox(outlet, canReview);
+  return mountInvitationAdmin(outlet.querySelector("[data-profile-invitations]"), canReview);
+}
+
+async function hydrateAppealQueue(outlet, canReview) {
   const panel = outlet.querySelector("[data-server-appeals]");
-  const owner = useCurrentUser().id;
-  if (!panel) return;
-  const current = () => panel.isConnected && isAdmin(useCurrentUser()) && useCurrentUser().id === owner;
+  if (!panel || !canReview()) return;
+  const current = () => panel.isConnected && canReview();
   try {
     const result = await getAppealReviewQueue();
     if (!current()) return;
@@ -67,20 +72,19 @@ async function hydrateAppealQueue(outlet) {
       const buttons = form.querySelectorAll("button"); buttons.forEach(button => { button.disabled = true; });
       try {
         await decideMemberAppeal({appealId:form.dataset.serverAppeal,decision:event.submitter?.value,notes:form.elements.notes.value,correctedCategory:form.elements.correctedCategory.value});
-        if (current()) { toast("Appeal decision saved for the author"); await hydrateAppealQueue(outlet); }
+        if (current()) { toast("Appeal decision saved for the author"); await hydrateAppealQueue(outlet, canReview); }
       } catch (error) { if (current()) { const node = form.querySelector("[data-safety-error]"); node.textContent = error.message || "The decision was not saved. Try again."; node.hidden = false; } }
       finally { delete form.dataset.saving; buttons.forEach(button => { button.disabled = false; }); }
     }));
   } catch {
-    if (current()) { panel.innerHTML = '<div class="adm-head"><h3>Member appeals unavailable</h3></div><p role="alert">The server queue could not be loaded. No review decision has been made.</p><button class="btn btn-ghost" data-safety-retry>Retry appeals</button>'; panel.querySelector("[data-safety-retry]")?.addEventListener("click",() => hydrateAppealQueue(outlet)); }
+    if (current()) { panel.innerHTML = '<div class="adm-head"><h3>Member appeals unavailable</h3></div><p role="alert">The server queue could not be loaded. No review decision has been made.</p><button class="btn btn-ghost" data-safety-retry>Retry appeals</button>'; panel.querySelector("[data-safety-retry]")?.addEventListener("click",() => hydrateAppealQueue(outlet, canReview)); }
   }
 }
 
-async function hydrateReportInbox(outlet) {
+async function hydrateReportInbox(outlet, canReview) {
   const panel = outlet.querySelector("[data-server-reports]");
-  const owner = useCurrentUser().id;
-  if (!panel) return;
-  const current = () => panel.isConnected && isAdmin(useCurrentUser()) && useCurrentUser().id === owner;
+  if (!panel || !canReview()) return;
+  const current = () => panel.isConnected && canReview();
   try {
     const result = await getReportReviewQueue();
     if (!current()) return;
@@ -91,21 +95,22 @@ async function hydrateReportInbox(outlet) {
       if (!current() || form.dataset.saving) return;
       form.dataset.saving = "true";
       const buttons = form.querySelectorAll("button"); buttons.forEach(button => { button.disabled = true; });
-      try { await resolveMemberReport({reportId:form.dataset.serverReport,status:event.submitter?.value,reason:form.elements.reason.value}); if (current()) { toast("Report outcome saved for the reporter"); await hydrateReportInbox(outlet); } }
+      try { await resolveMemberReport({reportId:form.dataset.serverReport,status:event.submitter?.value,reason:form.elements.reason.value}); if (current()) { toast("Report outcome saved for the reporter"); await hydrateReportInbox(outlet, canReview); } }
       catch (error) { if (current()) { const node = form.querySelector("[data-safety-error]"); node.textContent = error.message || "The report outcome was not saved. Try again."; node.hidden = false; } }
       finally { delete form.dataset.saving; buttons.forEach(button => { button.disabled = false; }); }
     }));
   } catch {
-    if (current()) { panel.innerHTML = '<div class="adm-head"><h3>Member report inbox unavailable</h3></div><p role="alert">The server inbox could not be loaded. No reports have been changed.</p><button class="btn btn-ghost" data-safety-retry>Retry reports</button>'; panel.querySelector("[data-safety-retry]")?.addEventListener("click",() => hydrateReportInbox(outlet)); }
+    if (current()) { panel.innerHTML = '<div class="adm-head"><h3>Member report inbox unavailable</h3></div><p role="alert">The server inbox could not be loaded. No reports have been changed.</p><button class="btn btn-ghost" data-safety-retry>Retry reports</button>'; panel.querySelector("[data-safety-retry]")?.addEventListener("click",() => hydrateReportInbox(outlet, canReview)); }
   }
 }
 
-async function hydratePostSubmissions(outlet) {
+async function hydratePostSubmissions(outlet, canReview) {
   const panel = outlet.querySelector("[data-post-submissions-review]");
-  if (!panel) return;
+  if (!panel || !canReview()) return;
+  const current = () => panel.isConnected && canReview();
   try {
     const result = await serverRequest("/api/submissions/review");
-    if (!panel.isConnected) return;
+    if (!current()) return;
     const rows = result.submissions || [];
     panel.innerHTML = `<div class="adm-head"><div><h3>Submitted posts for review</h3><p class="adm-intro">Private server queue. Read the original and inspect its attachment before deciding. Your reason will be visible to the author; leave out restricted wording and private evidence.</p></div><span class="adm-count">${rows.length} pending</span></div>
       ${rows.length ? rows.map((item) => `<form class="review-item" data-submission-review="${escapeHtml(item.id)}">
@@ -121,24 +126,27 @@ async function hydratePostSubmissions(outlet) {
       const buttons = [...form.querySelectorAll("button")];
       const error = form.querySelector("[data-submission-error]");
       const decision = event.submitter?.value;
-      if (!decision) return;
+      if (!decision || !current()) return;
       buttons.forEach((button) => { button.disabled = true; });
       error.hidden = true;
       try {
         await serverRequest("/api/submissions/resolve", {method:"POST", headers:{"Content-Type":"application/json"},
           body:JSON.stringify({submissionId:form.dataset.submissionReview, decision, reason:form.elements.reason.value})});
-        toast(decision === "approved" ? "Post approved and published" : "Post declined. The author can read your reason.");
-        await hydratePostSubmissions(outlet);
+        if (current()) {
+          toast(decision === "approved" ? "Post approved and published" : "Post declined. The author can read your reason.");
+          await hydratePostSubmissions(outlet, canReview);
+        }
       } catch (problem) {
+        if (!current()) return;
         error.textContent = problem.message || "The decision was not saved. Try again.";
         error.hidden = false;
         buttons.forEach((button) => { button.disabled = false; });
       }
     }));
   } catch (problem) {
-    if (!panel.isConnected) return;
+    if (!current()) return;
     panel.innerHTML = `<div class="adm-head"><h3>Submitted posts for review</h3></div><p role="alert">${escapeHtml(problem.message || "The private queue could not be loaded.")}</p><button class="btn btn-ghost" data-submissions-retry>Try again</button>`;
-    panel.querySelector("[data-submissions-retry]")?.addEventListener("click", () => hydratePostSubmissions(outlet));
+    panel.querySelector("[data-submissions-retry]")?.addEventListener("click", () => hydratePostSubmissions(outlet, canReview));
   }
 }
 

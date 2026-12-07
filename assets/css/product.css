@@ -756,6 +756,21 @@ body.public-experience-active {
 .member-profile-page .profile-invitation-secondary { margin-top: 18px; }
 .member-profile-page .profile-invitation-secondary > summary { display: list-item; min-height: 44px; padding: 10px 0; font-weight: 600; cursor: pointer; }
 .member-profile-page .profile-invitation-secondary > .info-card { margin-top: 10px; }
+.member-profile-page .profile-bio-label { display: block; margin-top: 18px; color: var(--muted); font-size: .75rem; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; }
+.member-profile-page .member-profile-actions .profile-public-preview-help { flex-basis: 100%; margin: 0; max-width: 58ch; color: var(--muted); font-size: .85rem; line-height: 1.5; }
+.member-profile-page :is(.profile-owner-card, .profile-participation-home) { display: flex; align-items: center; justify-content: space-between; gap: 20px; margin-top: 18px; min-width: 0; }
+.member-profile-page :is(.profile-owner-card, .profile-participation-home) > div { min-width: 0; }
+.member-profile-page :is(.profile-owner-card, .profile-participation-home) h2 { margin: 0 0 8px; font-size: 1.3rem; }
+.member-profile-page :is(.profile-owner-card, .profile-participation-home) p { margin: 0; max-width: 64ch; line-height: 1.55; overflow-wrap: anywhere; }
+.member-profile-page :is(.profile-owner-card, .profile-participation-home) .btn { flex-shrink: 0; min-height: 44px; text-align: center; white-space: normal; }
+.member-profile-page .profile-owner-card { border: 1px solid var(--brand-accent-ink); background: var(--brand-accent-tint); }
+.member-profile-page .profile-owner-card .eyebrow { display: block; margin-bottom: 8px; }
+.member-profile-page .profile-section-help { color: var(--muted); font-size: .9rem; line-height: 1.5; }
+.member-profile-page .profile-owner-card .profile-section-help { margin-top: 10px; }
+.member-profile-page .profile-account-activity > h2 { margin-bottom: 6px; }
+.member-profile-page .profile-account-activity > .profile-section-help { margin: 0 0 16px; }
+.member-profile-page .profile-participation-home .profile-capability { font-weight: 600; }
+.member-profile-page .profile-participation-home .profile-capability + .profile-access-note { margin-top: 8px; }
 @media (max-width: 540px) {
   .member-profile-page .member-profile-card { grid-template-columns: 64px minmax(0, 1fr); gap: 12px 14px; padding: 48px 18px 20px; }
   .member-profile-page .member-profile-card > .avatar { width: 64px; height: 64px; }
@@ -763,6 +778,8 @@ body.public-experience-active {
   .member-profile-page .member-profile-actions { grid-column: 1 / -1; }
   .member-profile-page .member-profile-actions .btn { flex: 1 1 130px; }
   .member-profile-page .profile-account-links { grid-template-columns: minmax(0, 1fr); }
+  .member-profile-page :is(.profile-owner-card, .profile-participation-home) { align-items: stretch; flex-direction: column; gap: 16px; }
+  .member-profile-page :is(.profile-owner-card, .profile-participation-home) .btn { width: 100%; }
 }
 
 /* Staff invitation controls remain inside their own Admin panel. */
@@ -784,4 +801,21 @@ body.public-experience-active {
 @media (max-width: 540px) {
   .invitation-admin .adm-head { align-items: flex-start; flex-wrap: wrap; }
   .invitation-admin-create > .btn, .invitation-admin-code-actions .btn { width: 100%; }
+}
+.owner-controls-page { max-width: 1100px; margin: 0 auto; min-width: 0; }
+.owner-controls-page .page-head { display: flex; align-items: start; justify-content: space-between; gap: 16px; flex-wrap: wrap; }
+.owner-controls-intro { max-width: 68ch; line-height: 1.65; }
+.owner-controls-access { max-width: 680px; margin: 24px 0; }
+.owner-controls-access h2 { margin-top: 0; }
+.owner-controls-access p { line-height: 1.6; }
+.owner-controls-access .field { max-width: 440px; }
+.owner-controls-access input { width: 100%; min-width: 0; }
+.owner-controls-actions { display: flex; flex-wrap: wrap; gap: 12px; }
+.owner-controls-workflows { display: grid; gap: 24px; min-width: 0; }
+.owner-controls-workflows > section { min-width: 0; }
+.owner-controls-page [hidden] { display: none !important; }
+@media (max-width: 560px) {
+  .owner-controls-access { padding: 18px; }
+  .owner-controls-access .btn, .owner-controls-actions .btn { width: 100%; }
+  .owner-controls-actions { flex-direction: column; }
 }

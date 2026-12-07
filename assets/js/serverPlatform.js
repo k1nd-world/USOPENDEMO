@@ -1,6 +1,7 @@
 import { commitSocialSnapshot, getLegacySocialPreferences, hydrateServerIdentity, hydrateServerPlatform } from "./store.js?v=4.24.1.brand1";
 import { clearMemberSafetyCache, replaceMemberReportCache } from "./lib/memberSafety.js";
 import { setStaffAccessConfig } from "./lib/staffAccess.js";
+import { setOwnerAccess } from "./lib/ownerAccess.js";
 
 let session = { authenticated:false, user:null, csrfToken:null, expiresAt:null };
 
@@ -34,6 +35,7 @@ export async function bootstrapServerPlatform() {
   const payload = await serverRequest("/api/platform/bootstrap");
   setStaffAccessConfig(payload);
   session = payload.session || session;
+  setOwnerAccess(payload.ownerAccess, session.user);
   replaceMemberReportCache(session.user?.id, payload.myReports);
   hydrateServerPlatform(payload);
   hydrateServerIdentity(session.authenticated ? session.user : null);
@@ -70,6 +72,7 @@ export async function loginServerSession(userId, pin) {
 
 async function acceptSession(payload) {
   session = { authenticated:true, user:payload.user, csrfToken:payload.csrfToken, expiresAt:payload.expiresAt };
+  setOwnerAccess(payload.ownerAccess, payload.user);
   replaceMemberReportCache(payload.user.id, payload.myReports);
   hydrateServerIdentity(payload.user, payload.social);
   if (payload.social) await restoreDeviceSocialPreferences();
@@ -96,6 +99,7 @@ export async function savePersonalProfile(profile) {
 export async function logoutServerSession() {
   const payload = await serverRequest("/api/auth/logout", { method:"POST", headers:{ "Content-Type":"application/json" }, body:"{}" });
   session = { authenticated:false, user:null, csrfToken:null, expiresAt:null };
+  setOwnerAccess(null, null);
   clearMemberSafetyCache();
   hydrateServerIdentity(null, payload.social);
   return payload;

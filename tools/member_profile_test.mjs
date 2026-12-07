@@ -19,6 +19,7 @@ stub("../lib/ui.js", { sealSvg:() => "", authorBadges:() => "", toast:message =>
 stub("../lib/publicExperience.js?v=4.24.1.brand1", { isPublicExperience:() => publicMode });
 stub("../lib/liveGuard.js?v=4.24.1.brand1", { attachLiveSafetyGuard:(field, options) => guards.push({ field, options }) });
 const { renderProfile } = await import(new URL("profile.js", pages));
+const { setOwnerAccess } = await import(new URL("../lib/ownerAccess.js", pages));
 
 class Node {
   constructor(value = "") { this.value = value; this.textContent = ""; this.hidden = false; this.disabled = false; this.events = new Map(); this.attrs = new Map(); }
@@ -67,6 +68,7 @@ beforeEach(() => {
   user = { id:"fictional-member", handle:"fictionalplayer", displayName:"Fictional Player", bio:"Weekend tennis and thoughtful match talk.", avatarUrl:"", personalProfile:true, role:"observer", verificationStatus:"unverified", createdAt:"2026-12-01T12:00:00Z" };
   state = { moderationEvents:[], posts:[], comments:[], likes:[], reports:[], verificationEvents:[] };
   authenticated = true; publicMode = true; guards = []; saves = []; creates = []; toasts = []; saveProblem = null; afterSave = async () => {}; frames = [];
+  setOwnerAccess(null, user);
   globalThis.window ||= { addEventListener(type, listener) { if (type === "k1nd:navigate") navigationListeners.add(listener); } };
   window.location = { pathname:"/profile", search:"", hash:"" };
   globalThis.document = { body:{}, documentElement:{}, getElementById:id => id === "outlet" ? outlet : null };
@@ -81,12 +83,48 @@ test("personal identity leads, Edit is primary and account actions are visible t
   assert.match(html, /<h1[^>]*>Fictional Player<\/h1>/); assert.match(html, /Weekend tennis/);
   assert.match(html, /class="btn btn-teal"[^>]*data-profile-edit-toggle/);
   assert.match(html, /class="btn btn-ghost"[^>]*href="\/user\/fictionalplayer"[^>]*data-public-profile-preview/);
-  assert.match(html, /<h2[^>]*>Account activity<\/h2>/);
+  assert.match(html, /<h2[^>]*>Your submissions and appeals<\/h2>/);
+  assert.match(html, /Public bio/);
+  assert.match(html, /aria-describedby="profile-public-preview-help"/);
+  assert.match(html, /See your name, bio and contributions as other people see them/);
   assert.equal((html.match(/href="\/submissions"/g) || []).length, 1);
   assert.equal((html.match(/href="\/appeals"/g) || []).length, 1);
   assert.doesNotMatch(html, /status-pill|Can comment|Can publish posts|data-profile-participation|Recent contributions/);
   assert.match(html, /comment or reply in designated pilot conversations/);
   assert.match(html, /Starting new posts is not enabled/);
+  assert.doesNotMatch(html, /data-profile-create-post|data-profile-owner-tools/);
+});
+
+test("private Owner controls link appears only for a server-eligible signed-in owner", () => {
+  assert.doesNotMatch(render(), /data-owner-controls-link/);
+  user.handle = "n1m"; assert.doesNotMatch(render(), /data-owner-controls-link/);
+  setOwnerAccess({ eligible:true, unlocked:false, expiresAt:null }, user);
+  const ownerHtml = render();
+  assert.match(ownerHtml, /href="\/owner" data-owner-controls-link/);
+  assert.match(ownerHtml, /Site management/);
+  assert.match(ownerHtml, /separate moderator password/);
+  assert.ok(ownerHtml.indexOf('id="member-profile-name"') < ownerHtml.indexOf("data-profile-owner-tools"));
+  assert.ok(ownerHtml.indexOf("data-profile-owner-tools") < ownerHtml.indexOf("data-profile-account-activity"));
+  const personalActivity = ownerHtml.slice(ownerHtml.indexOf("data-profile-account-activity"));
+  assert.doesNotMatch(personalActivity, /data-owner-controls-link/);
+  assert.doesNotMatch(ownerHtml, /data-profile-create-post/);
+  authenticated = false; assert.doesNotMatch(render(), /data-owner-controls-link/);
+  authenticated = true; user = { ...user, id:"fictional-hq", handle:"hq" };
+  assert.doesNotMatch(render(), /data-owner-controls-link/);
+});
+
+test("a publisher has one clear Create a post home and capability stated with its own identity", () => {
+  user.handle = "fictionalpublisher"; user.postAccess = true;
+  const html = render();
+  assert.match(html, /data-profile-publishing/);
+  assert.match(html, /You can publish posts as @fictionalpublisher/);
+  assert.match(html, /class="btn btn-teal"[^>]*href="\/create" data-profile-create-post>Create a post/);
+  assert.equal((html.match(/href="\/create"/g) || []).length, 1);
+  assert.ok(html.indexOf("data-profile-publishing") < html.indexOf("data-profile-account-activity"));
+  assert.equal((html.match(/data-profile-access/g) || []).length, 1);
+  assert.doesNotMatch(html, /Starting new posts is not enabled|data-profile-owner-tools|data-profile-member-access/);
+  assert.equal((html.match(/href="\/submissions"/g) || []).length, 1);
+  assert.equal((html.match(/href="\/appeals"/g) || []).length, 1);
 });
 
 test("public participation shows meaningful nonzero counts, excluding fixtures and removed content", () => {

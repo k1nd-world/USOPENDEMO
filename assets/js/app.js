@@ -14,7 +14,8 @@ import { renderVerify } from "./pages/verify.js?v=4.24.1.journeys2";
 import { renderProfile } from "./pages/profile.js?v=4.24.1.journeys2";
 import { renderAthlete } from "./pages/athlete.js?v=4.24.1.brand1";
 import { renderTrustDashboard } from "./pages/trustDashboard.js?v=4.24.1.brand1";
-import { renderAdmin } from "./pages/admin.js?v=4.24.1.brand1";
+import { mountMemberReviewTools, renderAdmin } from "./pages/admin.js?v=4.24.1.brand1";
+import { renderOwnerControls } from "./pages/ownerControls.js";
 import { renderPilotOps } from "./pages/pilotOps.js?v=4.24.1.brand1";
 import { renderEventCommand } from "./pages/eventCommand.js?v=4.24.1.brand1";
 import { renderSafetyIntelligence } from "./pages/safetyIntelligence.js?v=4.24.1.brand1";
@@ -54,7 +55,7 @@ const WORKSPACE_NAV = [
 function navCurrent(path) {
   if (path === "/") return "/feed";
   if (path === "/match-room") return "/arena";
-  if (path === "/verify" || path === "/appeals" || path === "/submissions" || path.startsWith("/user/")) return "/profile";
+  if (path === "/verify" || path === "/appeals" || path === "/submissions" || path === "/owner" || path.startsWith("/user/")) return "/profile";
   return path;
 }
 
@@ -139,6 +140,7 @@ registerRoute("/arena-athlete", renderArenaAthlete);
 registerRoute("/create", renderCreate);
 registerRoute("/verify", renderVerify);
 registerRoute("/profile", renderProfile);
+registerRoute("/owner", (outlet) => renderOwnerControls(outlet, mountMemberReviewTools));
 registerRoute("/appeals", renderAppeals);
 registerRoute("/submissions", renderSubmissions);
 registerPatternRoute("/user/:id", renderPublicProfile);
