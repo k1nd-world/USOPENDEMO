@@ -28,6 +28,7 @@ from member_safety import MemberSafetyStore
 from moderator_access import staff_password_required
 from pilot_participation import pilot_participation_config
 from post_attachment import MAX_IMAGE_BYTES, POST_JSON_LIMIT, validate_image_bytes, validate_post_attachment
+from post_link_removal import PostLinkRemoval
 from social_store import SocialStore
 from submission_store import SubmissionStore
 from pilot_operations import PilotOperations
@@ -48,6 +49,7 @@ os.chdir(ROOT)
 POLICY = PolicyEngine()
 EVIDENCE = EvidenceStore(ROOT)
 PLATFORM = PlatformStore(ROOT, EVIDENCE)
+POST_LINK_REMOVAL = PostLinkRemoval(PLATFORM)
 SOCIAL = SocialStore(PLATFORM)
 MEMBER_SAFETY = MemberSafetyStore(PLATFORM, EVIDENCE)
 SUBMISSIONS = SubmissionStore(PLATFORM, EVIDENCE)
@@ -68,8 +70,9 @@ TOURNAMENT = TournamentOperations(EVIDENCE, AUDIENCE_ARENA, STARTUP_GATE, ROOT)
 JSON_LIMIT = 512 * 1024
 COOKIE_NAME = "k1nd_session"
 ARENA_COOKIE_NAME = "k1nd_arena_session"
-APP_MODULE_PREFIX = "/assets/december-2026-r12/js/"
+APP_MODULE_PREFIX = "/assets/december-2026-r13/js/"
 PREVIOUS_APP_MODULE_PREFIXES = (
+    "/assets/december-2026-r12/js/",
     "/assets/december-2026-r11/js/",
     "/assets/december-2026-r10/js/",
     "/assets/december-2026-r9/js/",
@@ -245,6 +248,8 @@ class SPAHandler(SimpleHTTPRequestHandler):
             if clean == "/api/auth/logout": return self.handle_logout()
             if clean == "/api/profile/create": return self.handle_profile_create()
             if clean == "/api/profile/save": return self.handle_profile_save()
+            if clean == "/api/profile/password": return self.handle_profile_password()
+            if clean == "/api/posts/remove-links": return self.handle_remove_post_links()
             if clean == "/api/profile/invitations":
                 admin = self.require_admin(csrf=True)["user"]
                 return self.send_json(201, {"ok": True, **PLATFORM.issue_profile_invitation(admin, self.read_json())})
@@ -342,6 +347,29 @@ class SPAHandler(SimpleHTTPRequestHandler):
         session = self.require_session()
         user = PLATFORM.save_personal_profile(session["user"], self.read_json(), SAFETY.classify)
         return self.send_json(200, {"ok": True, "user": user})
+
+    def handle_profile_password(self):
+        session = self.require_session(csrf=True)
+        payload = self.read_json()
+        if not isinstance(payload, dict) or set(payload) != {"currentPassword", "newPassword"}:
+            raise ValueError("Provide the current and new passwords.")
+        result = PLATFORM.change_personal_password(session, payload["currentPassword"], payload["newPassword"],
+                                                  self.request_client_address())
+        return self.send_json(200, {"ok": True, **result})
+
+    def handle_remove_post_links(self):
+        user = self.require_session(csrf=True)["user"]
+        payload = self.read_json()
+        if not isinstance(payload, dict) or set(payload) != {"postId", "domain"}:
+            raise ValueError("Provide the post and the domain whose links should be removed.")
+
+        def accept_caption(text):
+            validate_public_emoji(text)
+            return not (is_demo_betting_disclosure(text) or is_demo_appearance_attack(text)
+                        or public_posting_block(text) or SAFETY.classify(text)["outcome"] != "clean")
+
+        result = POST_LINK_REMOVAL.remove_for_author(user, payload["postId"], payload["domain"], accept_caption)
+        return self.send_json(200, {"ok": True, **result})
 
     def handle_logout(self):
         if int(self.headers.get("Content-Length", "0") or 0):

@@ -16,7 +16,7 @@ import { isPublicExperience } from "../lib/publicExperience.js?v=4.24.1.brand1";
 import { conversationRequest, conversationSignInHref, visibleConversationComments } from "../lib/conversation.js";
 import { feedWelcomeHtml, attachFeedWelcome } from "../lib/feedWelcome.js";
 import { isPersonalPilotConversation, personalPilotHref } from "../lib/personalParticipation.js";
-import { postDateHtml, postTextHtml, showSocialError } from "../lib/socialPresentation.js";
+import { postDateHtml, showSocialError } from "../lib/socialPresentation.js";
 import { updateSocialPreference } from "../serverPlatform.js?v=4.24.1.brand1";
 
 // In-progress comment text, preserved across store-driven re-renders.
@@ -270,7 +270,7 @@ function renderPost(p, viewer, s, publicMode, request) {
         ${reportControl(viewer, "post", p.id)}
       </header>
 
-      <div class="post-body">${postTextHtml(p.content)}</div>
+      <div class="post-body">${escapeHtml(p.content)}</div>
       ${p.imageUrl ? `<div class="post-image"><img src="${escapeHtml(p.imageUrl)}" alt="${escapeHtml(p.imageAlt || "Post image")}" loading="lazy"></div>` : ""}
 
       <div class="post-actions">

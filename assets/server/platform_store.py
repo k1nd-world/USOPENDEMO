@@ -319,6 +319,9 @@ class PlatformStore:
         remote_address = str(remote_address or "local")[:120]
         threshold = (datetime.now(timezone.utc) - timedelta(minutes=10)).isoformat()
         with self.lock, self.connect() as db:
+            # Keep verifier reads and session creation in one write transaction
+            # with password rotation, including other store/process instances.
+            db.execute("BEGIN IMMEDIATE")
             failures = db.execute("""SELECT COUNT(*) FROM auth_failures
                 WHERE user_id=? AND remote_address=? AND created_at>=?""", (user_id, remote_address, threshold)).fetchone()[0]
             if failures >= 8:
@@ -332,6 +335,48 @@ class PlatformStore:
                 raise PermissionError("The account or password was not recognised.")
             db.execute("DELETE FROM auth_failures WHERE user_id=? AND remote_address=?", (user_id, remote_address))
             return self._new_session(db, _public_profile(row))
+
+    def change_personal_password(self, session, current_password, new_password, remote_address="local"):
+        if not isinstance(current_password, str) or not isinstance(new_password, str) or not (
+                12 <= len(current_password) <= 128 and 12 <= len(new_password) <= 128):
+            raise ValueError("Current and new passwords must each contain 12–128 characters.")
+        if not isinstance(session, dict) or not isinstance(session.get("user"), dict) or not session.get("tokenHash"):
+            raise PermissionError("Sign in again before changing your password.")
+        user_id = session["user"].get("id")
+        token_hash = session["tokenHash"]
+        remote_address = str(remote_address or "local")[:120]
+        failure_key = "password-change:" + str(user_id or "")
+        threshold = (datetime.now(timezone.utc) - timedelta(minutes=10)).isoformat()
+        with self.lock, self.connect() as db:
+            # The session may have been revoked after the HTTP authentication
+            # check. Serialize its recheck with password/session mutations.
+            db.execute("BEGIN IMMEDIATE")
+            active_session = db.execute("""SELECT 1 FROM auth_sessions WHERE token_hash=? AND user_id=?
+                AND revoked_at IS NULL AND expires_at>?""", (token_hash, user_id, now_iso())).fetchone()
+            row = db.execute("SELECT * FROM platform_users WHERE user_id=? AND active=1", (user_id,)).fetchone()
+            if not active_session or not row:
+                raise PermissionError("Sign in again before changing your password.")
+            profile = _public_profile(row)
+            if user_id in DEFAULT_DEMO_PINS or profile.get("personalProfile") is not True:
+                raise PermissionError("Only personal profiles can change their password here.")
+            failures = db.execute("""SELECT COUNT(*) FROM auth_failures
+                WHERE user_id=? AND remote_address=? AND created_at>=?""", (failure_key, remote_address, threshold)).fetchone()[0]
+            if failures >= 8:
+                raise PermissionError("Too many unsuccessful password-change attempts. Try again in ten minutes.")
+            valid = bool(row["pin_hash"] and row["pin_salt"] and hmac.compare_digest(
+                row["pin_hash"], _hash_pin(current_password, row["pin_salt"])))
+            if not valid:
+                db.execute("INSERT INTO auth_failures(user_id,remote_address,created_at) VALUES (?,?,?)",
+                           (failure_key, remote_address, now_iso()))
+                db.commit()
+                raise PermissionError("The current password was not recognised.")
+            salt = secrets.token_bytes(16)
+            db.execute("UPDATE platform_users SET pin_salt=?,pin_hash=? WHERE user_id=?",
+                       (salt, _hash_pin(new_password, salt), user_id))
+            revoked = db.execute("""UPDATE auth_sessions SET revoked_at=? WHERE user_id=?
+                AND token_hash<>? AND revoked_at IS NULL""", (now_iso(), user_id, token_hash)).rowcount
+            db.execute("DELETE FROM auth_failures WHERE user_id=? AND remote_address=?", (failure_key, remote_address))
+            return {"passwordChanged": True, "otherSessionsRevoked": revoked}
 
     def session(self, raw_token):
         if not raw_token:
