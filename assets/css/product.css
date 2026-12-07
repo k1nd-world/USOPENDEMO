@@ -616,11 +616,15 @@ body.public-experience-active {
 .feed-first-visit h2 { margin: 0; color: var(--brand-black); font-size: 1.1rem; line-height: 1.3; }
 .feed-first-visit p { margin: 0; font-size: .9rem; line-height: 1.5; }
 .feed-first-visit-heading button { flex: none; min-height: 44px; color: var(--brand-black); }
-.feed-first-visit > a { display: inline-flex; align-items: center; justify-self: start; min-height: 44px; font-size: .9rem; }
+.feed-first-visit p a { display: inline-block; padding-block: 3px; text-decoration: underline; text-underline-offset: 3px; }
 @media (max-width: 720px) {
   .feed-first-visit { padding: 5px 12px; gap: 2px; margin-bottom: 12px; }
   .feed-first-visit-heading { gap: 8px; }
   .feed-first-visit h2 { font-size: 1.05rem; }
+  .product-feed .feed-page-head { margin-bottom: 8px; }
+  .product-feed .feed-page-head h1 { font-size: clamp(2.25rem, 9.9vw, 2.8rem); }
+  .product-feed .feed-filter { margin-bottom: 11px; }
+  .product-feed .post-body { line-height: 1.45; }
 }
 .create-wrap .composer-draft-state { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 12px 0; padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--soft); }
 .create-wrap .composer-draft-state p { flex: 1 1 260px; margin: 0; font-size: .86rem; line-height: 1.45; }

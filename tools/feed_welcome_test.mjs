@@ -35,7 +35,7 @@ test("new guests receive concise browsing and pilot invitation guidance", () => 
   const html=welcome.feedWelcomeHtml();
   assert.match(html,/Welcome to K1ND.WORLD/);
   assert.match(html,/Read as a guest/);
-  assert.match(html,/host’s invitation to follow people, like posts and comment in pilot conversations/);
+  assert.match(html,/invitation unlocks likes, follows and pilot comments/);
   assert.equal((html.match(/<p>/g) || []).length, 1);
   assert.match(html,/data-link href="\/profile">Use a profile invitation/);
   assert.match(html,/aria-label="Dismiss welcome">Dismiss/);

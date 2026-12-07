@@ -28,7 +28,7 @@ export function postTextHtml(text) {
   const parts = String(text || "").split(/(https:\/\/www\.instagram\.com\/k1nd\.world\/p\/[A-Za-z0-9_-]+\/)(?=\s|$)/g);
   return parts.map((part, index) => index % 2
     ? `<a class="text-link" href="${escapeHtml(part)}" target="_blank" rel="noopener noreferrer">Original on Instagram</a>`
-    : escapeHtml(part)).join("");
+    : escapeHtml(index + 1 < parts.length ? part.replace(/\n\s*\n\s*$/, "\n") : part)).join("");
 }
 
 export function showSocialError(scope, error) {

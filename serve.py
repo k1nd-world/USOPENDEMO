@@ -68,8 +68,9 @@ TOURNAMENT = TournamentOperations(EVIDENCE, AUDIENCE_ARENA, STARTUP_GATE, ROOT)
 JSON_LIMIT = 512 * 1024
 COOKIE_NAME = "k1nd_session"
 ARENA_COOKIE_NAME = "k1nd_arena_session"
-APP_MODULE_PREFIX = "/assets/december-2026-r11/js/"
+APP_MODULE_PREFIX = "/assets/december-2026-r12/js/"
 PREVIOUS_APP_MODULE_PREFIXES = (
+    "/assets/december-2026-r11/js/",
     "/assets/december-2026-r10/js/",
     "/assets/december-2026-r9/js/",
     "/assets/december-2026-r8/js/",
