@@ -31,13 +31,12 @@ function fixture({posts=true,emptyAction=false}={}) {
   return {root,button,link,next,section};
 }
 
-test("new guests receive brief and accurate browsing, checks and invitation guidance", () => {
+test("new guests receive concise browsing and pilot invitation guidance", () => {
   const html=welcome.feedWelcomeHtml();
   assert.match(html,/Welcome to K1ND.WORLD/);
-  assert.match(html,/Browse sports conversations as a guest/);
-  assert.match(html,/Posts and comments are checked before they appear/);
-  assert.match(html,/Create a profile with your host’s invitation to follow people and like posts/);
-  assert.match(html,/Only eligible preview accounts can post or comment/);
+  assert.match(html,/Read as a guest/);
+  assert.match(html,/host’s invitation to follow people, like posts and comment in pilot conversations/);
+  assert.equal((html.match(/<p>/g) || []).length, 1);
   assert.match(html,/data-link href="\/profile">Use a profile invitation/);
   assert.match(html,/aria-label="Dismiss welcome">Dismiss/);
   assert.equal(localWrites,0,"rendering does not implicitly dismiss the welcome");

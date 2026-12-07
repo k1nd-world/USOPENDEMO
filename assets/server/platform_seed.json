@@ -1,5 +1,17 @@
 {
   "generatedFrom": "V4.14 governed browser seed",
+  "sampleLikes": [
+    ["u_observer", "p1"], ["u_adult", "p1"], ["u_u18", "p1"],
+    ["u_fan", "p2"], ["u_adult", "p3"], ["u_observer", "p5"]
+  ],
+  "sampleFollows": [
+    ["u_fan", "u_athlete"], ["u_adult", "u_athlete"], ["u_u18", "u_athlete"],
+    ["u_observer", "u_tennisdesk"], ["u_observer", "u_coach"],
+    ["u_adult", "u_trusted"], ["u_adult", "u_tennisdesk"], ["u_trusted", "u_athlete"],
+    ["u_trusted", "u_coach"], ["u_coach", "u_athlete"], ["u_coach", "u_tennisdesk"],
+    ["u_fan", "u_trusted"], ["u_fan", "u_tennisdesk"], ["u_tennisdesk", "u_athlete"],
+    ["u_admin", "u_athlete"]
+  ],
   "profiles": [
     {
       "id": "u_observer",

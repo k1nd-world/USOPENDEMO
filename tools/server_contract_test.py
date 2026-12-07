@@ -225,7 +225,7 @@ def main():
     status, _ = adult.call("/api/tournament-operations/summary")
     check("Non-moderator cannot read tournament operations", status == 403)
 
-    appeal_id = "contract_" + uuid.uuid4().hex
+    appeal_id = "ap_contract_" + uuid.uuid4().hex
     status, appeal = trusted.call("/api/appeals", {
         "appealId": appeal_id, "receiptId": warning.get("receiptId"), "localEventId": "contract-event",
         "userId": "u_admin", "statement": "Please review the contextual targeting evidence for this decision.",

@@ -22,6 +22,7 @@ ARENA_DEFINITIONS = (
         "name": "K1ND Centre Court Audience Arena", "court": "Centre Court",
         "round": "Quarter-final", "player": "Mara Volkov", "handle": "@maravolkov",
         "opponent": "Sofia Reyes", "sets": "6–4 3–2", "targetUserId": "u_athlete",
+        "completedSets": [[6, 4]], "currentSet": {"number": 2, "games": [3, 2]},
         "status": "LIVE LOCAL DEMO", "accent": "electric_teal",
     },
     {
@@ -29,6 +30,7 @@ ARENA_DEFINITIONS = (
         "name": "K1ND Armstrong Audience Arena", "court": "Armstrong Court",
         "round": "Round of 16", "player": "Emi Tanaka", "handle": "@emitanaka",
         "opponent": "Leila Haddad", "sets": "7–5 1–2", "targetUserId": "u_athlete_emi",
+        "completedSets": [[7, 5]], "currentSet": {"number": 2, "games": [1, 2]},
         "status": "LIVE LOCAL DEMO", "accent": "signal_blue",
     },
     {
@@ -36,6 +38,7 @@ ARENA_DEFINITIONS = (
         "name": "K1ND Grandstand Audience Arena", "court": "Grandstand",
         "round": "Third round", "player": "Noah Kim", "handle": "@noahkim",
         "opponent": "Mateo Silva", "sets": "4–6 5–3", "targetUserId": "u_u18",
+        "completedSets": [[4, 6]], "currentSet": {"number": 2, "games": [5, 3]},
         "status": "LIVE LOCAL DEMO", "accent": "warning_amber",
     },
     {
@@ -43,6 +46,7 @@ ARENA_DEFINITIONS = (
         "name": "K1ND Court 17 Audience Arena", "court": "Court 17",
         "round": "Doubles quarter-final", "player": "Ava Cole", "handle": "@avacole",
         "opponent": "N. Jensen / P. Novak", "sets": "6–2 2–4", "targetUserId": "u_athlete_ava",
+        "completedSets": [[6, 2]], "currentSet": {"number": 2, "games": [2, 4]},
         "status": "LIVE LOCAL DEMO", "accent": "violet",
     },
 )
@@ -411,13 +415,13 @@ class LiveAudienceArena:
             "riskBand": row["riskBand"], "deliveredToAthlete": row["deliveredToAthlete"],
             "evidenceDigest": row["evidenceDigest"], "latencyMs": row["latencyMs"],
             "intervention": (
-                "Delivered live to the protected athlete stream."
+                "Added to the protected athlete stream in this preview."
                 if row["deliveredToAthlete"]
                 else "Paused before delivery. Keep the real sporting point and remove the personal attack."
                 if outcome == "warning"
-                else "Held outside Mara's stream for a human context decision."
+                else "Needs review before delivery. Review the guidance and edit your reaction."
                 if outcome == "review"
-                else "Blocked before Mara's screen could receive it."
+                else "Withheld from the athlete stream."
             ),
             "originalReturned": False, "externalMessageSent": False,
         }
@@ -575,7 +579,9 @@ class LiveAudienceArena:
             "id": arena["id"], "name": arena["name"], "sport": "Tennis",
             "round": arena["round"], "court": arena["court"], "status": arena["status"],
             "accent": arena["accent"],
-            "score": {"player": arena["player"], "opponent": arena["opponent"], "sets": arena["sets"]},
+            "score": {"player": arena["player"], "opponent": arena["opponent"], "sets": arena["sets"],
+                      "completedSets": [list(games) for games in arena["completedSets"]],
+                      "currentSet": {"number": arena["currentSet"]["number"], "games": list(arena["currentSet"]["games"])}},
         }
 
     def _message_rows(self, db, arena_id=ARENA_ID):

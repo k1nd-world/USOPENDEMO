@@ -9,6 +9,8 @@ import { navigate, current } from "../lib/router.js";
 import { createPostDraftRevision, savePostDraft, loadPostDraft, clearPostDraft } from "../lib/postDraftStore.js";
 import { DEMO_PHOTOS, PHOTO_KEYS, PHOTO_LABELS, PHOTO_ALTS, analysePhoto } from "../lib/photos.js";
 import { analyseUploadedMedia } from "../mediaIntelligence.js?v=4.24.1.brand1";
+import { PHOTO_ACCEPT, validatePhotoFile, prepareUploadedPhoto, bindPhotoEvidence, PhotoAttachmentError } from "../lib/photoAttachment.js";
+import { PERSONAL_PILOT_ACCESS, personalPilotHref } from "../lib/personalParticipation.js";
 
 let postDraft = "";
 let postPhoto = null;
@@ -30,7 +32,6 @@ let composerFocus = null;
 let navigationListener = false;
 let publicationInFlight = false;
 const SPORTS = ["tennis", "football", "rugby", "cricket", "motorsport", "athletics", "basketball"];
-const IMAGE_TYPES = new Set(["image/png", "image/jpeg", "image/webp", "image/gif"]);
 
 function uploadPreviewHtml() {
   const src = uploadedMedia?.dataUrl || (postPhoto ? DEMO_PHOTOS[postPhoto] : "");
@@ -193,8 +194,8 @@ export async function renderCreate(outlet) {
 
   let inner;
   if (canPublish(user)) inner = fullComposer(user);
-  else if (canComment(user)) inner = inviteOnlyState();   // verified, not approved to post
   else if (isServerAuthenticated() && user.personalProfile) inner = personalBrowseState();
+  else if (canComment(user)) inner = inviteOnlyState();   // verified, not approved to post
   else inner = observerState(isServerAuthenticated());                            // observer / unverified
 
   outlet.innerHTML = `
@@ -235,7 +236,7 @@ function fullComposer(user) {
         <details class="composer-samples"><summary>Choose a sample photo</summary><div class="cp-thumbs">
           ${PHOTO_KEYS.map((k) => `<button type="button" class="cp-thumb ${postPhoto === k ? "sel" : ""}" data-photo="${k}" aria-pressed="${postPhoto === k}" aria-label="${PHOTO_LABELS[k]}"><img src="${DEMO_PHOTOS[k]}" alt="${PHOTO_ALTS[k]}"></button>`).join("")}
         </div></details>
-        <label class="composer-upload">${photoIcon()} ${uploadedMedia || postPhoto ? "Replace with your own image" : "Upload your own image"}<input type="file" accept="image/png,image/jpeg,image/webp,image/gif" data-photo-upload aria-label="Upload or replace photo" aria-invalid="${!!uploadError}" aria-describedby="post-photo-help${uploadError ? " post-upload-error" : ""}"></label>
+        <label class="composer-upload">${photoIcon()} ${uploadedMedia || postPhoto ? "Replace with your own image" : "Upload your own image"}<input type="file" accept="${PHOTO_ACCEPT}" data-photo-upload aria-label="Upload or replace photo" aria-invalid="${!!uploadError}" aria-describedby="post-photo-help${uploadError ? " post-upload-error" : ""}"></label>
         <p class="composer-photo-help" id="post-photo-help">PNG, JPEG, WebP or GIF, up to 1.5 MB. One photo per post. Choosing a replacement keeps the current photo until the new one is ready.</p>
         <p class="composer-photo-read" data-photo-read-status role="status" aria-live="polite" ${readingUpload ? "" : "hidden"}>${readingUpload ? "Opening image… Your current photo is kept until the replacement is ready." : ""}</p>
         <p class="action-error" id="post-upload-error" data-upload-error role="alert" aria-atomic="true" ${uploadError ? "" : "hidden"}>${escapeHtml(uploadError)}</p>
@@ -268,10 +269,10 @@ function inviteOnlyState() {
 function personalBrowseState() {
   return `
     <div class="locked-state">
-      <h2>Your profile has browsing access</h2>
-      <p>You can browse the feed, follow people and like posts. Commenting and posting are limited to designated preview accounts.</p>
+      <h2>Join a pilot conversation</h2>
+      <p>${escapeHtml(PERSONAL_PILOT_ACCESS)}</p>
       <div class="row gap-12 wrap" style="margin-top:18px">
-        <a class="btn btn-teal" data-link href="/feed">Browse the feed</a>
+        <a class="btn btn-teal" data-link href="${escapeHtml(personalPilotHref())}">Open a pilot conversation</a>
         <a class="btn btn-ghost" data-link href="/profile">View my profile</a>
       </div>
     </div>`;
@@ -286,7 +287,7 @@ function observerState(signedIn) {
         <a class="btn btn-teal" data-link href="${signedIn ? "/verify" : "/sign-in"}">${signedIn ? "View verification" : "Sign in"}</a>
         <a class="btn btn-ghost" data-link href="/feed">Back to the feed</a>
       </div>
-      ${signedIn ? "" : '<p>Have a personal profile invitation? <a class="text-link" data-link href="/profile">Create your profile</a> to browse, follow people and like posts.</p>'}
+      ${signedIn ? "" : '<p>Have a personal profile invitation? <a class="text-link" data-link href="/profile">Create your profile</a> to browse, follow, like and join designated pilot conversations.</p>'}
     </div>`;
 }
 
@@ -388,8 +389,8 @@ function attachComposer(root, user) {
     syncDraftStatus(root);
     // A cancelled chooser is not a request to remove the current photo.
     if (!file) { setUploadError(root); syncDraftStatus(root); return; }
-    if (!IMAGE_TYPES.has(file.type)) { setUploadError(root, "Choose a PNG, JPEG, WebP or GIF image."); uploadInput.value = ""; return; }
-    if (file.size > 1.5 * 1024 * 1024) { setUploadError(root, "Choose an image smaller than 1.5 MB."); uploadInput.value = ""; return; }
+    try { validatePhotoFile(file); }
+    catch (error) { setUploadError(root, error.message); uploadInput.value = ""; return; }
     setUploadError(root); readingUpload = true; syncDraftStatus(root);
     try {
       const dataUrl = await readImage(file);
@@ -447,20 +448,23 @@ function attachComposer(root, user) {
     publicationInFlight = true; btn.disabled = true; btn.textContent = "Checking…";
     try {
       const file = selectedUpload ? restoreUploadFile(selectedUpload) : null;
-      const imageAnalysis = file ? await analyseUploadedMedia(file, caption) : analysePhoto(selectedPhoto, caption);
+      const preparedPhoto = file ? await prepareUploadedPhoto({...selectedUpload, file}) : null;
+      const imageAnalysis = preparedPhoto ? bindPhotoEvidence(preparedPhoto, await analyseUploadedMedia(preparedPhoto.file, caption)) : analysePhoto(selectedPhoto, caption);
+      const publicationImage = preparedPhoto?.imageUrl || (selectedPhoto ? DEMO_PHOTOS[selectedPhoto] : undefined);
+      const publicationAlt = selectedUpload ? `User uploaded image: ${selectedUpload.name}` : (selectedPhoto ? PHOTO_ALTS[selectedPhoto] : undefined);
       if (!sameOwner()) return;
       await submitWithModeration({
         user, contentType:"post", text:caption, sport:selectedSport,
-        imageUrl:selectedUpload?.dataUrl || (selectedPhoto ? DEMO_PHOTOS[selectedPhoto] : undefined),
-        imageAlt:selectedUpload ? `User uploaded image: ${selectedUpload.name}` : (selectedPhoto ? PHOTO_ALTS[selectedPhoto] : undefined),
+        imageUrl:publicationImage,
+        imageAlt:publicationAlt,
         photoKey:selectedPhoto, imageAnalysis, guardIncident:getLiveGuardIncident(ta),
         onActionError:message => { if (sameDraft()) setPostError(activeRoot(), message); },
         onPublish:(finalText, meta = {}) => {
           if (!sameOwner()) return;
           const saved = addPost(user, finalText, {
             sport:selectedSport, moderationStatus:meta.status || "clean",
-            imageUrl:selectedUpload?.dataUrl || (selectedPhoto ? DEMO_PHOTOS[selectedPhoto] : undefined),
-            imageAlt:selectedUpload ? `User uploaded image: ${selectedUpload.name}` : (selectedPhoto ? PHOTO_ALTS[selectedPhoto] : undefined),
+            imageUrl:publicationImage,
+            imageAlt:publicationAlt,
             photoKey:selectedPhoto, imageAnalysis, intervention:meta.intervention, serverReceipt:meta.serverReceipt,
           });
           if (!saved.ok) { if (sameDraft()) setPostError(activeRoot(), "We couldn’t confirm this post in the feed. Your draft is still here."); return; }
@@ -474,8 +478,11 @@ function attachComposer(root, user) {
         },
       });
       if (completion) await completion;
-    } catch (_) {
-      if (sameDraft()) setPostError(activeRoot(), "We couldn’t finish the check. Your draft is still here. Try Publish again.");
+    } catch (error) {
+      if (sameDraft()) {
+        if (error instanceof PhotoAttachmentError) setUploadError(activeRoot(), error.message);
+        else setPostError(activeRoot(), "We couldn’t finish the check. Your draft is still here. Try Publish again.");
+      }
     } finally {
       if (sameOwner()) { publicationInFlight = false; btn.disabled = false; btn.textContent = "Publish"; }
     }

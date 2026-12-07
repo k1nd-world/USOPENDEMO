@@ -1,140 +1,131 @@
-import { useCurrentUser, getState, submitAppeal, markAppealDurability, canRetryAppeal, beginAppealRetry, isAppealDeliveryInFlight, isServerAuthenticated } from "../store.js?v=4.24.1.brand1";
+import { useCurrentUser, getState, isServerAuthenticated } from "../store.js?v=4.24.1.brand1";
 import { escapeHtml, timeAgo } from "../lib/util.js";
-import { toast } from "../lib/ui.js";
 import { persistAppealOnServer } from "../serverEvidence.js?v=4.24.1.brand1";
-import { isPublicExperience } from "../lib/publicExperience.js?v=4.24.1.brand1";
 import { moderationReason } from "../lib/moderationCopy.js";
+import { getMemberAppeals, pendingMemberAppeals, keepPendingMemberAppeal, forgetPendingMemberAppeal } from "../lib/memberSafety.js";
 
-const APPEALABLE = new Set(["warning", "block", "review_rejected", "review_required"]);
-const retryingAppeals = new Set();
+const renders = new WeakMap();
+const sending = new Set();
 
 function decisionLabel(item) {
-  const content = { post:"Post", comment:"Comment" }[item.contentType] || "Contribution";
-  const outcome = {
-    warning:"needs an edit", block:"blocked", review_rejected:"review declined", review_required:"held for review",
-  }[item.eventType] || "moderated";
-  return `${content} ${outcome}`;
+  const content = {post:"Post",comment:"Comment"}[item.contentType] || "Contribution";
+  return `${content} ${{warning:"needs an edit",block:"blocked",review_rejected:"review declined",review_required:"held for review"}[item.eventType] || "moderated"}`;
 }
 
-function decisionContext(item, publicMode = true) {
+function decisionContext(item) {
   if (!item) return "";
-  const date = new Date(item.createdAt).toLocaleString(undefined, { dateStyle:"medium", timeStyle:"short" });
-  // Show the recorded reason and safe metadata, never the restricted original.
-  const decision = {
-    category:item.context?.category || item.category || item.originalCategory,
-    outcome:{warning:"warning",block:"block",review_required:"review",review_rejected:"review"}[item.eventType],
-  };
-  const reason = item.eventType === "review_rejected" ? "A moderator declined this contribution after review." : moderationReason(decision);
-  return `<h3 id="appeal-selected-heading">${escapeHtml(decisionLabel(item))}</h3>
-    <time datetime="${escapeHtml(item.createdAt)}">${escapeHtml(date)}</time>
-    <p><strong>Reason</strong> ${escapeHtml(publicMode ? reason : item.reason || "No reason was recorded.")}</p>
-    ${publicMode && item.reason ? `<details><summary>Decision details</summary><p>${escapeHtml(item.reason)}</p></details>` : ""}`;
+  const date = new Date(item.createdAt).toLocaleString(undefined,{dateStyle:"medium",timeStyle:"short"});
+  return `<h3 id="appeal-selected-heading">${escapeHtml(decisionLabel(item))}</h3><time datetime="${escapeHtml(item.createdAt)}">${escapeHtml(date)}</time><p><strong>Reason</strong> ${escapeHtml(moderationReason({category:item.category,outcome:{warning:"warning",block:"block",review_required:"review"}[item.eventType]}))}</p>`;
 }
 
-function statusCopy(status, publicMode = false) {
-  if (publicMode) return {
-    pending:"Your appeal was received. A moderator has not recorded a decision yet. Check this page again for the outcome.",
-    upheld:"The original decision stays in place. Read the review reason below.",
-    overturned:"The original decision was changed after review. An appeal does not automatically publish your original contribution.",
-    corrected:"The moderator changed the decision category. Read the review reason below.",
-  }[status] || "A review update is available.";
-  return {
-    pending:publicMode ? "A decision is pending." : "A moderator will review the original context and policy evidence.",
-    upheld:"The original moderation decision was upheld.",
-    overturned:"The moderator overturned the original decision.",
-    corrected:"The moderator changed the decision category.",
-  }[status] || status;
+function historyItem(item) {
+  const unconfirmed = item.durableStatus !== "stored";
+  const active = sending.has(item.id);
+  const badge = unconfirmed ? active ? "Sending" : "Delivery unconfirmed" : {pending:"Awaiting review",upheld:"Decision upheld",overturned:"Decision changed",corrected:"Category corrected"}[item.status] || "Review update";
+  const copy = unconfirmed ? "Delivery is not confirmed. Your statement is kept; retry with the same appeal."
+    : {pending:"Your appeal was received. Check this page again for the moderator’s decision.",upheld:"The original decision stays in place.",overturned:"The original decision was changed after review. An appeal does not automatically publish your original contribution.",corrected:"The moderator changed the decision category."}[item.status] || "A review update is available.";
+  return `<article data-appeal-id="${escapeHtml(item.id)}" tabindex="-1"><div><span class="badge ${unconfirmed || item.status === "pending" ? "badge-review" : item.status === "upheld" ? "badge-warn" : "badge-ok"}">${escapeHtml(badge)}</span><small>${timeAgo(item.createdAt)} ago</small></div><p>“${escapeHtml(item.statement)}”</p><b>${escapeHtml(copy)}</b><small class="appeal-durable" role="status">${unconfirmed ? "Not confirmed by the server" : "Delivery confirmed · saved with your account"}</small>${item.reason ? `<p><strong>Review reason</strong> ${escapeHtml(item.reason)}</p>` : ""}${unconfirmed ? `<button class="btn btn-ghost btn-sm" type="button" data-retry-appeal="${escapeHtml(item.id)}" ${active ? "disabled" : ""}>${active ? "Sending…" : "Retry delivery"}</button>` : ""}</article>`;
 }
 
-function appealHistory(item, state, user, publicMode) {
-  const adjudication = state.adjudications.find((row) => row.appealId === item.id);
-  const retrying = item.status === "pending" && retryingAppeals.has(item.id);
-  const retryable = canRetryAppeal(user, item);
-  const pending = item.status === "pending";
-  const inFlight = isAppealDeliveryInFlight(item);
-  const unconfirmed = item.durableStatus === "unavailable" || (item.durableStatus === "pending" && !inFlight);
-  const delivery = {
-    stored:"Delivery confirmed", unavailable:"Saved on this device. Delivery is not confirmed.",
-    pending:inFlight ? "Sending your appeal…" : "Saved on this device. Delivery is not confirmed.",
-  }[item.durableStatus] || "Example appeal";
-  const decision = pending && unconfirmed
-    ? "We haven’t confirmed that your appeal reached the moderation team. Choose Retry delivery; your statement is kept."
-    : pending && item.durableStatus === "pending"
-      ? "Waiting for delivery confirmation."
-      : statusCopy(item.status, publicMode);
-  const badge = pending && unconfirmed ? "Delivery unconfirmed"
-    : pending && item.durableStatus === "pending" ? "Sending"
-      : pending && item.durableStatus === "stored" ? "Awaiting review"
-        : ({upheld:"Decision upheld",overturned:"Decision changed",corrected:"Category corrected"}[item.status] || "Review update");
-  return `<article data-appeal-id="${escapeHtml(item.id)}">
-    <div><span class="badge ${pending ? "badge-review" : item.status === "upheld" ? "badge-warn" : "badge-ok"}">${escapeHtml(badge)}</span><small>${timeAgo(item.createdAt)} ago</small></div>
-    <p>“${escapeHtml(item.statement)}”</p><b>${escapeHtml(decision)}</b>
-    <small class="appeal-durable ${escapeHtml(item.durableStatus || "seeded")}" role="status">${escapeHtml(delivery)}</small>
-    ${retryable || retrying ? `<div><button class="btn btn-ghost btn-sm" type="button" data-retry-appeal="${escapeHtml(item.id)}" ${retrying ? "disabled" : ""}>${retrying ? "Retrying…" : "Retry delivery"}</button></div>` : ""}
-    ${adjudication ? `<small>${publicMode ? "Review" : "Moderator"} reason: ${escapeHtml(adjudication.notes)}</small>` : ""}
-  </article>`;
-}
-
-async function deliverAppeal(appeal, publicMode) {
-  try {
-    const receipt = await persistAppealOnServer({
-      appealId:appeal.id, receiptId:appeal.receiptId,
-      localEventId:appeal.moderationEventId, userId:appeal.userId, statement:appeal.statement,
-    });
-    retryingAppeals.delete(appeal.id);
-    markAppealDurability(appeal.id, "stored", receipt);
-    if (useCurrentUser().id === appeal.userId)
-      toast(receipt.status && receipt.status !== "pending" ? "Appeal delivery confirmed. A review decision is available." : publicMode ? "Appeal received for review" : "Appeal stored for human review");
-  } catch (_) {
-    retryingAppeals.delete(appeal.id);
-    markAppealDurability(appeal.id, "unavailable");
-    if (useCurrentUser().id === appeal.userId) toast("Your statement is saved on this device. Delivery is not confirmed. Choose Retry delivery.");
-  }
-}
-
-export function renderAppeals(outlet) {
+export async function renderAppeals(outlet) {
+  const token = {};
+  renders.set(outlet,token);
   if (!isServerAuthenticated()) {
     outlet.innerHTML = `<div class="appeals-wrap"><section class="product-access-card"><h1>Your appeals</h1><p>Sign in to view your moderation decisions and track your appeals.</p><a class="btn btn-teal" data-link href="/sign-in?next=appeals">Sign in</a></section></div>`;
     return;
   }
-  const user = useCurrentUser();
-  const state = getState();
-  const publicMode = isPublicExperience();
-  const appeals = state.appeals.filter((item) => item.userId === user.id).sort((a,b) => new Date(b.createdAt)-new Date(a.createdAt));
-  const pendingFor = new Set(appeals.filter((item) => item.status === "pending").map((item) => item.moderationEventId));
-  const events = state.moderationEvents.filter((item) => item.userId === user.id && APPEALABLE.has(item.eventType) && !pendingFor.has(item.id)).sort((a,b) => new Date(b.createdAt)-new Date(a.createdAt)).slice(0,12);
-  outlet.innerHTML = `<div class="appeals-wrap">
-    <section class="appeals-hero"><div><h1>Appeal a moderation decision</h1><p>${publicMode ? "Choose a decision and tell the moderator what context was missed." : "Tell a moderator what the first decision missed. The original audit event stays intact; any correction creates a linked adjudication and regression-learning item."}</p></div></section>
-    <div class="appeals-grid">
-      <section class="info-card"><h2 class="card-eyebrow">Eligible decisions</h2>${events.length ? `<form class="appeal-form" data-appeal-form>
-        <label class="field"><span>Decision</span><select name="eventId" aria-describedby="appeal-decision-help" required>${events.map((item) => `<option value="${escapeHtml(item.id)}">${escapeHtml(decisionLabel(item))} · ${timeAgo(item.createdAt)} ago</option>`).join("")}</select></label>
-        <p class="appeal-field-help" id="appeal-decision-help">The reason for your selected decision appears below.</p>
-        <section class="appeal-decision-context" data-appeal-context aria-labelledby="appeal-selected-heading" aria-live="polite" aria-atomic="true">${decisionContext(events[0], publicMode)}</section>
-        <label class="field"><span>What should the moderator know?</span><textarea name="statement" aria-describedby="appeal-statement-help" minlength="12" maxlength="600" rows="5" required placeholder="For example, were you quoting someone or describing the play?"></textarea></label>
-        <p class="appeal-field-help" id="appeal-statement-help">Use 12–600 characters to explain the context.</p>
-        <button class="btn btn-teal" type="submit">Submit appeal</button>
-      </form>` : `<div class="adm-empty">There are no new eligible decisions on this account.</div>`}</section>
-      <section class="info-card"><div class="card-eyebrow">My appeals</div><div class="appeal-history">${appeals.length ? appeals.map((item) => appealHistory(item, state, user, publicMode)).join("") : `<div class="adm-empty">No appeals submitted yet.</div>`}</div></section>
-    </div>
-    <div class="appeal-boundary"><b>${publicMode ? "Your right to human review" : "Appeals are a safety control"}</b><span>${publicMode ? "A member of the safety team considers your context and records the reason for the final decision." : "They catch context errors, reveal language gaps and prevent the policy from learning directly from raw user submissions. Only adjudicated corrections enter the regression backlog."}</span></div>
-  </div>`;
-  outlet.querySelector('[name="eventId"]')?.addEventListener("change", (event) => {
-    const selected = events.find((item) => item.id === event.target.value);
-    const context = outlet.querySelector("[data-appeal-context]");
-    if (context) context.innerHTML = decisionContext(selected, publicMode);
-  });
-  outlet.querySelector("[data-appeal-form]")?.addEventListener("submit", async (event) => {
-    event.preventDefault(); const data = new FormData(event.currentTarget);
-    const result = submitAppeal(useCurrentUser(), data.get("eventId"), data.get("statement"));
-    if (!result.ok) { toast(result.error); return; }
-    await deliverAppeal(result.appeal, publicMode);
-  });
-  outlet.querySelectorAll("[data-retry-appeal]").forEach((button) => button.addEventListener("click", async () => {
-    const appealId = button.dataset.retryAppeal;
-    if (retryingAppeals.has(appealId)) return;
-    retryingAppeals.add(appealId);
-    const result = beginAppealRetry(useCurrentUser(), appealId);
-    if (!result.ok) { retryingAppeals.delete(appealId); toast(result.error); return; }
-    await deliverAppeal(result.appeal, publicMode);
-  }));
+  const owner = useCurrentUser().id;
+  const current = () => renders.get(outlet) === token && outlet.isConnected !== false && isServerAuthenticated() && useCurrentUser().id === owner && window.location.pathname === "/appeals";
+  let data = {appeals:[],decisions:[]};
+  let pageError = "";
+  outlet.innerHTML = '<div class="appeals-wrap"><section class="info-card" role="status"><h1>Your appeals</h1><p>Loading your account’s moderation decisions and appeals…</p></section></div>';
+
+  const attempts = () => {
+    const receipts = new Set(data.decisions.map(item => item.receiptId));
+    const confirmed = new Set(data.appeals.map(item => item.receiptId));
+    const pending = pendingMemberAppeals(owner).filter(item => receipts.has(item.receiptId) && !confirmed.has(item.receiptId));
+    // Preserve receipt-backed undelivered attempts from the older preview. The
+    // server-owned receipt list, not a local fixture, establishes eligibility.
+    for (const item of getState().appeals || []) {
+      if (item.userId === owner && /^ap_/.test(item.id) && item.status === "pending" && item.durableStatus !== "stored" && receipts.has(item.receiptId) && !confirmed.has(item.receiptId) && !pending.some(row => row.receiptId === item.receiptId)) pending.push(item);
+    }
+    return pending;
+  };
+  const focusHistory = (id) => Array.from(outlet.querySelectorAll("[data-appeal-id]")).find(node => node.dataset.appealId === id)?.focus();
+
+  function paint() {
+    if (!current()) return;
+    const pending = attempts();
+    const used = new Set([...data.appeals,...pending].map(item => item.receiptId));
+    const events = data.decisions.filter(item => !used.has(item.receiptId));
+    const history = [...data.appeals,...pending].sort((a,b) => new Date(b.createdAt)-new Date(a.createdAt));
+    outlet.innerHTML = `<div class="appeals-wrap"><section class="appeals-hero"><div><h1>Appeal a moderation decision</h1><p>Choose a decision and tell the moderator what context was missed. Your history is private and saved with your account.</p></div></section><p class="form-error" role="alert" data-appeals-error ${pageError ? "" : "hidden"}>${escapeHtml(pageError)}</p><div class="appeals-grid"><section class="info-card"><h2 class="card-eyebrow">Eligible decisions</h2>${events.length ? `<form class="appeal-form" data-appeal-form><label class="field"><span>Decision</span><select name="eventId" aria-describedby="appeal-decision-help" required>${events.map(item => `<option value="${escapeHtml(item.id)}">${escapeHtml(decisionLabel(item))} · ${timeAgo(item.createdAt)} ago</option>`).join("")}</select></label><p class="appeal-field-help" id="appeal-decision-help">The reason for your selected decision appears below.</p><section class="appeal-decision-context" data-appeal-context aria-labelledby="appeal-selected-heading" aria-live="polite" aria-atomic="true">${decisionContext(events[0])}</section><label class="field"><span>What should the moderator know?</span><textarea name="statement" aria-describedby="appeal-statement-help" minlength="12" maxlength="600" rows="5" required placeholder="For example, were you quoting someone or describing the play?"></textarea></label><p class="appeal-field-help" id="appeal-statement-help">Use 12–600 characters to explain the context. This statement is private to you and the moderation team.</p><button class="btn btn-teal" type="submit">Submit appeal</button><p class="form-error" data-appeal-send-error role="alert" hidden></p></form>` : '<div class="adm-empty">There are no new eligible decisions on this account.</div>'}</section><section class="info-card"><div class="adm-head"><h2 class="card-eyebrow">My appeals</h2><button class="btn btn-ghost btn-sm" type="button" data-refresh-appeals>Refresh history</button></div><div class="appeal-history">${history.length ? history.map(historyItem).join("") : '<div class="adm-empty">No appeals submitted yet.</div>'}</div></section></div><div class="appeal-boundary"><b>Your right to human review</b><span>A member of the safety team considers your context and records a reason. A changed decision does not automatically publish the original contribution.</span></div></div>`;
+    outlet.querySelector('[name="eventId"]')?.addEventListener("change",event => {
+      const selected = events.find(item => item.id === event.target.value);
+      const context = outlet.querySelector("[data-appeal-context]");
+      if (context) context.innerHTML = decisionContext(selected);
+    });
+    outlet.querySelector("[data-refresh-appeals]")?.addEventListener("click",async event => {
+      event.currentTarget.disabled = true;
+      await refresh();
+    });
+    outlet.querySelector("[data-appeal-form]")?.addEventListener("submit",async event => {
+      event.preventDefault();
+      if (!current()) return;
+      const form = event.currentTarget;
+      const fields = new FormData(form);
+      const selected = events.find(item => item.id === fields.get("eventId"));
+      const statement = String(fields.get("statement") || "").trim();
+      if (!selected || statement.length < 12 || statement.length > 600) return;
+      if (attempts().some(item => item.receiptId === selected.receiptId)) { paint(); return; }
+      const attempt = {id:"ap_" + (globalThis.crypto?.randomUUID?.() || Date.now().toString(36) + Math.random().toString(36).slice(2)),userId:owner,receiptId:selected.receiptId,moderationEventId:selected.id,statement,createdAt:new Date().toISOString(),status:"pending",durableStatus:"unavailable"};
+      // Record identity before the request so response loss never creates a
+      // second appeal. No confirmed server history is copied into local state.
+      const persisted = keepPendingMemberAppeal(owner,attempt);
+      const button = form.querySelector('button[type="submit"]');
+      if (button) button.disabled = true;
+      await deliver(attempt,form.querySelector("[data-appeal-send-error]"),persisted);
+      if (button?.isConnected) button.disabled = false;
+    });
+    outlet.querySelectorAll("[data-retry-appeal]").forEach(button => button.addEventListener("click",async () => {
+      const item = attempts().find(row => row.id === button.dataset.retryAppeal);
+      if (!item || sending.has(item.id)) return;
+      button.disabled = true;
+      await deliver(item,outlet.querySelector("[data-appeals-error]"),keepPendingMemberAppeal(owner,item));
+      if (button.isConnected) button.disabled = false;
+    }));
+  }
+
+  async function deliver(attempt,errorNode,persisted) {
+    if (!current() || sending.has(attempt.id)) return;
+    sending.add(attempt.id);
+    try {
+      await persistAppealOnServer({appealId:attempt.id,receiptId:attempt.receiptId,localEventId:attempt.moderationEventId,userId:owner,statement:attempt.statement});
+      forgetPendingMemberAppeal(owner,attempt.id);
+      if (current()) { await refresh(); focusHistory(attempt.id); }
+    } catch (error) {
+      // Resolve a lost response or another-device duplicate against the server.
+      let reconciled = false;
+      try {
+        const latest = await getMemberAppeals();
+        if (current() && latest.appeals?.some(row => row.receiptId === attempt.receiptId)) {
+          forgetPendingMemberAppeal(owner,attempt.id);
+          data = latest; pageError = ""; paint(); focusHistory(latest.appeals.find(row => row.receiptId === attempt.receiptId).id); reconciled = true;
+        }
+      } catch { /* Keep the immutable attempt for Retry delivery. */ }
+      if (!reconciled && current()) {
+        const message = `Delivery is not confirmed. ${persisted ? "Your statement is saved on this device; choose Retry delivery." : "Your statement is kept in this tab. Keep this page open and retry; this browser could not save it for a reload."}`;
+        sending.delete(attempt.id);
+        pageError = message;
+        paint();
+        focusHistory(attempt.id);
+      }
+    } finally { sending.delete(attempt.id); }
+  }
+
+  async function refresh() {
+    try { const latest = await getMemberAppeals(); if (!current()) return; data = latest; pageError = ""; paint(); }
+    catch { if (!current()) return; pageError = "We couldn’t load your account’s appeal history. Choose Refresh history to try again. Nothing was submitted."; paint(); }
+  }
+  await refresh();
 }

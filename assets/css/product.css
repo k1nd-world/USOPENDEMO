@@ -329,17 +329,15 @@ body.public-experience-active {
     align-items: center;
     justify-content: space-between;
     gap: 12px;
-    min-height: 86px;
-    padding: 14px 18px;
+    min-height: 44px;
+    padding: 5px 11px;
     border-radius: 8px;
     background: linear-gradient(85deg, rgba(8,10,9,.91), rgba(8,10,9,.35)), url("../images/stadium.jpg") center 42% / cover;
     color: white;
     text-decoration: none;
   }
-  .room-feature-title small, .room-feature-title strong { display: block; }
-  .room-feature-title small { color: #ffd466; font-size: .8rem; font-weight: 650; }
-  .room-feature-title strong { font-size: 1.45rem; line-height: 1.2; letter-spacing: -.04em; }
-  .room-enter { border: 1px solid #e8eae4; background: rgba(8,10,9,.55); padding: 7px 12px; border-radius: 18px; font-size: .8rem; font-weight: 650; }
+  .feed-room-shortcut strong { font-size: .93rem; line-height: 1.25; }
+  .room-enter { color: #fff1c5; text-align: right; font-size: .75rem; font-weight: 650; }
   .product-feed .product-match-card { display: none; }
   .product-feed .post { padding: 15px; }
   .product-feed .post-head { flex-wrap: wrap; }
@@ -593,6 +591,26 @@ body.public-experience-active {
 .action-error p { margin: 0; }
 .action-error .btn { min-height: 44px; margin-top: 6px; }
 .action-error[hidden], .action-error [hidden] { display: none; }
+.public-experience-active .arena-fan-wrap .matchday-score-card { display: block; min-width: 0; padding: 12px; }
+.matchday-score-table { width: 100%; border-collapse: collapse; table-layout: fixed; color: #fff; font-variant-numeric: tabular-nums; }
+.matchday-score-table caption { padding-bottom: 9px; text-align: left; color: #dce0d7; font-size: .8rem; line-height: 1.4; }
+.matchday-score-table th, .matchday-score-table td { padding: 8px 4px; text-align: center; border-bottom: 1px solid rgba(255,255,255,.15); }
+.matchday-score-table thead th { font-size: .75rem; font-weight: 600; color: #dce0d7; line-height: 1.3; }
+.matchday-score-table th:first-child { width: 43%; padding-left: 0; text-align: left; }
+.matchday-score-table tbody th { font-size: .92rem; font-weight: 650; line-height: 1.4; overflow-wrap: anywhere; }
+.matchday-score-table tbody td { font-size: 1.05rem; font-weight: 750; }
+.matchday-score-table .matchday-score-current { background: rgba(255,203,57,.1); }
+.matchday-score-table td.matchday-score-current { color: var(--brand-accent); }
+.matchday-score-table small { display: block; margin-top: 3px; font-size: .72rem; color: inherit; }
+.matchday-score-fallback { margin: 0 0 5px; font-size: .88rem; line-height: 1.4; }
+.matchday-reaction-status { font-weight: 650; }
+.public-experience-active .arena-fan-wrap .matchday-reaction-detail { padding: 0 13px; margin: 0 0 12px; font-size: .9rem; line-height: 1.5; }
+@media (max-width: 720px) {
+  .public-experience-active .arena-fan-wrap .matchday-score-card { padding: 10px; }
+  .matchday-score-table th:first-child { width: 41%; }
+  .matchday-score-table th, .matchday-score-table td { padding: 7px 3px; }
+  .matchday-score-table tbody th { font-size: .88rem; }
+}
 .feed-first-visit { display: grid; gap: 6px; margin: 0 0 16px; padding: 12px 16px; border: 1px solid var(--line); border-left: 3px solid var(--brand-accent); border-radius: 9px; background: #fffdf4; }
 .feed-first-visit-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .feed-first-visit h2 { margin: 0; color: var(--brand-black); font-size: 1.1rem; line-height: 1.3; }
@@ -600,7 +618,7 @@ body.public-experience-active {
 .feed-first-visit-heading button { flex: none; min-height: 44px; color: var(--brand-black); }
 .feed-first-visit > a { display: inline-flex; align-items: center; justify-self: start; min-height: 44px; font-size: .9rem; }
 @media (max-width: 720px) {
-  .feed-first-visit { padding: 10px 12px; gap: 7px; }
+  .feed-first-visit { padding: 5px 12px; gap: 2px; margin-bottom: 12px; }
   .feed-first-visit-heading { gap: 8px; }
   .feed-first-visit h2 { font-size: 1.05rem; }
 }
@@ -687,7 +705,73 @@ body.public-experience-active {
 .report-dialog-saved dd { margin: 6px 0 0; }
 .product-feed .report-control { gap: 6px; min-width: 44px; padding-inline: 9px; }
 .product-feed .report-control.is-reported { width: auto; background: var(--brand-accent-tint); color: var(--brand-accent-ink); font-size: .8rem; font-weight: 650; }
+.post-metadata { display: flex; align-items: baseline; flex-wrap: wrap; gap: 2px 8px; }
+.post-date { position: relative; display: inline-block; }
+.post-date summary { list-style: none; cursor: pointer; text-decoration: underline dotted; text-underline-offset: 3px; }
+.post-date summary::-webkit-details-marker { display: none; }
+.post-date-full { position: absolute; z-index: 2; inset-block-start: 100%; inset-inline-start: 0; width: max-content; max-width: min(195px, 56vw); padding: 7px 9px; background: #fff; border: 1px solid #a9ae9f; border-radius: 5px; box-shadow: 0 3px 9px #1c211b25; }
+.social-action-error { margin: 4px 0 0; }
+.social-action-error[hidden] { display: none; }
 @media (max-width: 540px) {
   .report-dialog-context figure { grid-template-columns: 64px minmax(0, 1fr); gap: 9px; }
   .report-dialog-context img { width: 64px; height: 64px; }
+}
+
+/* Member identity leads; account tasks remain grouped below it. */
+.member-profile-page .member-profile-card {
+  position: relative;
+  padding-top: 88px;
+  display: grid;
+  grid-template-columns: 80px minmax(0, 1fr);
+  align-items: start;
+  column-gap: 18px;
+  row-gap: 16px;
+}
+.member-profile-page .member-profile-card > .avatar { width: 80px; height: 80px; }
+.member-profile-page .member-profile-card h1 { margin: 0 0 6px; font-size: clamp(1.9rem, 4vw, 2.4rem); line-height: 1.12; overflow-wrap: anywhere; }
+.member-profile-page .member-profile-bio { max-width: 58ch; font-size: 1rem; line-height: 1.55; overflow-wrap: anywhere; }
+.member-profile-page .member-profile-card .member-profile-meta { margin: 10px 0 0; color: var(--muted); font-size: .85rem; }
+.member-profile-page .member-profile-actions { grid-column: 2; display: flex; flex-wrap: wrap; gap: 10px; min-width: 0; }
+.member-profile-page .member-profile-actions .btn { min-height: 44px; white-space: normal; text-align: center; }
+.member-profile-page .profile-access-note { margin: 14px 2px 0; color: var(--muted); font-size: .95rem; line-height: 1.55; }
+.member-profile-page :is(.profile-account-activity, .profile-participation, .profile-recent-activity) { margin-top: 18px; min-width: 0; }
+.member-profile-page :is(.profile-account-activity, .profile-participation, .profile-recent-activity) > h2 { margin: 0 0 14px; font-size: 1.3rem; }
+.member-profile-page .profile-account-links { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.member-profile-page .profile-account-link { display: grid; align-content: start; gap: 6px; min-width: 0; padding: 15px; border: 1px solid var(--line); border-radius: 8px; text-decoration: none; overflow-wrap: anywhere; }
+.member-profile-page .profile-account-link strong { font-size: 1rem; }
+.member-profile-page .profile-account-link span { color: var(--muted); font-size: .9rem; line-height: 1.45; }
+.member-profile-page .profile-account-link:hover { background: var(--brand-accent-tint); border-color: var(--brand-accent-ink); }
+.member-profile-page .profile-account-tools { display: flex; flex-wrap: wrap; gap: 12px 18px; margin-top: 14px; }
+.member-profile-page .profile-account-tools a { display: inline-flex; align-items: center; min-height: 44px; }
+.member-profile-page .profile-invitation-secondary { margin-top: 18px; }
+.member-profile-page .profile-invitation-secondary > summary { display: list-item; min-height: 44px; padding: 10px 0; font-weight: 600; cursor: pointer; }
+.member-profile-page .profile-invitation-secondary > .info-card { margin-top: 10px; }
+@media (max-width: 540px) {
+  .member-profile-page .member-profile-card { grid-template-columns: 64px minmax(0, 1fr); gap: 12px 14px; padding: 48px 18px 20px; }
+  .member-profile-page .member-profile-card > .avatar { width: 64px; height: 64px; }
+  .member-profile-page .member-profile-card .who { padding-top: 20px; }
+  .member-profile-page .member-profile-actions { grid-column: 1 / -1; }
+  .member-profile-page .member-profile-actions .btn { flex: 1 1 130px; }
+  .member-profile-page .profile-account-links { grid-template-columns: minmax(0, 1fr); }
+}
+
+/* Staff invitation controls remain inside their own Admin panel. */
+.invitation-admin { min-width: 0; }
+.invitation-admin :is(label, .invitation-admin-create) { display: grid; gap: 8px; }
+.invitation-admin-create { max-width: 560px; margin-bottom: 20px; }
+.invitation-admin :is(select, input) { width: 100%; min-width: 0; min-height: 44px; padding: 10px 12px; border: 1px solid var(--line-strong); border-radius: 8px; background: #fff; color: var(--ink); font: inherit; }
+.invitation-admin .btn { min-height: 44px; }
+.invitation-admin-create > .btn { justify-self: start; }
+.invitation-admin-code[hidden] { display: none; }
+.invitation-admin-code { display: grid; gap: 12px; padding: 18px; margin-bottom: 24px; border: 1px solid var(--brand-accent-ink); border-radius: 10px; background: var(--brand-accent-tint); }
+.invitation-admin-code input { font-family: var(--font-mono); }
+.invitation-admin-code-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 10px 16px; }
+.invitation-admin-list { max-width: 100%; overflow-x: auto; }
+.invitation-admin-list table { width: 100%; min-width: 520px; border-collapse: collapse; }
+.invitation-admin-list :is(th, td) { padding: 12px 10px; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; font-size: .9rem; }
+.invitation-admin-list td small { display: block; margin-top: 5px; color: var(--muted); }
+.invitation-admin .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
+@media (max-width: 540px) {
+  .invitation-admin .adm-head { align-items: flex-start; flex-wrap: wrap; }
+  .invitation-admin-create > .btn, .invitation-admin-code-actions .btn { width: 100%; }
 }

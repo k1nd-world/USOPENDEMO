@@ -1,12 +1,13 @@
 import * as reportStore from "../store.js?v=4.24.1.brand1";
 import { openModal } from "./modal.js";
 import { escapeHtml } from "./util.js";
+import { getCachedMemberReport, sendMemberReport } from "./memberSafety.js";
 
 export const REPORT_REASONS = ["Personal abuse", "Hate or discrimination", "Threat or safety concern", "Spam or off-topic"];
 let dialogNumber = 0;
 
 export function savedReportFor(userId, targetType, targetId) {
-  return reportStore.getReportFor?.(userId, targetType, targetId) || null;
+  return getCachedMemberReport(userId, targetType, targetId);
 }
 
 export function reportExcerpt(value, limit = 180) {
@@ -40,18 +41,20 @@ export function openReportDialog({user, targetType, targetId, text = "", author 
   const currentContext = () => reportStore.isServerAuthenticated() && reportStore.useCurrentUser().id === user.id &&
     window.location.pathname + window.location.search + (window.location.hash || "") === route;
   const context = contextHtml({targetType, text, author, imageUrl, imageAlt});
-  const disclosure = '<p class="report-dialog-disclosure">This preview keeps reports in this browser on this device; they are not sent to the moderation team.</p>';
+  const disclosure = '<p class="report-dialog-disclosure">Your report is sent privately to the moderation team and saved with your account.</p>';
   const closeHook = () => { if (currentContext()) onClose?.(); };
 
   const showSaved = (report) => openModal({
-    title:"Report saved on this device",
+    title:"Report sent",
     bodyHtml:`<div class="report-dialog" data-report-dialog data-report-state="saved"><p class="report-dialog-status" role="status">Reported</p>${context}
-      <dl class="report-dialog-saved"><dt>Saved reason</dt><dd>${escapeHtml(report.reason)}</dd></dl>${disclosure}</div>`,
+      <dl class="report-dialog-saved"><dt>Your reason</dt><dd>${escapeHtml(report.reason)}</dd><dt>Review status</dt><dd>${escapeHtml({open:"Awaiting review",reviewed:"Reviewed",dismissed:"Dismissed"}[report.status] || "Received")}</dd>${report.resolutionReason ? `<dt>Review reason</dt><dd>${escapeHtml(report.resolutionReason)}</dd>` : ""}</dl>${disclosure}</div>`,
     buttons:[{label:"Close",class:"btn-primary"}], onClose:closeHook,
   });
 
   const existing = savedReportFor(user.id, targetType, targetId);
   if (existing) return showSaved(existing);
+  const legacy = reportStore.getReportFor?.(user.id, targetType, targetId);
+  const previousReason = REPORT_REASONS.includes(legacy?.reason) ? legacy.reason : null;
 
   const id = "report-choice-" + (++dialogNumber);
   let closed = false;
@@ -60,9 +63,10 @@ export function openReportDialog({user, targetType, targetId, text = "", author 
     title:`Report this ${targetType}`,
     bodyHtml:`<div class="report-dialog" data-report-dialog="${id}" data-report-state="choose">${context}${disclosure}
       <fieldset class="report-dialog-reasons" data-report-reasons><legend>Choose a reason</legend>
-        ${REPORT_REASONS.map((reason, index) => `<label class="report-dialog-reason" for="${id}-${index}"><input id="${id}-${index}" type="radio" name="${id}" value="${escapeHtml(reason)}"><span>${escapeHtml(reason)}</span></label>`).join("")}
+        ${REPORT_REASONS.map((reason, index) => `<label class="report-dialog-reason" for="${id}-${index}"><input id="${id}-${index}" type="radio" name="${id}" value="${escapeHtml(reason)}"${reason === previousReason ? " checked" : ""}><span>${escapeHtml(reason)}</span></label>`).join("")}
       </fieldset><p class="form-error" data-report-error id="${id}-error" role="alert" hidden></p>
-      <p>Choose Confirm report to save your selected reason on this device.</p></div>`,
+      ${previousReason ? '<p>Your earlier reason was saved only on this device. It has not been sent to the moderation team.</p>' : ""}
+      <p>Choose Confirm report to send your selected reason to the moderation team.</p></div>`,
     buttons:[
       {label:"Confirm report",class:"btn-primary",closeAfter:false,onClick:async (button) => {
         if (saving) return false;
@@ -79,17 +83,17 @@ export function openReportDialog({user, targetType, targetId, text = "", author 
         }
         if (error) { error.hidden = true; error.textContent = ""; }
         saving = true;
-        button.textContent = "Saving on this device…";
+        button.textContent = "Sending report…";
         let result;
         try {
-          result = await reportStore.addReport(user, targetType, targetId, selected);
-        } catch {
-          result = {ok:false};
+          result = await sendMemberReport(user.id, {targetType,targetId,reason:selected});
+        } catch (error) {
+          result = {ok:false,error:error?.message === "This contribution is no longer available to report." ? "This contribution is no longer available to report. Close this message and refresh the feed." : null};
         }
         button.textContent = "Confirm report";
-        if (!result.ok || !result.report || !result.persisted) {
+        if (!result.ok || !result.report || result.durable !== true) {
           saving = false;
-          showError(result.error || "We couldn’t save this report on this device. Your selected reason is kept. Try again.");
+          showError(result.error || "We couldn’t confirm delivery of this report. Your selected reason is kept. Try again.");
           return false;
         }
         const wasClosed = closed;

@@ -7,6 +7,7 @@ import {
 import { escapeHtml } from "../lib/util.js";
 import { sealSvg, toast } from "../lib/ui.js";
 import { isPublicExperience } from "../lib/publicExperience.js?v=4.24.1.brand1";
+import { PERSONAL_PILOT_ACCESS, PERSONAL_PUBLISHER_ACCESS, personalPilotHref } from "../lib/personalParticipation.js";
 
 // Local wizard position (0..4 = steps; 5 = outcome chooser). Not persisted.
 let wizardStep = 0;
@@ -25,10 +26,10 @@ function paint(outlet) {
   const user = useCurrentUser();
   if (user.personalProfile) {
     outlet.innerHTML = `<section class="product-access-card"><span class="eyebrow">Account access</span>
-      <h1>Your profile has browsing access</h1>
-      <p>You can browse the feed, follow people and like posts. Commenting and posting are limited to designated preview accounts.</p>
-      <p>Verification is simulated on the supplied sample accounts.</p>
-      <div class="row gap-12 wrap"><a class="btn btn-teal" data-link href="/feed">Browse the feed</a>
+      <h1>Your pilot conversation access</h1>
+      <p>${escapeHtml(user.canPost ? PERSONAL_PUBLISHER_ACCESS : PERSONAL_PILOT_ACCESS)}</p>
+      <p>Your invitation enables pilot comments; it does not verify your identity.</p>
+      <div class="row gap-12 wrap"><a class="btn btn-teal" data-link href="${escapeHtml(personalPilotHref())}">Open a pilot conversation</a>
       <a class="btn btn-ghost" data-link href="/profile">View my profile</a></div></section>`;
     return;
   }
@@ -66,7 +67,7 @@ function publicVerificationStart() {
     <div class="big-seal">${sealSvg(64)}</div>
     <span class="status-pill">Unverified</span>
     <h2>Browse the feed</h2>
-    <p class="status-line">You can read posts with this account. Posting and commenting require the appropriate preview role.</p>
+    <p class="status-line">This account can browse. Invited personal profiles can comment in designated pilot conversations; starting posts requires a supplied preview posting role.</p>
     <div class="result-cta"><a class="btn btn-teal" data-link href="/feed">Return to the feed</a></div>
   </div>`;
 }

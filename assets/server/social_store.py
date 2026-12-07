@@ -1,0 +1,99 @@
+from evidence_store import now_iso
+
+
+class SocialStore:
+    def __init__(self, platform):
+        self.platform = platform
+        seed = platform.seed
+        with platform.lock, platform.connect() as db:
+            db.executescript("""
+                CREATE TABLE IF NOT EXISTS social_likes (
+                    actor TEXT NOT NULL REFERENCES platform_users(user_id),
+                    target TEXT NOT NULL REFERENCES platform_posts(content_id),
+                    active INTEGER NOT NULL,
+                    PRIMARY KEY(actor, target)
+                );
+                CREATE INDEX IF NOT EXISTS idx_social_likes_target ON social_likes(target, active);
+                CREATE TABLE IF NOT EXISTS social_follows (
+                    actor TEXT NOT NULL REFERENCES platform_users(user_id),
+                    target TEXT NOT NULL REFERENCES platform_users(user_id),
+                    active INTEGER NOT NULL,
+                    PRIMARY KEY(actor, target)
+                );
+                CREATE INDEX IF NOT EXISTS idx_social_follows_target ON social_follows(target, active);
+                CREATE TABLE IF NOT EXISTS social_state (
+                    id INTEGER PRIMARY KEY CHECK(id=1), revision INTEGER NOT NULL, seeded_at TEXT NOT NULL
+                );
+            """)
+            initial = db.execute("INSERT OR IGNORE INTO social_state VALUES (1, 0, ?)", (now_iso(),)).rowcount
+            if initial:
+                for actor, target in seed.get("sampleLikes", []):
+                    self._write(db, "like", actor, target, True, import_only=True)
+                for actor, target in seed.get("sampleFollows", []):
+                    self._write(db, "follow", actor, target, True, import_only=True)
+
+    @staticmethod
+    def _target_exists(db, kind, actor, target):
+        if not isinstance(target, str) or not target or len(target) > 160:
+            return False
+        if kind == "like":
+            return db.execute("""SELECT 1 FROM platform_posts p JOIN platform_users u ON u.user_id=p.author_id
+                WHERE p.content_id=? AND p.moderation_status<>'removed' AND u.active=1""", (target,)).fetchone() is not None
+        return actor != target and db.execute("SELECT 1 FROM platform_users WHERE user_id=? AND active=1", (target,)).fetchone() is not None
+
+    @staticmethod
+    def _write(db, kind, actor, target, active, *, import_only=False):
+        table = {"like": "social_likes", "follow": "social_follows"}[kind]
+        # Keep explicit off states so an older browser cannot restore them on import.
+        update = "DO NOTHING" if import_only else f"DO UPDATE SET active=excluded.active WHERE {table}.active<>excluded.active"
+        return db.execute(f"INSERT INTO {table} VALUES (?,?,?) ON CONFLICT(actor,target) {update}", (actor, target, int(active))).rowcount
+
+    def snapshot(self, actor=None):
+        with self.platform.lock, self.platform.connect() as db:
+            return self._snapshot(db, actor)
+
+    @staticmethod
+    def _snapshot(db, actor):
+        revision = db.execute("SELECT revision FROM social_state WHERE id=1").fetchone()[0]
+        return {
+            "viewerId": actor,
+            "revision": revision,
+            "likedPostIds": [row[0] for row in db.execute("""SELECT l.target FROM social_likes l
+                JOIN platform_posts p ON p.content_id=l.target JOIN platform_users u ON u.user_id=p.author_id
+                WHERE l.actor=? AND l.active=1 AND p.moderation_status<>'removed' AND u.active=1""", (actor,))] if actor else [],
+            "likeCounts": dict(db.execute("""SELECT l.target, COUNT(*) FROM social_likes l
+                JOIN platform_posts p ON p.content_id=l.target JOIN platform_users u ON u.user_id=l.actor
+                WHERE l.active=1 AND p.moderation_status<>'removed' AND u.active=1 GROUP BY l.target""").fetchall()),
+            "follows": [{"followerId": row[0], "targetId": row[1]} for row in db.execute("""SELECT f.actor, f.target FROM social_follows f
+                JOIN platform_users source ON source.user_id=f.actor JOIN platform_users target ON target.user_id=f.target
+                WHERE f.active=1 AND source.active=1 AND target.active=1""")],
+        }
+
+    def set_preference(self, actor, payload):
+        if not isinstance(payload, dict):
+            raise ValueError("Choose a valid social action.")
+        kind, target, active = payload.get("kind"), payload.get("targetId"), payload.get("active")
+        if kind not in ("like", "follow") or type(active) is not bool:
+            raise ValueError("Choose a valid social action.")
+        with self.platform.lock, self.platform.connect() as db:
+            if not self._target_exists(db, kind, actor, target):
+                raise ValueError("This post or profile is no longer available for that action.")
+            if self._write(db, kind, actor, target, active):
+                db.execute("UPDATE social_state SET revision=revision+1 WHERE id=1")
+            return self._snapshot(db, actor)
+
+    def import_preferences(self, actor, payload):
+        if not isinstance(payload, dict):
+            raise ValueError("Choose valid saved preferences.")
+        liked, followed = payload.get("likedPostIds"), payload.get("followedProfileIds")
+        if not all(isinstance(ids, list) and len(ids) <= 1000 for ids in (liked, followed)):
+            raise ValueError("Choose valid saved preferences.")
+        with self.platform.lock, self.platform.connect() as db:
+            changed = 0
+            for kind, targets in (("like", liked), ("follow", followed)):
+                for target in targets:
+                    if self._target_exists(db, kind, actor, target):
+                        changed += self._write(db, kind, actor, target, True, import_only=True)
+            if changed:
+                db.execute("UPDATE social_state SET revision=revision+1 WHERE id=1")
+            return self._snapshot(db, actor)

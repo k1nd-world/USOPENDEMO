@@ -22,7 +22,7 @@ export function renderAbout(outlet) {
       </section>
       <section>
         <div class="sec-head"><h2>Who can take part?</h2></div>
-        <p>Anyone can browse. A personal profile invitation lets you follow people and like posts. Commenting and posting are limited to designated preview accounts. Verification is simulated.</p>
+        <p>Anyone can browse. Invited profiles can follow people, like posts and join designated pilot conversations. Publisher invitations also allow new posts. Verification on supplied preview accounts is simulated.</p>
         <p><a class="text-link" data-link href="/verify">See verification details</a></p>
       </section>
       <section>

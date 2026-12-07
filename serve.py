@@ -24,6 +24,11 @@ from live_match_room import LiveMatchRoom
 from live_audience_arena import LiveAudienceArena, ArenaRateLimited, ARENA_ID
 from tournament_operations import TournamentOperations
 from platform_store import PlatformStore
+from member_safety import MemberSafetyStore
+from moderator_access import staff_password_required
+from pilot_participation import pilot_participation_config
+from post_attachment import MAX_IMAGE_BYTES, POST_JSON_LIMIT, validate_image_bytes, validate_post_attachment
+from social_store import SocialStore
 from submission_store import SubmissionStore
 from pilot_operations import PilotOperations
 from model_ensemble import ModelEnsemble
@@ -43,6 +48,8 @@ os.chdir(ROOT)
 POLICY = PolicyEngine()
 EVIDENCE = EvidenceStore(ROOT)
 PLATFORM = PlatformStore(ROOT, EVIDENCE)
+SOCIAL = SocialStore(PLATFORM)
+MEMBER_SAFETY = MemberSafetyStore(PLATFORM, EVIDENCE)
 SUBMISSIONS = SubmissionStore(PLATFORM, EVIDENCE)
 CONTEXT = ContextualAdapter()
 SAFETY = UniversalSafetyEngine(POLICY, CONTEXT)
@@ -59,12 +66,12 @@ MATCH_ROOM = LiveMatchRoom(EVIDENCE, SAFETY)
 AUDIENCE_ARENA = LiveAudienceArena(EVIDENCE, SAFETY)
 TOURNAMENT = TournamentOperations(EVIDENCE, AUDIENCE_ARENA, STARTUP_GATE, ROOT)
 JSON_LIMIT = 512 * 1024
-SUBMISSION_JSON_LIMIT = 2 * 1024 * 1024 + 64 * 1024
-IMAGE_LIMIT = 8 * 1024 * 1024
 COOKIE_NAME = "k1nd_session"
 ARENA_COOKIE_NAME = "k1nd_arena_session"
-APP_MODULE_PREFIX = "/assets/december-2026-r9/js/"
+APP_MODULE_PREFIX = "/assets/december-2026-r11/js/"
 PREVIOUS_APP_MODULE_PREFIXES = (
+    "/assets/december-2026-r10/js/",
+    "/assets/december-2026-r9/js/",
     "/assets/december-2026-r8/js/",
     "/assets/december-2026-r7/js/",
     "/assets/december-2026-r6/js/", "/assets/december-2026-r5/js/", "/assets/december-2026-r4/js/",
@@ -177,8 +184,10 @@ class SPAHandler(SimpleHTTPRequestHandler):
         content_type = self.headers.get("Content-Type", "")
         length = int(self.headers.get("Content-Length", "0") or 0)
         if not content_type.startswith("application/json"):
+            self.close_connection = True
             raise ValueError("Content-Type must be application/json")
         if length <= 0 or length > limit:
+            self.close_connection = True
             raise ValueError("JSON body is empty or too large")
         return json.loads(self.rfile.read(length).decode("utf-8"))
 
@@ -235,6 +244,13 @@ class SPAHandler(SimpleHTTPRequestHandler):
             if clean == "/api/auth/logout": return self.handle_logout()
             if clean == "/api/profile/create": return self.handle_profile_create()
             if clean == "/api/profile/save": return self.handle_profile_save()
+            if clean == "/api/profile/invitations":
+                admin = self.require_admin(csrf=True)["user"]
+                return self.send_json(201, {"ok": True, **PLATFORM.issue_profile_invitation(admin, self.read_json())})
+            if clean in {"/api/social/preferences", "/api/social/import"}:
+                actor = self.require_session()["user"]["id"]
+                update = SOCIAL.import_preferences if clean.endswith("/import") else SOCIAL.set_preference
+                return self.send_json(200, {"ok": True, "social": update(actor, self.read_json())})
             if clean == "/api/media/analyze": return self.handle_media()
             if clean == "/api/moderation/enforce": return self.handle_enforce()
             if clean == "/api/publications/commit": return self.handle_publication()
@@ -242,6 +258,14 @@ class SPAHandler(SimpleHTTPRequestHandler):
             if clean == "/api/submissions/resolve": return self.handle_submission_resolution()
             if clean == "/api/appeals": return self.handle_appeal()
             if clean == "/api/appeals/adjudicate": return self.handle_adjudication()
+            if clean == "/api/reports":
+                user = self.require_session()["user"]
+                result = MEMBER_SAFETY.submit_report(user, self.read_json())
+                return self.send_json(200 if result["alreadyReported"] else 201, {"ok": True, "durable": True, **result})
+            if clean == "/api/reports/resolve":
+                admin = self.require_admin(csrf=True)["user"]
+                result = MEMBER_SAFETY.resolve_report(admin, self.read_json(), SAFETY.classify)
+                return self.send_json(200, {"ok": True, "durable": True, **result})
             if clean == "/api/cases/update": return self.handle_case_update()
             if clean == "/api/incidents/update": return self.handle_incident_update()
             if clean == "/api/partner-notifications/authorize": return self.handle_partner_authorization()
@@ -296,7 +320,9 @@ class SPAHandler(SimpleHTTPRequestHandler):
 
     def send_session(self, session, status=200):
         cookie = self.session_cookie(COOKIE_NAME, session["token"], 28800)
-        return self.send_json(status, {"ok": True, "authenticated": True, "user": session["user"], "csrfToken": session["csrfToken"], "expiresAt": session["expiresAt"]}, {"Set-Cookie": cookie})
+        user = session["user"]
+        return self.send_json(status, {"ok": True, "authenticated": True, "user": user, "csrfToken": session["csrfToken"], "expiresAt": session["expiresAt"],
+                                       "social": SOCIAL.snapshot(user["id"]), "myReports": MEMBER_SAFETY.reports_for(user)}, {"Set-Cookie": cookie})
 
     def handle_profile_create(self):
         previous = self.current_session()
@@ -321,7 +347,7 @@ class SPAHandler(SimpleHTTPRequestHandler):
             self.read_json()
         self.require_session(csrf=True)
         PLATFORM.revoke_session(self.raw_session_token())
-        return self.send_json(200, {"ok": True, "authenticated": False}, {"Set-Cookie": self.session_cookie(COOKIE_NAME, "", 0)})
+        return self.send_json(200, {"ok": True, "authenticated": False, "social": SOCIAL.snapshot()}, {"Set-Cookie": self.session_cookie(COOKIE_NAME, "", 0)})
 
     def handle_enforce(self):
         session = self.require_session(csrf=True)
@@ -330,9 +356,11 @@ class SPAHandler(SimpleHTTPRequestHandler):
         content_type = str(payload.get("contentType") or "")
         if content_type not in {"post", "comment"}:
             raise ValueError("Content type must be post or comment.")
+        context = payload.get("context") if isinstance(payload.get("context"), dict) else {}
+        PLATFORM.validate_member_participation(user, content_type, context)
         if content_type == "post" and not user.get("canPost"):
             raise Forbidden("This account does not have trusted-poster permission.")
-        if content_type == "comment" and user.get("role") == "observer":
+        if content_type == "comment" and user.get("role") == "observer" and not user.get("personalProfile"):
             raise Forbidden("Only verified participants can comment.")
         text = str(payload.get("text", "")).strip()
         if not text or len(text) > 5000:
@@ -364,7 +392,6 @@ class SPAHandler(SimpleHTTPRequestHandler):
             media_outcome, media_reason = "clean", f"Known local asset manifest verified: {known_asset}"
         else:
             media_outcome, media_reason = "clean", "No uploaded media attached"
-        context = payload.get("context") if isinstance(payload.get("context"), dict) else {}
         target_id = context.get("targetUserId")
         prior = EVIDENCE.prior_targeted_interventions(user["id"], target_id)
         base_final = strongest_outcome(client_outcome, server["outcome"], media_outcome)
@@ -385,6 +412,8 @@ class SPAHandler(SimpleHTTPRequestHandler):
             "matchedRuleIds": server["matchedRuleIds"], "mediaSha256": media_sha, "targetUserId": target_id,
         }
         receipt = EVIDENCE.record_decision(row)
+        if content_type == "comment" and user.get("personalProfile"):
+            PLATFORM.bind_personal_comment_receipt(receipt["receiptId"], context)
         case_id = PLATFORM.create_case(receipt, context)
         operations = PILOT.after_decision(receipt, context, case_id)
         event_command = EVENT.after_decision(receipt, context, operations, text)
@@ -419,18 +448,18 @@ class SPAHandler(SimpleHTTPRequestHandler):
 
     def handle_media(self):
         session = self.require_session(csrf=True)
-        if session["user"].get("role") == "observer":
+        if session["user"].get("role") == "observer" and not session["user"].get("canPost"):
             raise Forbidden("Only verified participants can submit media.")
         content_type = self.headers.get("Content-Type", "")
         length = int(self.headers.get("Content-Length", "0") or 0)
         if not content_type.startswith("image/"):
+            self.close_connection = True
             return self.send_json(415, {"ok": False, "error": "Only image uploads are accepted"})
-        if length <= 0 or length > IMAGE_LIMIT:
-            return self.send_json(413, {"ok": False, "error": "Image must be between 1 byte and 8 MB"})
+        if length <= 0 or length > MAX_IMAGE_BYTES:
+            self.close_connection = True
+            return self.send_json(413, {"ok": False, "error": "Choose an image up to 1.5 MB."})
         data = self.rfile.read(length)
-        magic_ok = data.startswith(b"\xff\xd8\xff") or data.startswith(b"\x89PNG\r\n\x1a\n") or data.startswith((b"GIF87a", b"GIF89a")) or (len(data) > 12 and data[:4] == b"RIFF" and data[8:12] == b"WEBP")
-        if not magic_ok:
-            return self.send_json(400, {"ok": False, "error": "The upload is not a supported image file"})
+        content_type = validate_image_bytes(data, content_type)
         suffixes = {"image/jpeg": ".jpg", "image/png": ".png", "image/webp": ".webp", "image/gif": ".gif"}
         suffix = suffixes.get(content_type.split(";", 1)[0], ".img")
         temp_path = None
@@ -485,15 +514,18 @@ class SPAHandler(SimpleHTTPRequestHandler):
 
     def handle_publication(self):
         session = self.require_session(csrf=True)
-        payload = self.read_json()
+        payload = self.read_json(limit=POST_JSON_LIMIT)
+        if not isinstance(payload, dict):
+            raise ValueError("Provide a publication and its moderation receipt.")
         user = session["user"]
         text = str(payload.get("text", ""))
         content_type = str(payload.get("contentType") or "")
         if not text or len(text) > 5000:
             raise ValueError("Publication text must contain between 1 and 5000 characters")
+        PLATFORM.validate_member_participation(user, content_type, payload.get("metadata"), payload.get("receiptId") or "")
         if content_type == "post" and not user.get("canPost"):
             raise Forbidden("This account does not have trusted-poster permission.")
-        if content_type == "comment" and user.get("role") == "observer":
+        if content_type == "comment" and user.get("role") == "observer" and not user.get("personalProfile"):
             raise Forbidden("Only verified participants can comment.")
         # A clean receipt may predate the current publication rule.
         if content_type in {"post", "comment"} and is_demo_betting_disclosure(text):
@@ -505,6 +537,15 @@ class SPAHandler(SimpleHTTPRequestHandler):
             posting_block = public_posting_block(text)
             if posting_block:
                 raise ValueError(posting_block[1])
+        if content_type == "post":
+            metadata = payload.get("metadata", {})
+            receipt = EVIDENCE.get_decision(payload.get("receiptId")) if payload.get("receiptId") else None
+            attachment = validate_post_attachment(metadata, receipt, EVIDENCE.get_media)
+            if attachment["imageAlt"]:
+                validate_public_emoji(attachment["imageAlt"])
+                if SAFETY.classify(attachment["imageAlt"])["outcome"] != "clean":
+                    raise ValueError("Please revise the photo description.")
+            payload["metadata"] = {**metadata, **attachment}
         ledger = EVIDENCE.record_publication({**payload, "userId": user["id"], "contentType": content_type})
         content = PLATFORM.create_publication(ledger["publicationId"], payload.get("receiptId"), user, content_type, text, payload.get("metadata"))
         return self.send_json(201, {"ok": True, "authorized": True, "durable": True, **ledger, "content": content, "authenticatedUserId": user["id"]})
@@ -513,7 +554,7 @@ class SPAHandler(SimpleHTTPRequestHandler):
         session = self.require_session(csrf=True)
         if not session["user"].get("canPost"):
             raise Forbidden("This account does not have posting permission.")
-        payload = self.read_json(limit=SUBMISSION_JSON_LIMIT)
+        payload = self.read_json(limit=POST_JSON_LIMIT)
         if not isinstance(payload, dict):
             raise ValueError("Provide the post and its moderation receipt.")
         submission, created = SUBMISSIONS.submit(session["user"], payload, SAFETY.classify)
@@ -535,25 +576,12 @@ class SPAHandler(SimpleHTTPRequestHandler):
 
     def handle_appeal(self):
         session = self.require_session(csrf=True)
-        payload = self.read_json()
-        statement = str(payload.get("statement", "")).strip()[:600]
-        if len(statement) < 12:
-            raise ValueError("Appeal statement is too short")
-        receipt_id = payload.get("receiptId")
-        decision = EVIDENCE.get_decision(receipt_id) if receipt_id else None
-        if decision and decision["user_id"] != session["user"]["id"]:
-            raise Forbidden("An appeal can only reference your own moderation receipt.")
-        result = EVIDENCE.record_appeal({**payload, "userId": session["user"]["id"], "statement": statement})
+        result = MEMBER_SAFETY.submit_appeal(session["user"], self.read_json())
         return self.send_json(200 if result["idempotent"] else 201, {"ok": True, "durable": True, **result})
 
     def handle_adjudication(self):
         session = self.require_admin(csrf=True)
-        payload = self.read_json()
-        if payload.get("decision") not in {"upheld", "overturned", "corrected"}:
-            raise ValueError("Unknown adjudication decision")
-        if len(str(payload.get("notes", "")).strip()) < 8:
-            raise ValueError("Adjudication reason is required")
-        result = EVIDENCE.record_adjudication({**payload, "moderatorId": session["user"]["id"]})
+        result = MEMBER_SAFETY.adjudicate(session["user"], self.read_json(), SAFETY.classify)
         return self.send_json(200, {"ok": True, "durable": True, **result})
 
     def handle_case_update(self):
@@ -823,7 +851,27 @@ class SPAHandler(SimpleHTTPRequestHandler):
                 return self.send_json(200, {"ok": True, "authenticated": bool(session), "user": session["user"] if session else None, "csrfToken": session["csrfToken"] if session else None, "expiresAt": session["expiresAt"] if session else None})
             if clean == "/api/platform/bootstrap":
                 session = self.current_session()
-                return self.send_json(200, {"ok": True, "profiles": PLATFORM.list_profiles(), **PLATFORM.feed(), "session": {"authenticated": bool(session), "user": session["user"] if session else None, "csrfToken": session["csrfToken"] if session else None, "expiresAt": session["expiresAt"] if session else None}})
+                user = session["user"] if session else None
+                return self.send_json(200, {"ok": True, "profiles": PLATFORM.list_profiles(), **PLATFORM.feed(),
+                    "participation": pilot_participation_config(), "social": SOCIAL.snapshot(user["id"] if user else None),
+                    "staffPasswordRequired": staff_password_required(),
+                    "myReports": MEMBER_SAFETY.reports_for(user) if user else [],
+                    "session": {"authenticated": bool(session), "user": user, "csrfToken": session["csrfToken"] if session else None, "expiresAt": session["expiresAt"] if session else None}})
+            if clean == "/api/profile/invitations":
+                admin = self.require_admin()["user"]
+                return self.send_json(200, {"ok": True, "invitations": PLATFORM.recent_profile_invitations(admin)})
+            if clean == "/api/appeals/history":
+                user = self.require_session(csrf=False)["user"]
+                return self.send_json(200, {"ok": True, **MEMBER_SAFETY.appeal_history(user)})
+            if clean == "/api/appeals/review":
+                admin = self.require_admin()["user"]
+                return self.send_json(200, {"ok": True, "appeals": MEMBER_SAFETY.appeal_queue(admin)})
+            if clean == "/api/reports":
+                user = self.require_session(csrf=False)["user"]
+                return self.send_json(200, {"ok": True, "reports": MEMBER_SAFETY.reports_for(user)})
+            if clean == "/api/reports/review":
+                admin = self.require_admin()["user"]
+                return self.send_json(200, {"ok": True, "reports": MEMBER_SAFETY.report_queue(admin)})
             if clean == "/api/submissions":
                 session = self.require_session(csrf=False)
                 return self.send_json(200, {"ok": True, "submissions": SUBMISSIONS.mine(session["user"])})

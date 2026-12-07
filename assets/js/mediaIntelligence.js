@@ -1,5 +1,6 @@
 import { moderateContent } from "./moderation.js?v=4.24.1.brand1";
 import { getCsrfToken } from "./serverPlatform.js?v=4.24.1.brand1";
+import { validatePhotoFile, PhotoAttachmentError } from "./lib/photoAttachment.js";
 
 const RANK = { clean:0, warning:1, review:2, block:3 };
 
@@ -81,6 +82,7 @@ export function combineMediaEvidence(evidence = {}, caption = "", context = {}) 
 export async function analyseUploadedMedia(file, caption = "", context = {}) {
   if (!file) return null;
   try {
+    validatePhotoFile(file);
     const response = await fetch("/api/media/analyze", {
       method:"POST",
       credentials:"same-origin",
@@ -88,9 +90,13 @@ export async function analyseUploadedMedia(file, caption = "", context = {}) {
       body:file,
     });
     const evidence = await response.json();
-    if (!response.ok || !evidence.ok) throw new Error(evidence.error || "Media analysis failed");
+    if (!response.ok || !evidence.ok) {
+      if ([400, 413, 415].includes(response.status)) throw new PhotoAttachmentError(evidence.error || "Choose a PNG, JPEG, WebP or GIF image up to 1.5 MB.");
+      throw new Error(evidence.error || "Media analysis failed");
+    }
     return combineMediaEvidence(evidence, caption, context);
   } catch (error) {
+    if (error instanceof PhotoAttachmentError) throw error;
     return {
       outcome:"review", category:"media_service_unavailable",
       reason:"Media evidence service is unavailable, so the post is held rather than guessed safe",

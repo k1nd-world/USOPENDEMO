@@ -1,15 +1,16 @@
 // node --experimental-test-module-mocks --test tools/create_inline_errors_test.mjs
 import assert from "node:assert/strict";
 import { afterEach, beforeEach, mock, test } from "node:test";
+import { PHOTO_ACCEPT, validatePhotoFile, PhotoAttachmentError } from "../assets/js/lib/photoAttachment.js";
 
 const pages = new URL("../assets/js/pages/", import.meta.url);
 const stub = (path, exports) => mock.module(new URL(path, pages), { exports });
 const user = { id:"fictional-author", displayName:"Fictional Author", avatarUrl:"" };
 let renderCreate, root, outlet, moderate, saved, calls, toasts, destination, sequence = 0;
-let drafts, revisionSequence, storageStatus, currentUser, readers;
+let drafts, revisionSequence, storageStatus, currentUser, readers, photoPrepare, photoBind, publications;
 stub("../store.js?v=4.24.1.brand1", {
   useCurrentUser:() => currentUser, canPublish:() => true, canComment:() => true, isServerAuthenticated:() => true,
-  addPost:() => saved,
+  addPost:(...args) => {publications.push(args);return saved;},
 });
 stub("../lib/moderationFlow.js?v=4.24.1.brand1", { submitWithModeration:async value => { calls.push(value); await moderate(value); } });
 stub("../lib/liveGuard.js?v=4.24.1.brand1", { attachLiveSafetyGuard:(input, options) => { input.safeInput = options.onSafeInput; }, getLiveGuardIncident:() => null });
@@ -33,6 +34,10 @@ stub("../lib/photos.js", {
   analysePhoto:() => ({ outcome:"clean" }),
 });
 stub("../mediaIntelligence.js?v=4.24.1.brand1", { analyseUploadedMedia:async () => ({ outcome:"clean" }) });
+stub("../lib/photoAttachment.js", {
+  PHOTO_ACCEPT, validatePhotoFile, PhotoAttachmentError,
+  prepareUploadedPhoto:upload => photoPrepare(upload), bindPhotoEvidence:(photo,analysis) => photoBind(photo,analysis),
+});
 
 class Node {
   constructor() { this.value = ""; this.files = []; this.attrs = new Map(); this.events = new Map(); this.hidden = true; this.textContent = ""; this.innerHTML = ""; this.disabled = false; this.dataset = {}; this.classList = { toggle:() => {} }; }
@@ -78,6 +83,9 @@ function stillVisible(node) { const before = node.textContent; mock.timers.tick(
 
 beforeEach(async () => {
   drafts=new Map(); revisionSequence=0; storageStatus="saved"; currentUser=user; readers=[];
+  publications=[];
+  photoPrepare=async upload => ({file:upload.file,imageUrl:upload.dataUrl});
+  photoBind=(_,analysis) => analysis;
   calls = []; toasts = []; destination = null; saved = { ok:true }; moderate = async () => {};
   globalThis.FileReader = class {
     readAsDataURL(file) {
@@ -102,7 +110,7 @@ test("upload size/type errors remain beside the control and preserve the previou
   write("A fictional match caption."); await choose(photo());
   const previous = preview().innerHTML;
   await choose(photo({ size:2 * 1024 * 1024 }));
-  assert.match(uploadError().textContent, /smaller than 1.5 MB/);
+  assert.match(uploadError().textContent, /up to 1.5 MB/);
   assert.equal(upload().attrs.get("aria-invalid"), "true");
   assert.equal(upload().attrs.get("aria-describedby"), "post-photo-help post-upload-error");
   stillVisible(uploadError());
@@ -307,4 +315,20 @@ test("discard is explicit and newer edits survive an older publication or review
     assert.equal(drafts.get(user.id).draft.text,`A newer ${outcome} draft.`);
     assert.equal(destination,null);
   }
+});
+
+test("publication uses the verified attachment snapshot and proof failures preserve the draft", async () => {
+  write("A photo publication caption."); await choose(photo());
+  const before=preview().innerHTML;
+  photoBind=() => {throw new PhotoAttachmentError("The photo check did not match this image. Choose it again.");};
+  await action().fire("click");
+  assert.equal(calls.length,0); assert.match(uploadError().textContent,/did not match/);
+  assert.equal(input().value,"A photo publication caption."); assert.equal(preview().innerHTML,before);
+  photoBind=(_,analysis) => analysis;
+  photoPrepare=async upload => ({file:upload.file,imageUrl:"data:image/png;base64,VERIFIED"});
+  moderate=async options => options.onPublish(options.text,{status:"clean"});
+  await action().fire("click");
+  assert.equal(calls.at(-1).imageUrl,"data:image/png;base64,VERIFIED");
+  assert.equal(publications.at(-1)[2].imageUrl,"data:image/png;base64,VERIFIED");
+  assert.equal(destination,"/feed");
 });

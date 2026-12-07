@@ -12,14 +12,23 @@ function remount() { outlet.isConnected = false; outlet.root.disconnect(); outle
 stub("../store.js?v=4.24.1.brand1", {
   useCurrentUser:() => user, getState:() => state, getProfile:id => people[id],
   canComment:viewer => !!viewer, canPublish:() => false, isServerAuthenticated:() => signedIn,
-  addLike:(userId, postId) => { state.likes.push({ userId, postId }); remount(); },
-  removeLike:(userId, postId) => { state.likes = state.likes.filter(item => item.postId !== postId); remount(); },
+  hasLiked:(userId, postId) => state.likes.some(item => item.userId === userId && item.postId === postId),
+  getLikeCount:postId => state.likes.filter(item => item.postId === postId).length,
+  commitSocialSnapshot:({kind, id, active}, userId, notify = true) => {
+    if (kind === "follow") active ? following.add(id) : following.delete(id);
+    else if (active) state.likes.push({ userId, postId:id });
+    else state.likes = state.likes.filter(item => item.postId !== id);
+    if (notify) remount();
+  },
   isFollowing:(userId, id) => following.has(id),
-  toggleFollow:(userId, id) => { following.has(id) ? following.delete(id) : following.add(id); remount(); return { ok:true, following:following.has(id) }; },
   toggleRepost:(viewer, postId) => { state.reposts.push({ userId:viewer.id, postId }); remount(); return { ok:true, reposted:true }; },
   profilePath:person => "/user/" + person.id,
   addComment:() => ({ ok:true }), addReport:() => {}, logModerationEvent:() => {},
   getConversationEnvelope:() => ({ conversationHistory:[] }),
+});
+stub("../serverPlatform.js?v=4.24.1.brand1", {
+  updateSocialPreference:async (kind, id, active) => ({ social:{kind, id, active} }),
+  serverRequest:async () => ({}),
 });
 stub("../lib/ui.js", { heartIcon:() => "", commentIcon:() => "", flagIcon:() => "", authorBadges:() => "", toast:() => {} });
 stub("../lib/moderationFlow.js?v=4.24.1.brand1", { submitWithModeration:async () => {} });
@@ -41,6 +50,8 @@ class Control {
   constructor(dataset, post = null) { this.dataset = dataset; this.post = post; this.isConnected = true; this.disabled = false; this.style = {}; this.value = ""; }
   closest(selector) { return selector === ".post" ? this.post : this; }
   getClientRects() { return this.isConnected ? [{}] : []; }
+  setAttribute() {}
+  removeAttribute() {}
   focus(options) { document.activeElement = this; focusCalls.push({ target:this, options }); }
 }
 class Target extends Control {
@@ -100,8 +111,8 @@ beforeEach(() => {
 });
 
 for (const action of ["like", "follow", "repost"]) {
-  test(`${action} returns focus to the same control in the same post after remount`, () => {
-    const original = control(action); activate(original); flush();
+  test(`${action} returns focus to the same control in the same post after remount`, async () => {
+    const original = control(action); activate(original); await Promise.resolve(); flush();
     assert.notEqual(document.activeElement, original);
     assert.equal(document.activeElement, control(action));
     assert.deepEqual(focusCalls.at(-1).options, { preventScroll:true });
@@ -113,16 +124,16 @@ test("feed filters keep focus on their logical filter", () => {
   activate(outlet.root.filters[0]); flush();
   assert.equal(document.activeElement, outlet.root.filters[0]);
 });
-test("removing Following items prefers next post, then selected filter when empty", () => {
+test("removing Following items prefers next post, then selected filter when empty", async () => {
   activate(outlet.root.filters[1]); flush();
-  activate(control("follow", "p1")); flush();
+  activate(control("follow", "p1")); await Promise.resolve(); flush();
   assert.equal(document.activeElement, control("follow", "p2"));
-  activate(control("follow", "p2")); flush();
+  activate(control("follow", "p2")); await Promise.resolve(); flush();
   assert.equal(document.activeElement, outlet.root.activeFilter);
 });
-test("navigation, background updates and a later focus choice are not stolen", () => {
+test("navigation, background updates and a later focus choice are not stolen", async () => {
   activate(control("like"));
-  window.location.pathname = "/profile"; flush();
+  window.location.pathname = "/profile"; await Promise.resolve(); flush();
   assert.equal(focusCalls.length, 0);
   window.location.pathname = "/feed";
   remount(); flush(); assert.equal(focusCalls.length, 0);

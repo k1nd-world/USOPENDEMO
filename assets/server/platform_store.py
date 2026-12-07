@@ -11,6 +11,9 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from evidence_store import now_iso
+from moderator_access import staff_password_required, moderator_credential_matches
+from pilot_participation import validate_personal_participation
+from post_attachment import validate_post_attachment
 from public_emoji import validate_public_emoji
 
 
@@ -122,7 +125,8 @@ class PlatformStore:
                 );
                 CREATE INDEX IF NOT EXISTS idx_auth_failures ON auth_failures(user_id, remote_address, created_at DESC);
                 CREATE TABLE IF NOT EXISTS profile_invitations (
-                    token_hash TEXT PRIMARY KEY, expires_at TEXT NOT NULL, used_at TEXT
+                    token_hash TEXT PRIMARY KEY, expires_at TEXT NOT NULL, used_at TEXT,
+                    public_id TEXT, account_type TEXT NOT NULL DEFAULT 'member', created_at TEXT, created_by TEXT
                 );
                 CREATE TABLE IF NOT EXISTS platform_posts (
                     content_id TEXT PRIMARY KEY, publication_id TEXT UNIQUE, author_id TEXT NOT NULL,
@@ -140,6 +144,10 @@ class PlatformStore:
                     FOREIGN KEY(author_id) REFERENCES platform_users(user_id)
                 );
                 CREATE INDEX IF NOT EXISTS idx_platform_comments_post ON platform_comments(post_id, created_at);
+                CREATE TABLE IF NOT EXISTS personal_comment_receipts (
+                    receipt_id TEXT PRIMARY KEY REFERENCES decisions(receipt_id),
+                    post_id TEXT NOT NULL, parent_id TEXT
+                );
                 CREATE TABLE IF NOT EXISTS moderation_cases (
                     case_id TEXT PRIMARY KEY, receipt_id TEXT NOT NULL UNIQUE, priority TEXT NOT NULL,
                     harm_type TEXT NOT NULL, target_user_id TEXT, subject_user_id TEXT NOT NULL,
@@ -150,10 +158,19 @@ class PlatformStore:
                 );
                 CREATE INDEX IF NOT EXISTS idx_cases_queue ON moderation_cases(status, priority, created_at DESC);
             """)
+            invite_columns = {row["name"] for row in db.execute("PRAGMA table_info(profile_invitations)")}
+            for name, definition in (("public_id", "TEXT"), ("account_type", "TEXT NOT NULL DEFAULT 'member'"),
+                                     ("created_at", "TEXT"), ("created_by", "TEXT")):
+                if name not in invite_columns:
+                    db.execute(f"ALTER TABLE profile_invitations ADD COLUMN {name} {definition}")
+            db.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_invitation_public_id ON profile_invitations(public_id)")
             if db.execute("SELECT COUNT(*) FROM platform_users").fetchone()[0] == 0:
                 self._seed(db)
             elif SHARED_DEMO_PIN:
                 self._apply_hosted_demo_pin(db)
+            if staff_password_required():
+                db.execute("UPDATE platform_users SET pin_salt=NULL,pin_hash=NULL WHERE user_id='u_admin'")
+                db.execute("UPDATE auth_sessions SET revoked_at=? WHERE user_id='u_admin' AND revoked_at IS NULL", (now_iso(),))
             db.execute("DELETE FROM auth_sessions WHERE expires_at < ?", (now_iso(),))
 
     def _apply_hosted_demo_pin(self, db):
@@ -203,6 +220,34 @@ class PlatformStore:
             row = db.execute("SELECT * FROM platform_users WHERE user_id=? AND active=1", (user_id,)).fetchone()
             return _public_profile(row) if row else None
 
+    @staticmethod
+    def _invitation_row(row):
+        return {"id": row["public_id"], "accountType": row["account_type"], "createdAt": row["created_at"],
+                "expiresAt": row["expires_at"], "usedAt": row["used_at"]}
+
+    def recent_profile_invitations(self, admin):
+        if admin.get("role") != "admin":
+            raise PermissionError("Only moderators can manage invitations.")
+        with self.lock, self.connect() as db:
+            return [self._invitation_row(row) for row in db.execute("""SELECT * FROM profile_invitations
+                WHERE public_id IS NOT NULL ORDER BY created_at DESC LIMIT 30""")]
+
+    def issue_profile_invitation(self, admin, payload):
+        if admin.get("role") != "admin":
+            raise PermissionError("Only moderators can issue invitations.")
+        account_type = payload.get("accountType") if isinstance(payload, dict) else None
+        if account_type not in ("member", "publisher"):
+            raise ValueError("Choose a member or publisher invitation.")
+        now = datetime.now(timezone.utc)
+        token = secrets.token_urlsafe(24)
+        invite_id = "invite_" + uuid.uuid4().hex
+        with self.lock, self.connect() as db:
+            db.execute("""INSERT INTO profile_invitations(token_hash,expires_at,public_id,account_type,created_at,created_by)
+                VALUES(?,?,?,?,?,?)""", (hashlib.sha256(token.encode("ascii")).hexdigest(), (now + timedelta(days=7)).isoformat(),
+                                       invite_id, account_type, now.isoformat(), admin["id"]))
+            row = db.execute("SELECT * FROM profile_invitations WHERE public_id=?", (invite_id,)).fetchone()
+            return {"code": token, "invitation": self._invitation_row(row)}
+
     def create_personal_profile(self, invitation, handle, password, fields, classify, previous_session=None):
         if not isinstance(invitation, str) or not re.fullmatch(r"[A-Za-z0-9_-]{32}", invitation):
             raise PermissionError("The invitation is invalid, expired or already used.")
@@ -227,6 +272,10 @@ class PlatformStore:
         verifier = _hash_pin(password, salt)
         with self.lock, self.connect() as db:
             db.execute("BEGIN IMMEDIATE")
+            invite = db.execute("SELECT account_type FROM profile_invitations WHERE token_hash=? AND used_at IS NULL AND expires_at>?",
+                                (invite_hash, now_iso())).fetchone()
+            if not invite:
+                raise PermissionError("The invitation is invalid, expired or already used.")
             redeemed = db.execute("""UPDATE profile_invitations SET used_at=?
                 WHERE token_hash=? AND used_at IS NULL AND expires_at>?""", (now_iso(), invite_hash, now_iso()))
             if redeemed.rowcount != 1:
@@ -235,9 +284,10 @@ class PlatformStore:
                 raise ValueError("That handle is already in use.")
             if previous_session:
                 db.execute("UPDATE auth_sessions SET revoked_at=? WHERE token_hash=?", (now_iso(), previous_session["tokenHash"]))
+            profile["canPost"] = invite["account_type"] == "publisher"
             db.execute("""INSERT INTO platform_users
                 (user_id,role,verification_status,can_post,pin_salt,pin_hash,profile_json)
-                VALUES (?,'observer','unverified',0,?,?,?)""", (user_id, salt, verifier, json.dumps(profile)))
+                VALUES (?,'observer','unverified',?,?,?,?)""", (user_id, int(profile["canPost"]), salt, verifier, json.dumps(profile)))
             return self._new_session(db, profile)
 
     def save_personal_profile(self, user, fields, classify):
@@ -274,7 +324,8 @@ class PlatformStore:
             if failures >= 8:
                 raise PermissionError("Too many unsuccessful sign-in attempts. Try again in ten minutes.")
             row = db.execute("SELECT * FROM platform_users WHERE user_id=? AND active=1", (user_id,)).fetchone()
-            valid = bool(row and row["pin_hash"] and hmac.compare_digest(row["pin_hash"], _hash_pin(str(pin or ""), row["pin_salt"])))
+            pin_matches = bool(row and row["pin_hash"] and hmac.compare_digest(row["pin_hash"], _hash_pin(str(pin or ""), row["pin_salt"])))
+            valid = bool(row) and (moderator_credential_matches(pin, pin_matches) if user_id == "u_admin" else pin_matches)
             if not valid:
                 db.execute("INSERT INTO auth_failures (user_id,remote_address,created_at) VALUES (?,?,?)", (user_id, remote_address, now_iso()))
                 db.commit()
@@ -345,6 +396,32 @@ class PlatformStore:
                 })
             return {"posts": posts, "comments": comments}
 
+    def validate_member_participation(self, user, content_type, metadata=None, receipt_id=None):
+        if user.get("personalProfile") is not True:
+            return
+        metadata = metadata if isinstance(metadata, dict) else {}
+        post_id, parent_id = metadata.get("postId"), metadata.get("parentId") or None
+        with self.lock, self.connect() as db:
+            def post_lookup(item):
+                return db.execute("SELECT content_id,sport,moderation_status FROM platform_posts WHERE content_id=?", (item,)).fetchone()
+
+            def comment_lookup(item):
+                return db.execute("""SELECT content_id,post_id,parent_id,moderation_status FROM platform_comments
+                    WHERE content_id=? AND NOT (content_id=? AND author_id=? AND post_id=? AND content=?)
+                    AND NOT (content_id=? AND author_id=? AND post_id=? AND content=?)""",
+                    (item, *DEMO_HIDDEN_COMMENT, *APPEARANCE_HIDDEN_COMMENT)).fetchone()
+
+            validate_personal_participation(user, content_type, post_id, parent_id, post_lookup, comment_lookup)
+            if content_type == "comment" and receipt_id is not None:
+                scope = db.execute("SELECT post_id,parent_id FROM personal_comment_receipts WHERE receipt_id=?", (receipt_id,)).fetchone()
+                if not scope or tuple(scope) != (post_id, parent_id):
+                    raise PermissionError("Check this comment again in the conversation where you want to post it.")
+
+    def bind_personal_comment_receipt(self, receipt_id, metadata):
+        with self.lock, self.connect() as db:
+            db.execute("INSERT INTO personal_comment_receipts VALUES (?,?,?)",
+                       (receipt_id, metadata["postId"], metadata.get("parentId") or None))
+
     def create_publication(self, publication_id, receipt_id, user, content_type, text, metadata=None):
         metadata = metadata or {}
         decision = self.evidence.get_decision(receipt_id) or {}
@@ -353,6 +430,11 @@ class PlatformStore:
             "signature": decision.get("signature"), "policyVersion": decision.get("policy_version"), "createdAt": decision.get("created_at"),
         }}
         with self.lock, self.connect() as db:
+            actor = db.execute("SELECT * FROM platform_users WHERE user_id=? AND active=1", (user.get("id"),)).fetchone()
+            if actor is None:
+                raise PermissionError("Sign in with an active account to publish.")
+            user = _public_profile(actor)
+            self.validate_member_participation(user, content_type, metadata, receipt_id or "")
             if content_type == "post":
                 if not user.get("canPost"):
                     raise PermissionError("This account does not have trusted-poster permission.")
@@ -361,18 +443,17 @@ class PlatformStore:
                     return self._post(db, existing["content_id"])
                 content_id = "p_" + uuid.uuid4().hex
                 created = now_iso()
-                photo_key = metadata.get("photoKey") if metadata.get("photoKey") in {"action", "stadium", "clay", "ball"} else None
-                image_url = metadata.get("imageUrl") if photo_key else None
+                attachment = validate_post_attachment(metadata, decision, self.evidence.get_media)
                 db.execute("""INSERT INTO platform_posts
                     (content_id,publication_id,author_id,content,sport,image_url,image_alt,photo_key,moderation_status,moderation_json,created_at)
                     VALUES (?,?,?,?,?,?,?,?,?,?,?)""", (
                     content_id, publication_id, user["id"], text, str(metadata.get("sport") or "tennis")[:40],
-                    image_url, str(metadata.get("imageAlt") or "")[:300] or None, photo_key,
+                    attachment["imageUrl"], attachment["imageAlt"], attachment["photoKey"],
                     str(metadata.get("moderationStatus") or "clean")[:40], json.dumps(evidence), created,
                 ))
                 return self._post(db, content_id)
             if content_type == "comment":
-                if user.get("role") == "observer":
+                if user.get("role") == "observer" and not user.get("personalProfile"):
                     raise PermissionError("Only verified participants can comment.")
                 post_id = str(metadata.get("postId") or "")
                 parent_id = str(metadata.get("parentId") or "") or None

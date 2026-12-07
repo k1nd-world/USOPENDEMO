@@ -4,6 +4,8 @@ import { navigate } from "../lib/router.js";
 import { escapeHtml } from "../lib/util.js";
 import { toast } from "../lib/ui.js";
 import { conversationHref, conversationRequest } from "../lib/conversation.js";
+import { returnToSocialProfile } from "../lib/socialPresentation.js";
+import { staffPasswordRequired } from "../lib/staffAccess.js";
 
 const PREVIEW_ACCOUNTS = [
   { id:"u_adult", name:"Priya Anand" },
@@ -17,6 +19,7 @@ export function signInDestination(search = window.location.search) {
   const params = new URLSearchParams(search);
   const next = params.get("next");
   if (next === "submissions" || next === "appeals") return "/" + next;
+  if (next === "public-profile") return returnToSocialProfile(params);
   const request = conversationRequest(search);
   return next === "conversation" && request.postId ? conversationHref(request.postId, request) : "/feed";
 }
@@ -24,11 +27,13 @@ export function signInDestination(search = window.location.search) {
 export function renderSignIn(outlet) {
   if (isServerAuthenticated()) {
     const user = useCurrentUser();
+    const next = new URLSearchParams(window.location.search).get("next");
+    const continueLabel = { conversation:"Return to conversation", "public-profile":"Return to profile", appeals:"View appeals", submissions:"View submissions" }[next] || "Continue to feed";
     outlet.innerHTML = `<section class="auth-shell"><div class="auth-card card card-pad stack">
       <span class="eyebrow">Your account</span><h1>Signed in as ${escapeHtml(user.displayName)}</h1>
       <p class="muted">Pick up where you left off.</p>
       <div><a class="btn btn-teal" data-link href="/profile">${user.personalProfile ? "My profile" : "Create my profile"}</a>
-      <a class="btn btn-ghost" data-link href="${escapeHtml(signInDestination())}">${new URLSearchParams(window.location.search).get("next") === "conversation" ? "Return to conversation" : "Continue to feed"}</a></div>
+      <a class="btn btn-ghost" data-link href="${escapeHtml(signInDestination())}">${continueLabel}</a></div>
     </div></section>`;
     return;
   }
@@ -38,9 +43,9 @@ export function renderSignIn(outlet) {
     </div>
     <form class="auth-card card card-pad stack" data-auth-form>
       <div id="preview-account-field" data-preview-account-field hidden>
-        <p class="product-auth-note">Use the preview account and four-digit PIN supplied to you.</p>
+        <p class="product-auth-note" data-preview-auth-help>Use the preview account and four-digit PIN supplied to you.</p>
         <label>Preview account<select name="userId" disabled>
-          ${PREVIEW_ACCOUNTS.map((a) => `<option value="${a.id}">${escapeHtml(a.name)}</option>`).join("")}
+          ${PREVIEW_ACCOUNTS.map((a) => `<option value="${a.id}">${escapeHtml(a.name)}${a.id === "u_admin" ? " · Moderator" : ""}</option>`).join("")}
         </select></label>
       </div>
       <div data-handle-field><label>Public handle<input name="handle" autocomplete="username" autocapitalize="none" spellcheck="false" maxlength="24" required></label></div>
@@ -56,6 +61,22 @@ export function renderSignIn(outlet) {
   const error = form.querySelector("[data-auth-error]");
   let previewMode = false;
   let signingIn = false;
+  const updateSecret = () => {
+    const moderator = previewMode && form.elements.userId.value === "u_admin" && staffPasswordRequired();
+    const pinMode = previewMode && !moderator;
+    form.querySelector("[data-secret-label]").textContent = moderator ? "Moderator password" : pinMode ? "PIN" : "Password";
+    form.querySelector("[data-preview-auth-help]").textContent = moderator
+      ? "Moderators use a separate password supplied by the site owner. A preview PIN does not give moderator access."
+      : "Use the preview account and four-digit PIN supplied to you.";
+    const pin = form.elements.pin;
+    pin.value = "";
+    pin.placeholder = moderator ? "Moderator password" : pinMode ? "4-digit PIN" : "Your password";
+    pin.maxLength = moderator ? 1024 : pinMode ? 4 : 128;
+    pin.minLength = moderator ? 16 : 0;
+    pin.inputMode = pinMode ? "numeric" : "text";
+    if (pinMode) pin.pattern = "[0-9]{4}";
+    else pin.removeAttribute("pattern");
+  };
   const chooseMode = (preview, focus = false) => {
     previewMode = preview;
     form.querySelector("[data-preview-account-field]").hidden = !preview;
@@ -64,14 +85,7 @@ export function renderSignIn(outlet) {
     form.elements.userId.required = preview;
     form.elements.handle.disabled = preview;
     form.elements.handle.required = !preview;
-    form.querySelector("[data-secret-label]").textContent = preview ? "PIN" : "Password";
-    const pin = form.elements.pin;
-    pin.value = "";
-    pin.placeholder = preview ? "4-digit PIN" : "Your password";
-    pin.maxLength = preview ? 4 : 128;
-    pin.inputMode = preview ? "numeric" : "text";
-    if (preview) pin.pattern = "[0-9]{4}";
-    else pin.removeAttribute("pattern");
+    updateSecret();
     modeToggle.textContent = preview ? "Use my personal profile instead" : "Use a supplied preview account";
     modeToggle.setAttribute("aria-expanded", String(preview));
     error.textContent = ""; error.hidden = true;
@@ -79,7 +93,7 @@ export function renderSignIn(outlet) {
   };
   modeToggle.addEventListener("click", () => { if (!signingIn) chooseMode(!previewMode, true); });
   form.elements.userId.addEventListener("change", () => {
-    form.elements.pin.value = ""; error.textContent = ""; error.hidden = true;
+    updateSecret(); error.textContent = ""; error.hidden = true;
   });
   chooseMode(false);
   form.addEventListener("submit", async (event) => {

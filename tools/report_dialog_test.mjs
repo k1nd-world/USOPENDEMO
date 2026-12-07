@@ -10,6 +10,10 @@ mock.module(new URL("../assets/js/store.js?v=4.24.1.brand1", import.meta.url), {
   getReportFor:(userId, type, id) => reports.get(JSON.stringify([userId,type,id])) || null,
   addReport:async (...args) => { calls.push(args); return save(...args); },
 }});
+mock.module(new URL("../assets/js/lib/memberSafety.js", import.meta.url), {exports:{
+  getCachedMemberReport:(userId,type,id) => reports.get(JSON.stringify([userId,type,id])) || null,
+  sendMemberReport:async (owner,payload) => { calls.push([owner,payload]); return save({id:owner},payload.targetType,payload.targetId,payload.reason); },
+}});
 mock.module(new URL("../assets/js/lib/modal.js", import.meta.url), {exports:{openModal:(options) => {
   if (active && !active.closed) active.close();
   const error = {hidden:true,textContent:""};
@@ -37,9 +41,9 @@ beforeEach(() => {
   globalThis.window = {location:{pathname:"/feed",search:"",hash:""}};
   globalThis.document = {querySelector:() => active?.body || null};
   save = async (viewer,type,id,reason) => {
-    const report = {id:"r_fixture",reporterId:viewer.id,targetType:type,targetId:id,reason,status:"open",source:"device-local",createdAt:"2026-12-07T12:00:00Z"};
+    const report = {id:"r_fixture",reporterId:viewer.id,targetType:type,targetId:id,reason,status:"open",source:"server",createdAt:"2026-12-07T12:00:00Z"};
     reports.set(JSON.stringify([viewer.id,type,id]), report);
-    return {ok:true,report,persisted:true,alreadyReported:false};
+    return {ok:true,report,durable:true,alreadyReported:false};
   };
 });
 
@@ -64,9 +68,9 @@ test("reason selection is accessible and no report is saved until explicit confi
   assert.equal(calls.length, 0);
   await confirm(entry);
   assert.equal(calls.length, 1);
-  assert.equal(active.options.title, "Report saved on this device");
-  assert.match(active.options.bodyHtml, /Saved reason<\/dt><dd>Personal abuse/);
-  assert.match(active.options.bodyHtml, /not sent to the moderation team/);
+  assert.equal(active.options.title, "Report sent");
+  assert.match(active.options.bodyHtml, /Your reason<\/dt><dd>Personal abuse/);
+  assert.match(active.options.bodyHtml, /sent privately to the moderation team/);
   assert.deepEqual(active.options.buttons.map(button => button.label), ["Close"]);
 });
 
@@ -85,7 +89,7 @@ test("saved reports reopen read-only with their actual saved reason", () => {
   reports.set(JSON.stringify([user.id,"post","p_fixture"]), report);
   assert.equal(savedReportFor(user.id,"post","p_fixture"), report);
   const entry = open();
-  assert.equal(entry.options.title, "Report saved on this device");
+  assert.equal(entry.options.title, "Report sent");
   assert.doesNotMatch(entry.options.bodyHtml, /type="radio"/);
   assert.deepEqual(entry.options.buttons.map(button => button.label), ["Close"]);
   assert.equal(calls.length, 0);
@@ -107,7 +111,7 @@ test("escaped excerpt and author cannot create markup; photo-only posts keep use
   assert.doesNotMatch(entry.options.bodyHtml, /src="javascript:/);
 });
 
-test("storage failure keeps the selected reason, gives retry, and does not show a false saved state", async () => {
+test("delivery failure keeps the selected reason, gives retry, and does not show a false saved state", async () => {
   const entry = open();
   entry.body.selected = "Threat or safety concern";
   save = async () => ({ok:false,error:"We couldn’t save on this device. Try again."});
@@ -130,7 +134,7 @@ test("duplicate confirmation during a pending save submits once and closing does
   assert.equal(await confirm(entry), false);
   assert.equal(calls.length, 1);
   entry.close();
-  resolve({ok:true,persisted:true,report:{id:"r_once",reason:"Personal abuse"}});
+  resolve({ok:true,durable:true,report:{id:"r_once",reason:"Personal abuse"}});
   await pending;
   assert.equal(dialogs.length, 1);
   assert.equal(savedInfo.dialogClosed, true);
@@ -139,7 +143,7 @@ test("duplicate confirmation during a pending save submits once and closing does
 test("an existing concurrent report displays the stored reason instead of saving a second reason", async () => {
   const entry = open();
   entry.body.selected = "Personal abuse";
-  save = async () => ({ok:true,persisted:true,alreadyReported:true,report:{id:"r_other_tab",reason:"Spam or off-topic"}});
+  save = async () => ({ok:true,durable:true,alreadyReported:true,report:{id:"r_other_tab",reason:"Spam or off-topic"}});
   await confirm(entry);
   assert.match(active.options.bodyHtml, /<dd>Spam or off-topic<\/dd>/);
   assert.doesNotMatch(active.options.bodyHtml, /<dd>Personal abuse<\/dd>/);

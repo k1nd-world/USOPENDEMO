@@ -2,14 +2,15 @@
 
 import {
   useCurrentUser, getState, getProfile, getProfileByHandle, profilePath, isFollowing, getFollowerCount,
-  getFollowingCount, getFollowers, getFollowing, toggleFollow,
-  addLike, removeLike, isServerAuthenticated,
+  getFollowingCount, getFollowers, getFollowing, hasLiked, getLikeCount, commitSocialSnapshot, isServerAuthenticated,
 } from "../store.js?v=4.24.1.brand1";
 import { escapeHtml, timeAgo, fmtDate, fmtCount } from "../lib/util.js";
-import { authorBadges, heartIcon, commentIcon, toast } from "../lib/ui.js";
+import { authorBadges, heartIcon, commentIcon } from "../lib/ui.js";
 import { navigate } from "../lib/router.js";
 import { isPublicExperience } from "../lib/publicExperience.js?v=4.24.1.brand1";
 import { conversationHref, visibleConversationComments } from "../lib/conversation.js";
+import { postDateHtml, postTextHtml, profileSocialSignIn, showSocialError } from "../lib/socialPresentation.js";
+import { updateSocialPreference } from "../serverPlatform.js?v=4.24.1.brand1";
 
 const activeTabs = new Map();
 const PROFILE_TABS = new Set(["posts", "replies", "about", "followers", "following"]);
@@ -72,8 +73,9 @@ export function renderPublicProfile(outlet, params = {}) {
         <div class="public-profile-actions">
           ${ownProfile
             ? `<a class="btn btn-ghost" data-link href="/profile">Manage my profile</a>`
-            : followButton(viewer, profile)}
+            : followButton(viewer, profile, tab)}
         </div>
+        <p class="form-error social-action-error" data-social-error role="alert" hidden></p>
         <div class="public-profile-name-row">
           <h1>${escapeHtml(profile.displayName)}</h1>
           ${authorBadges(profile, { hideRole: publicMode })}
@@ -114,9 +116,9 @@ function tabButton(id, label, count, active) {
   </button>`;
 }
 
-function followButton(viewer, profile) {
+function followButton(viewer, profile, tab) {
   if (!isServerAuthenticated()) {
-    return `<a class="btn btn-teal" data-link href="/sign-in" aria-label="Sign in to follow ${escapeHtml(profile.displayName)}">Follow</a>`;
+    return `<a class="btn btn-teal" data-link href="${escapeHtml(profileSocialSignIn(profilePath(profile), tab))}" aria-label="Sign in to follow ${escapeHtml(profile.displayName)}">Follow</a>`;
   }
   const following = isFollowing(viewer.id, profile.id);
   const label = escapeHtml((following ? "Unfollow " : "Follow ") + profile.displayName);
@@ -138,18 +140,21 @@ function renderTab(tab, profile, viewer, state, posts, replies, publicMode) {
 function renderPosts(posts, viewer, state, profile) {
   if (!posts.length) return emptyState("No posts yet", "This user hasn't published a post.");
   return `<div class="profile-post-list">${posts.map((post) => {
-    const liked = state.likes.some((like) => like.userId === viewer.id && like.postId === post.id);
-    const likeCount = state.likes.filter((like) => like.postId === post.id).length;
+    const signedIn = isServerAuthenticated();
+    const liked = signedIn && hasLiked(viewer.id, post.id);
+    const likeCount = getLikeCount(post.id);
     const commentCount = visibleConversationComments(state, post.id).length;
     const href = conversationHref(post.id, { from:profile.id, tab:"posts" });
     return `<article class="post profile-post" id="activity-post-${escapeHtml(post.id)}" tabindex="-1">
-      <a class="post-time" data-link href="${escapeHtml(href)}" aria-label="View this post and conversation">${timeAgo(post.sampleDisplayAt || post.createdAt)} ago · ${escapeHtml(post.sport || "sport")}${post.sampleDisplayAt ? " · Sample post" : ""}</a>
-      <div class="post-body">${escapeHtml(post.content)}</div>
-      ${post.imageUrl ? `<div class="post-image"><img src="${post.imageUrl}" alt="${escapeHtml(post.imageAlt || "Post image")}" loading="lazy"></div>` : ""}
+      <div class="post-time post-metadata">${postDateHtml(post.sampleDisplayAt || post.createdAt)}<a data-link href="${escapeHtml(href)}" aria-label="View this post and conversation">${escapeHtml(post.sport || "sport")}${post.sampleDisplayAt ? " · Sample post" : ""}</a></div>
+      <div class="post-body">${postTextHtml(post.content)}</div>
+      ${post.imageUrl ? `<div class="post-image"><img src="${escapeHtml(post.imageUrl)}" alt="${escapeHtml(post.imageAlt || "Post image")}" loading="lazy"></div>` : ""}
       <div class="post-actions">
-        <button class="act ${liked ? "act-on" : ""}" data-profile-like="${post.id}" aria-pressed="${liked}" aria-label="Like post">${heartIcon(liked)} <span>${likeCount}</span></button>
+        ${signedIn ? `<button type="button" class="act ${liked ? "act-on" : ""}" data-profile-like="${escapeHtml(post.id)}" aria-pressed="${liked}" aria-label="Like post, ${likeCount} likes">${heartIcon(liked)} <span>${likeCount}</span></button>`
+          : `<a class="act" data-link href="${escapeHtml(profileSocialSignIn(profilePath(profile), "posts", post.id))}" aria-label="Sign in to like post, ${likeCount} likes">${heartIcon(false)} <span>${likeCount}</span></a>`}
         <a class="act" data-link href="${escapeHtml(href)}" aria-label="View conversation, ${commentCount} ${commentCount === 1 ? "comment" : "comments"}">${commentIcon()} <span>${commentCount}</span><span>View conversation</span></a>
       </div>
+      <p class="form-error social-action-error" data-social-error role="alert" hidden></p>
     </article>`;
   }).join("")}</div>`;
 }
@@ -172,7 +177,7 @@ function renderAbout(profile, state, publicMode) {
   const authoredComments = state.comments.filter((comment) => comment.authorId === profile.id && comment.moderationStatus !== "removed").length;
   const likesReceived = state.posts
     .filter((post) => post.authorId === profile.id)
-    .reduce((total, post) => total + state.likes.filter((like) => like.postId === post.id).length, 0);
+    .reduce((total, post) => total + getLikeCount(post.id), 0);
   return `<div class="profile-about-grid">
     <div class="info-card">
       <div class="card-eyebrow">About</div>
@@ -214,19 +219,13 @@ function attachProfileHandlers(root, profile, viewer) {
   root.addEventListener("click", (event) => {
     const follow = event.target.closest("[data-follow-user]");
     if (follow) {
-      if (!isServerAuthenticated()) { navigate("/sign-in"); return; }
-      const result = toggleFollow(viewer.id, follow.dataset.followUser);
-      if (!result.ok) toast(result.error || "Unable to follow this user");
-      else toast(result.following ? `Following ${profile.displayName}` : `Unfollowed ${profile.displayName}`);
+      updateProfileSocial(root, follow, viewer, "follow", follow.dataset.followUser);
       return;
     }
 
     const like = event.target.closest("[data-profile-like]");
     if (like) {
-      const postId = like.dataset.profileLike;
-      const state = getState();
-      const liked = state.likes.some((item) => item.userId === viewer.id && item.postId === postId);
-      liked ? removeLike(viewer.id, postId) : addLike(viewer.id, postId);
+      updateProfileSocial(root, like, viewer, "like", like.dataset.profileLike);
       return;
     }
 
@@ -236,4 +235,31 @@ function attachProfileHandlers(root, profile, viewer) {
       navigate(profilePath(profile) + "?tab=" + encodeURIComponent(tab.dataset.profileTab));
     }
   });
+}
+
+async function updateProfileSocial(root, button, viewer, kind, targetId) {
+  if (button.dataset.pending || !isServerAuthenticated() || useCurrentUser().id !== viewer.id) return;
+  const scope = button.closest(".post, .public-profile-header");
+  const dataKey = kind === "like" ? "profileLike" : "followUser";
+  const selector = kind === "like" ? "[data-profile-like]" : "[data-follow-user]";
+  const active = !(kind === "like" ? hasLiked(viewer.id, targetId) : isFollowing(viewer.id, targetId));
+  const url = window.location.href;
+  showSocialError(scope, "");
+  button.dataset.pending = "true";
+  button.setAttribute("aria-busy", "true");
+  try {
+    const result = await updateSocialPreference(kind, targetId, active);
+    const restore = root.isConnected && document.activeElement === button;
+    commitSocialSnapshot(result.social, viewer.id, root.isConnected || window.location.href === url);
+    if (restore) requestAnimationFrame(() => {
+      if (window.location.href !== url || useCurrentUser().id !== viewer.id || document.activeElement !== document.body) return;
+      const next = [...document.querySelectorAll(`.public-profile-wrap ${selector}`)].find(item => item.dataset[dataKey] === targetId);
+      next?.focus({preventScroll:true});
+    });
+  } catch (error) {
+    if (root.isConnected) showSocialError(scope, error.message || "This change could not be saved. Try again.");
+  } finally {
+    delete button.dataset.pending;
+    button.removeAttribute("aria-busy");
+  }
 }

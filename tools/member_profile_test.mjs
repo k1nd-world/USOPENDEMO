@@ -1,0 +1,196 @@
+// node --experimental-test-module-mocks --test tools/member_profile_test.mjs
+import assert from "node:assert/strict";
+import { beforeEach, mock, test } from "node:test";
+
+const pages = new URL("../assets/js/pages/", import.meta.url);
+const stub = (path, exports) => mock.module(new URL(path, pages), { exports });
+let user, state, authenticated, publicMode, outlet, guards, saves, creates, saveProblem, toasts, afterSave, frames;
+const navigationListeners = new Set();
+stub("../store.js?v=4.24.1.brand1", {
+  useCurrentUser:() => user, getState:() => state, isServerAuthenticated:() => authenticated,
+  canComment:person => !!person?.commentAccess, canPublish:person => !!person?.postAccess, isAdmin:person => !!person?.staff,
+  profilePath:person => "/user/" + person.handle,
+});
+stub("../serverPlatform.js?v=4.24.1.brand1", {
+  createPersonalProfile:async (...args) => { if (saveProblem) throw saveProblem; creates.push(args); },
+  savePersonalProfile:async data => { if (saveProblem) throw saveProblem; saves.push(data); await afterSave(data); },
+});
+stub("../lib/ui.js", { sealSvg:() => "", authorBadges:() => "", toast:message => toasts.push(message) });
+stub("../lib/publicExperience.js?v=4.24.1.brand1", { isPublicExperience:() => publicMode });
+stub("../lib/liveGuard.js?v=4.24.1.brand1", { attachLiveSafetyGuard:(field, options) => guards.push({ field, options }) });
+const { renderProfile } = await import(new URL("profile.js", pages));
+
+class Node {
+  constructor(value = "") { this.value = value; this.textContent = ""; this.hidden = false; this.disabled = false; this.events = new Map(); this.attrs = new Map(); }
+  setAttribute(key, value) { this.attrs.set(key, value); }
+  addEventListener(type, callback) { this.events.set(type, [...this.events.get(type) || [], callback]); }
+  async fire(type) { for (const callback of this.events.get(type) || []) await callback({ preventDefault() {}, currentTarget:this, target:this }); }
+  focus() { document.activeElement = this; }
+}
+class Form extends Node {
+  constructor(edit) {
+    super(); this.hidden = edit; this.nodes = new Map();
+    const initial = edit ? { displayName:user.displayName, bio:user.bio || "", location:user.location || "", favouriteSport:user.favouriteSport || "" }
+      : { invitation:"", handle:"", displayName:"", bio:"", password:"" };
+    this.original = initial; this.elements = Object.fromEntries(Object.entries(initial).map(([name, value]) => [name, new Node(value)]));
+    this.error = new Node(); this.error.hidden = true; this.count = new Node(); this.count.textContent = String(initial.bio.length);
+  }
+  querySelector(selector) {
+    const name = selector.match(/^\[name="([^"]+)"\]$/)?.[1];
+    if (name) return this.elements[name] || null;
+    if (selector === "[data-profile-error]") return this.error;
+    if (selector === "[data-bio-count]") return this.count;
+    if (!this.nodes.has(selector)) this.nodes.set(selector, new Node());
+    return this.nodes.get(selector);
+  }
+  reset() { for (const [key, value] of Object.entries(this.original)) this.elements[key].value = value; }
+  contains(node) { return Object.values(this.elements).includes(node) || [...this.nodes.values()].includes(node); }
+}
+class Outlet {
+  set innerHTML(html) {
+    this.html = html; this.edit = html.includes("data-profile-edit-form") ? new Form(true) : null;
+    this.create = html.includes("data-create-personal") ? new Form(false) : null;
+    this.toggle = this.edit ? new Node() : null;
+    this.member = html.includes("data-member-profile-id") ? { isConnected:true, dataset:{ memberProfileId:user.id }, querySelector:() => this.toggle } : null;
+  }
+  get innerHTML() { return this.html; }
+  querySelector(selector) {
+    return selector === "[data-create-personal]" ? this.create : selector === "[data-profile-edit-form]" ? this.edit : selector === "[data-profile-edit-toggle]" ? this.toggle : selector === "[data-member-profile-id]" ? this.member : null;
+  }
+  querySelectorAll() { return Object.entries((this.edit || this.create)?.elements || {}).filter(([name]) => ["displayName", "handle", "bio", "location", "favouriteSport"].includes(name)).map(([, value]) => value); }
+  contains(node) { return node === this.member; }
+}
+function render() { if (outlet?.member) outlet.member.isConnected = false; outlet = new Outlet(); renderProfile(outlet); return outlet.innerHTML; }
+function flush() { const ready = frames; frames = []; ready.forEach(callback => callback()); }
+
+beforeEach(() => {
+  user = { id:"fictional-member", handle:"fictionalplayer", displayName:"Fictional Player", bio:"Weekend tennis and thoughtful match talk.", avatarUrl:"", personalProfile:true, role:"observer", verificationStatus:"unverified", createdAt:"2026-12-01T12:00:00Z" };
+  state = { moderationEvents:[], posts:[], comments:[], likes:[], reports:[], verificationEvents:[] };
+  authenticated = true; publicMode = true; guards = []; saves = []; creates = []; toasts = []; saveProblem = null; afterSave = async () => {}; frames = [];
+  globalThis.window ||= { addEventListener(type, listener) { if (type === "k1nd:navigate") navigationListeners.add(listener); } };
+  window.location = { pathname:"/profile", search:"", hash:"" };
+  globalThis.document = { body:{}, documentElement:{}, getElementById:id => id === "outlet" ? outlet : null };
+  document.activeElement = document.body;
+  globalThis.requestAnimationFrame = callback => frames.push(callback);
+  globalThis.FormData = class { constructor(form) { this.form = form; } get(name) { return this.form.elements[name]?.value ?? null; } };
+});
+
+test("personal identity leads, Edit is primary and account actions are visible together", () => {
+  const html = render();
+  assert.ok(html.indexOf('id="member-profile-name"') < html.indexOf("data-profile-account-activity"));
+  assert.match(html, /<h1[^>]*>Fictional Player<\/h1>/); assert.match(html, /Weekend tennis/);
+  assert.match(html, /class="btn btn-teal"[^>]*data-profile-edit-toggle/);
+  assert.match(html, /class="btn btn-ghost"[^>]*href="\/user\/fictionalplayer"[^>]*data-public-profile-preview/);
+  assert.match(html, /<h2[^>]*>Account activity<\/h2>/);
+  assert.equal((html.match(/href="\/submissions"/g) || []).length, 1);
+  assert.equal((html.match(/href="\/appeals"/g) || []).length, 1);
+  assert.doesNotMatch(html, /status-pill|Can comment|Can publish posts|data-profile-participation|Recent contributions/);
+  assert.match(html, /comment or reply in designated pilot conversations/);
+  assert.match(html, /Starting new posts is not enabled/);
+});
+
+test("public participation shows meaningful nonzero counts, excluding fixtures and removed content", () => {
+  state.likes.push({ userId:user.id, postId:"p1" });
+  state.reports.push({ id:"r1", reporterId:user.id, source:"fixture" });
+  state.posts.push({ authorId:user.id, moderationStatus:"removed", content:"Removed content must not be listed" });
+  let html = render();
+  assert.match(html, /data-profile-participation/); assert.match(html, /Likes given/);
+  assert.doesNotMatch(html, /Posts published|Comments made|Reports made|Removed content must not be listed/);
+  state.reports.push({ id:"r_actual", reporterId:user.id, source:"device-local" });
+  html = render(); assert.match(html, /Reports made/);
+});
+
+test("preview permissions are explained once and staff workspace access remains visible", () => {
+  user.personalProfile = false; user.commentAccess = true;
+  let html = render();
+  assert.match(html, /This preview account can comment/); assert.doesNotMatch(html, /data-profile-edit-toggle|Can comment/);
+  assert.ok(html.indexOf("data-profile-account-activity") < html.indexOf("profile-invitation-secondary"));
+  assert.match(html, /href="\/verify"/); assert.match(html, /data-create-personal/);
+  user.postAccess = true; html = render(); assert.match(html, /can post and comment/);
+  user.staff = true; html = render();
+  assert.match(html, /staff preview account can post, comment and use the moderation workspace/);
+  assert.match(html, /href="\/admin"/);
+  assert.equal((html.match(/data-profile-access/g) || []).length, 1);
+});
+
+test("guest invitation and validation/sign-in route stay intact", () => {
+  authenticated = false; const html = render();
+  assert.match(html, /invitation lets.*join designated pilot conversations.*publisher invitation also lets you start new posts/s);
+  assert.match(html, /href="\/sign-in\?account=personal"/);
+  assert.match(html, /name="invitation"[^>]*maxlength="32" required/);
+  assert.match(html, /name="handle"[^>]*pattern="\[A-Za-z\]\[A-Za-z0-9\]\{2,23\}"/);
+  assert.match(html, /name="password"[^>]*minlength="12" maxlength="128" required/);
+  assert.doesNotMatch(html, /data-profile-account-activity|data-profile-participation/);
+});
+
+test("Edit still focuses the name, counts bio characters and Cancel restores the saved values", async () => {
+  render(); await outlet.toggle.fire("click");
+  assert.equal(outlet.edit.hidden, false); assert.equal(outlet.toggle.attrs.get("aria-expanded"), "true");
+  assert.equal(document.activeElement, outlet.edit.elements.displayName);
+  outlet.edit.elements.bio.value = "A changed bio"; await outlet.edit.elements.bio.fire("input");
+  assert.equal(outlet.edit.count.textContent, "13");
+  await outlet.toggle.fire("click");
+  assert.equal(outlet.edit.hidden, true); assert.equal(outlet.edit.elements.bio.value, user.bio);
+  assert.equal(outlet.edit.count.textContent, String(user.bio.length));
+  assert.ok(guards.every(({ options }) => options.emojiOnly === true));
+});
+
+test("profile save and its emoji/failure guards preserve the existing editable fields", async () => {
+  render(); const form = outlet.edit; await outlet.toggle.fire("click");
+  form.elements.bio.value = "🙈"; await form.fire("submit");
+  assert.equal(saves.length, 0); assert.equal(form.error.hidden, false); assert.match(form.error.textContent, /monkey emoji/);
+  form.elements.bio.value = "A safe fictional bio"; form.elements.location.value = "Fictional town"; form.elements.favouriteSport.value = "Tennis";
+  saveProblem = new Error("Fictional save failed"); await form.fire("submit");
+  assert.equal(form.error.hidden, false); assert.equal(form.elements.bio.value, "A safe fictional bio");
+  assert.equal(form.querySelector("button[type=submit]").disabled, false);
+  saveProblem = null; await form.fire("submit");
+  assert.deepEqual(saves, [{ displayName:user.displayName, bio:"A safe fictional bio", location:"Fictional town", favouriteSport:"Tennis" }]);
+  assert.equal(form.error.hidden, true); assert.deepEqual(toasts, ["Profile updated"]);
+});
+
+test("invitation creation retains its code, credentials and profile payload contract", async () => {
+  authenticated = false; render(); const form = outlet.create;
+  Object.assign(form.elements.invitation, { value:"  FICTIONAL-CODE  " });
+  form.elements.handle.value = "FictionalPlayer"; form.elements.displayName.value = "Fictional Player";
+  form.elements.password.value = "a fictional long password"; form.elements.bio.value = "A fictional tennis bio";
+  await form.fire("submit");
+  assert.deepEqual(creates, [["FICTIONAL-CODE", "FictionalPlayer", "a fictional long password", { displayName:"Fictional Player", bio:"A fictional tennis bio" }]]);
+});
+
+test("staff/private operational verification details are preserved outside public mode", () => {
+  user.personalProfile = false; user.staff = true; user.commentAccess = true; user.postAccess = true; user.trustScore = 80;
+  publicMode = false; const html = render();
+  assert.match(html, /Verification &amp; access|Admin access/); assert.match(html, /Trust score/);
+  assert.match(html, /href="\/admin"/); assert.match(html, /Clean messages/);
+});
+
+test("successful save returns focus to the current rendered Edit profile toggle", async () => {
+  render(); const original = outlet, form = outlet.edit;
+  afterSave = async data => { user = { ...user, ...data }; render(); document.activeElement = document.body; };
+  await form.fire("submit"); flush();
+  assert.notEqual(outlet, original);
+  assert.equal(document.activeElement, outlet.toggle);
+  assert.notEqual(document.activeElement, original.toggle);
+});
+
+test("save focus does not move after navigation away and back while saving", async () => {
+  render(); const form = outlet.edit; let release;
+  afterSave = () => new Promise(resolve => { release = resolve; });
+  const pending = form.fire("submit"); await Promise.resolve();
+  window.location.pathname = "/feed"; navigationListeners.forEach(listener => listener());
+  window.location.pathname = "/profile"; navigationListeners.forEach(listener => listener());
+  render(); document.activeElement = document.body;
+  release(); await pending; flush();
+  assert.equal(document.activeElement, document.body);
+});
+
+test("a later focus choice or account change is not stolen by successful-save recovery", async () => {
+  render(); let form = outlet.edit;
+  afterSave = async () => { render(); document.activeElement = document.body; };
+  await form.fire("submit"); const chosen = new Node(); chosen.focus(); flush();
+  assert.equal(document.activeElement, chosen);
+  form = outlet.edit;
+  afterSave = async () => { user = { ...user, id:"another-fictional-member" }; render(); document.activeElement = document.body; };
+  await form.fire("submit"); flush();
+  assert.equal(document.activeElement, document.body);
+});

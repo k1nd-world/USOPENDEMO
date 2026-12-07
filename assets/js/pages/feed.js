@@ -2,8 +2,8 @@
 
 import {
   useCurrentUser, getState, getProfile, canComment, canPublish, isServerAuthenticated,
-  addLike, removeLike, addComment,
-  isFollowing, toggleFollow, profilePath, toggleRepost, getConversationEnvelope,
+  addComment, hasLiked, getLikeCount, commitSocialSnapshot,
+  isFollowing, profilePath, toggleRepost, getConversationEnvelope,
 } from "../store.js?v=4.24.1.brand1";
 import { timeAgo, escapeHtml } from "../lib/util.js";
 import { heartIcon, commentIcon, flagIcon, authorBadges, toast } from "../lib/ui.js";
@@ -15,6 +15,9 @@ import { navigate, render as renderRoute } from "../lib/router.js";
 import { isPublicExperience } from "../lib/publicExperience.js?v=4.24.1.brand1";
 import { conversationRequest, conversationSignInHref, visibleConversationComments } from "../lib/conversation.js";
 import { feedWelcomeHtml, attachFeedWelcome } from "../lib/feedWelcome.js";
+import { isPersonalPilotConversation, personalPilotHref } from "../lib/personalParticipation.js";
+import { postDateHtml, postTextHtml, showSocialError } from "../lib/socialPresentation.js";
+import { updateSocialPreference } from "../serverPlatform.js?v=4.24.1.brand1";
 
 // In-progress comment text, preserved across store-driven re-renders.
 let commentDrafts = {};
@@ -151,7 +154,7 @@ export function renderFeed(outlet) {
           <h1 id="feed-title">The feed<span class="feed-period" aria-hidden="true">.</span></h1>
           ${viewer && canPublish(viewer) ? '<a class="btn btn-teal feed-create" data-link href="/create">New post</a>' : ""}
         </div>
-        ${publicMode ? '<a class="feed-room-shortcut" data-link href="/arena"><span class="room-feature-title"><small>Matchday · Room code required</small><strong>Centre Court</strong></span><span class="room-enter">Enter with a code</span></a>' : ""}
+        ${publicMode && !request.requested ? '<a class="feed-room-shortcut" data-link href="/arena"><strong>Matchday · Centre Court</strong><span class="room-enter">Room code needed</span></a>' : ""}
         ${unavailableNotice}
         <div class="feed-filter" role="group" aria-label="Feed filter">
           <button class="feed-filter-btn ${displayMode === "all" ? "active" : ""}" data-action="feed-mode" data-mode="all" aria-pressed="${displayMode === "all"}">Community</button>
@@ -220,7 +223,7 @@ function feedSidebar(signedIn, posts) {
 }
 
 function observerBanner(user) {
-  if (user.personalProfile) return '<div class="observer-banner product-join-banner">Your personal profile can browse. Only eligible sample accounts can post or comment.</div>';
+  if (user.personalProfile) return `<div class="observer-banner product-join-banner">You can comment in designated pilot conversations. <a data-link href="${personalPilotHref()}" class="text-link">Open a pilot conversation</a></div>`;
   return `<div class="observer-banner product-join-banner">
     <span>This sample account has browsing access.</span>
     <a class="btn btn-primary btn-sm" data-link href="/verify">View verification details</a>
@@ -241,8 +244,8 @@ function followingEmpty(signedIn) {
 
 function renderPost(p, viewer, s, publicMode, request) {
   const a = getProfile(p.authorId) || { displayName: "Unknown", avatarUrl: "" };
-  const liked = !!viewer && s.likes.some((l) => l.userId === viewer.id && l.postId === p.id);
-  const likeCount = s.likes.filter((l) => l.postId === p.id).length;
+  const liked = !!viewer && hasLiked(viewer.id, p.id);
+  const likeCount = getLikeCount(p.id);
   const reposted = !!viewer && s.reposts.some((r) => r.userId === viewer.id && r.postId === p.id);
   const repostCount = s.reposts.filter((r) => r.postId === p.id).length;
   const comments = visibleConversationComments(s, p.id);
@@ -258,27 +261,28 @@ function renderPost(p, viewer, s, publicMode, request) {
           <div class="row gap-8 post-author-row">
             <a class="post-author user-link" data-link href="${profilePath(a)}">${escapeHtml(a.displayName)}</a>
             ${authorBadges(a, { hideRole: publicMode })}
-            ${miniFollowButton(viewer, a)}
+            ${miniFollowButton(viewer, a, p.id)}
           </div>
-          <span class="post-time">@${escapeHtml(a.handle || a.id)} · ${timeAgo(p.sampleDisplayAt || p.createdAt)} ago · ${escapeHtml(p.sport)}${p.sampleDisplayAt ? " · Sample post" : ""}</span>
+          <div class="post-time post-metadata"><span>@${escapeHtml(a.handle || a.id)}</span>${postDateHtml(p.sampleDisplayAt || p.createdAt)}<span>${escapeHtml(p.sport)}${p.sampleDisplayAt ? " · Sample post" : ""}${isPersonalPilotConversation(p.id) ? " · Pilot conversation" : ""}</span></div>
         </div>
         <div class="topbar-spacer"></div>
         ${publicMode ? "" : `<button class="trust-icon-btn" data-action="trust" data-type="post" data-id="${p.id}" title="Open K1ND.WORLD Trust Trail">🛡</button>`}
         ${reportControl(viewer, "post", p.id)}
       </header>
 
-      <div class="post-body">${escapeHtml(p.content)}</div>
-      ${p.imageUrl ? `<div class="post-image"><img src="${p.imageUrl}" alt="${escapeHtml(p.imageAlt || "Tennis post image")}" loading="lazy"></div>` : ""}
+      <div class="post-body">${postTextHtml(p.content)}</div>
+      ${p.imageUrl ? `<div class="post-image"><img src="${escapeHtml(p.imageUrl)}" alt="${escapeHtml(p.imageAlt || "Post image")}" loading="lazy"></div>` : ""}
 
       <div class="post-actions">
         ${memberControl(viewer, "Like post", `act ${liked ? "act-on" : ""}`,
           `${heartIcon(liked)} <span>${likeCount}</span>`,
-          `data-action="like" data-id="${escapeHtml(p.id)}" aria-pressed="${liked}"`, `${likeCount} likes`)}
+          `data-action="like" data-id="${escapeHtml(p.id)}" aria-pressed="${liked}"`, `${likeCount} likes`, p.id)}
         <button class="act" data-action="thread" data-id="${p.id}" aria-label="Comments, ${comments.length}" aria-controls="thread-${p.id}" aria-expanded="${openThreads.has(p.id)}">${commentIcon()} <span>${comments.length}</span></button>
         ${viewer && !canComment(viewer) ? `<span class="act" aria-label="${repostCount} reposts">${repeatIcon()} <span>${repostCount}</span></span>` : memberControl(viewer, "Repost", `act ${reposted ? "act-on" : ""}`,
           `${repeatIcon()} <span>${repostCount}</span>`,
           `data-action="repost" data-id="${escapeHtml(p.id)}" aria-pressed="${reposted}"`, `${repostCount} reposts`)}
       </div>
+      <p class="form-error social-action-error" data-social-error role="alert" hidden></p>
 
       <div class="comments" id="thread-${p.id}" ${openThreads.has(p.id) ? "" : "hidden"}>
         ${comments.filter((c) => !c.parentId).map((c) => renderComment(c, comments, viewer, publicMode)).join("")}
@@ -289,12 +293,16 @@ function renderPost(p, viewer, s, publicMode, request) {
 
 // A guest sees public totals. Account-specific controls lead to sign-in
 // without reading or changing the observer fixture's reactions or follows.
-function memberControl(viewer, label, className, content, attributes, count = "") {
+function memberControl(viewer, label, className, content, attributes, count = "", postId = null) {
   const action = viewer ? label : "Sign in to " + label[0].toLowerCase() + label.slice(1);
   const name = escapeHtml(count ? action + ", " + count : action);
   const common = `class="${className}" aria-label="${name}" title="${escapeHtml(action)}"`;
+  const context = conversationRequest(window.location.search);
+  const signIn = postId && context.postId !== postId
+    ? conversationSignInHref(`?post=${encodeURIComponent(postId)}`)
+    : conversationSignInHref(window.location.search);
   return viewer ? `<button type="button" ${common} ${attributes}>${content}</button>`
-    : `<a data-link href="${escapeHtml(conversationSignInHref(window.location.search))}" ${common}>${content}</a>`;
+    : `<a data-link href="${escapeHtml(signIn)}" ${common}>${content}</a>`;
 }
 
 function reportControl(viewer, type, id) {
@@ -305,13 +313,13 @@ function reportControl(viewer, type, id) {
     `data-action="report" data-type="${type}" data-id="${escapeHtml(id)}" aria-haspopup="dialog"${reported ? ' data-reported="true"' : ""}`);
 }
 
-function miniFollowButton(viewer, author) {
+function miniFollowButton(viewer, author, postId) {
   if (!author?.id || viewer?.id === author.id) return "";
   const following = !!viewer && isFollowing(viewer.id, author.id);
   const label = (following ? "Unfollow " : "Follow ") + author.displayName;
   return memberControl(viewer, label, "mini-follow" + (following ? " is-following" : ""),
     following ? "Following" : "Follow",
-    `data-action="follow" data-user="${escapeHtml(author.id)}" aria-pressed="${following}"`);
+    `data-action="follow" data-user="${escapeHtml(author.id)}" aria-pressed="${following}"`, "", postId);
 }
 
 function renderComment(c, comments = [], user, publicMode) {
@@ -330,7 +338,7 @@ function renderComment(c, comments = [], user, publicMode) {
             <span class="c-time">· ${timeAgo(c.sampleDisplayAt || c.createdAt)} ago</span>
           </div>
           <div class="c-text">${escapeHtml(c.content)}</div>
-          ${canComment(user) ? `<button class="reply-action" data-action="reply" data-id="${c.id}" data-post="${c.postId}" data-author="${c.authorId}">Reply</button>` : ""}
+          ${canComment(user, c.postId, c.id) ? `<button class="reply-action" data-action="reply" data-id="${c.id}" data-post="${c.postId}" data-author="${c.authorId}">Reply</button>` : ""}
         </div>
         ${publicMode ? "" : `<button class="trust-icon-btn" data-action="trust" data-type="comment" data-id="${c.id}" title="Open K1ND.WORLD Trust Trail">🛡</button>`}
         ${reportControl(user, "comment", c.id)}
@@ -355,9 +363,10 @@ function repeatIcon() {
 }
 
 function commentComposer(p, user, publicMode) {
-  if (!canComment(user)) {
-    if (user?.personalProfile) return '<div class="locked-note">You can read this conversation. Commenting is available on eligible sample accounts.</div>';
-    return `<div class="locked-note"><a data-link href="${user ? "/verify" : escapeHtml(conversationSignInHref(window.location.search))}">${user ? "View verification details" : "Sign in to comment"}</a></div>`;
+  if (!canComment(user, p.id)) {
+    if (user?.personalProfile) return `<div class="locked-note">Personal profiles can comment in designated pilot conversations. <a data-link href="${personalPilotHref()}">Find a pilot conversation</a></div>`;
+    const signIn = `/sign-in?next=conversation&post=${encodeURIComponent(p.id)}`;
+    return `<div class="locked-note"><a data-link href="${user ? "/verify" : signIn}">${user ? "View verification details" : "Sign in to comment"}</a></div>`;
   }
   const draft = escapeHtml(commentDrafts[p.id] || "");
   const replyTo = replyTargets[p.id] ? getProfile(replyTargets[p.id].authorId) : null;
@@ -422,15 +431,8 @@ function attachHandlers(root, user) {
       btn.setAttribute("aria-expanded", String(show));
       if (show) openThreads.add(id);
       else openThreads.delete(id);
-    } else if (action === "follow") {
-      const target = getProfile(btn.dataset.user);
-      const result = withFeedActionFocus(root, btn, () => toggleFollow(user.id, btn.dataset.user));
-      if (!result.ok) toast(result.error || "Unable to follow this user");
-      else toast(result.following ? `Following ${target?.displayName || "user"}` : `Unfollowed ${target?.displayName || "user"}`);
-    } else if (action === "like") {
-      const s = getState();
-      const liked = s.likes.some((l) => l.userId === user.id && l.postId === id);
-      withFeedActionFocus(root, btn, () => liked ? removeLike(user.id, id) : addLike(user.id, id));
+    } else if (action === "follow" || action === "like") {
+      updateFeedSocial(root, btn, user, action, action === "follow" ? btn.dataset.user : id);
     } else if (action === "repost") {
       const res = withFeedActionFocus(root, btn, () => toggleRepost(user, id));
       if (!res.ok) toast(res.error || "Unable to repost");
@@ -489,6 +491,7 @@ async function submitComment(user, postId, root) {
   if (!text.trim()) return;
 
   const pendingParentId = replyTargets[postId]?.commentId || null;
+  if (!canComment(user, postId, pendingParentId)) return;
   const moderationContext = getConversationEnvelope({ postId, parentId:pendingParentId, currentAuthorId:user.id });
   await submitWithModeration({
     user, contentType: "comment", text, postId, parentId: pendingParentId,
@@ -522,4 +525,29 @@ async function submitComment(user, postId, root) {
       if (t) { t.focus(); const v = t.value; t.value = ""; t.value = v; }
     },
   });
+}
+
+async function updateFeedSocial(root, button, user, kind, targetId) {
+  if (button.dataset.pending) return;
+  const active = !(kind === "like" ? hasLiked(user.id, targetId) : isFollowing(user.id, targetId));
+  const scope = button.closest(".post");
+  const route = focusUrl();
+  showSocialError(scope, "");
+  button.dataset.pending = "true";
+  button.setAttribute("aria-busy", "true");
+  try {
+    const result = await updateSocialPreference(kind, targetId, active);
+    if (focusUrl() !== route) {
+      commitSocialSnapshot(result.social, user.id, false);
+    } else if (root.isConnected && (document.activeElement === button || document.activeElement === document.body)) {
+      withFeedActionFocus(root, button, () => commitSocialSnapshot(result.social, user.id));
+    } else {
+      commitSocialSnapshot(result.social, user.id);
+    }
+  } catch (error) {
+    if (root.isConnected) showSocialError(scope, error.message || "This change could not be saved. Try again.");
+  } finally {
+    delete button.dataset.pending;
+    button.removeAttribute("aria-busy");
+  }
 }

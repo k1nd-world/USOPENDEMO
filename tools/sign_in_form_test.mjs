@@ -1,6 +1,7 @@
 // node --experimental-test-module-mocks --test tools/sign_in_form_test.mjs
 import assert from "node:assert/strict";
 import { afterEach, beforeEach, mock, test } from "node:test";
+import { setStaffAccessConfig } from "../assets/js/lib/staffAccess.js";
 
 const pages = new URL("../assets/js/pages/", import.meta.url);
 const stub = (path, exports) => mock.module(new URL(path, pages), { exports });
@@ -38,6 +39,7 @@ function credentials() { form.elements.handle.value = "  FictionalPlayer  "; for
 function render(search = "") { window.location.search = search; outlet = new Outlet(); form = outlet.form; renderSignIn(outlet); }
 
 beforeEach(() => {
+  setStaffAccessConfig({staffPasswordRequired:false});
   authenticated = false; user = { id:"fictional", displayName:"Fictional Player", personalProfile:true };
   calls = []; destination = null; toasts = []; login = async () => ({});
   globalThis.window = { location:{ search:"" } }; globalThis.document = { activeElement:null };
@@ -97,6 +99,35 @@ test("preview choice signs into the selected supplied account and retains appeal
   }
 });
 
+test("hosted moderator uses a separate password while other supplied accounts retain PIN validation", async () => {
+  setStaffAccessConfig({staffPasswordRequired:true});
+  render("?next=appeals"); await mode().fire("click");
+  form.elements.pin.value = "6253";
+  form.elements.userId.value = "u_admin"; await form.elements.userId.fire("change");
+  assert.equal(form.querySelector("[data-secret-label]").textContent, "Moderator password");
+  assert.match(form.querySelector("[data-preview-auth-help]").textContent, /separate password/);
+  assert.equal(form.elements.pin.value, ""); assert.equal(form.elements.pin.pattern, "");
+  assert.equal(form.elements.pin.inputMode, "text"); assert.equal(form.elements.pin.minLength, 16);
+  form.elements.pin.value = "fictional separate moderator password";
+  await form.fire("submit");
+  assert.deepEqual(calls.at(-1), ["u_admin", "fictional separate moderator password"]);
+  assert.equal(destination, "/appeals");
+  form.elements.userId.value = "u_trusted"; await form.elements.userId.fire("change");
+  assert.equal(form.querySelector("[data-secret-label]").textContent, "PIN");
+  assert.equal(form.elements.pin.pattern, "[0-9]{4}"); assert.equal(form.elements.pin.maxLength, 4);
+  assert.equal(form.elements.pin.value, "");
+});
+
+test("local moderator keeps the fixture PIN and hosted personal sign-in remains unchanged", async () => {
+  await mode().fire("click"); form.elements.userId.value = "u_admin"; await form.elements.userId.fire("change");
+  assert.equal(form.querySelector("[data-secret-label]").textContent, "PIN");
+  assert.equal(form.elements.pin.pattern, "[0-9]{4}");
+  setStaffAccessConfig({staffPasswordRequired:true}); await mode().fire("click");
+  assert.equal(form.querySelector("[data-secret-label]").textContent, "Password");
+  assert.equal(form.elements.pin.pattern, ""); assert.equal(form.elements.pin.maxLength, 128);
+  assert.equal(form.elements.pin.inputMode, "text");
+});
+
 test("failed sign-in keeps credentials and an error beyond toast duration, then recovers", async () => {
   credentials(); login = async () => { throw new Error("Fictional credentials were not accepted."); };
   await form.fire("submit"); mock.timers.tick(5000);
@@ -127,6 +158,8 @@ test("continuations are restricted to existing paths and validated conversation 
   assert.equal(signInDestination("?next=https://example.invalid"), "/feed");
   assert.equal(signInDestination("?next=conversation&post=//example.invalid"), "/feed");
   assert.equal(signInDestination("?next=conversation&post=p2&reply=c7&from=https://example.invalid&tab=admin"), "/feed?post=p2&reply=c7&tab=posts");
+  assert.equal(signInDestination("?next=public-profile&profile=maravolkov&tab=posts&activity=p1"), "/user/maravolkov?tab=posts#activity-post-p1");
+  assert.equal(signInDestination("?next=public-profile&profile=%2F%2Fexample.invalid&tab=posts"), "/feed");
   authenticated = true; render("?next=conversation&post=p2&reply=c7&tab=replies");
   assert.match(outlet.innerHTML, /Return to conversation/);
   assert.match(outlet.innerHTML, /href="\/feed\?post=p2&amp;reply=c7&amp;tab=replies"/);

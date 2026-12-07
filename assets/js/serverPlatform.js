@@ -1,4 +1,6 @@
-import { hydrateServerIdentity, hydrateServerPlatform } from "./store.js?v=4.24.1.brand1";
+import { commitSocialSnapshot, getLegacySocialPreferences, hydrateServerIdentity, hydrateServerPlatform } from "./store.js?v=4.24.1.brand1";
+import { clearMemberSafetyCache, replaceMemberReportCache } from "./lib/memberSafety.js";
+import { setStaffAccessConfig } from "./lib/staffAccess.js";
 
 let session = { authenticated:false, user:null, csrfToken:null, expiresAt:null };
 
@@ -30,10 +32,33 @@ export async function serverRequest(path, options = {}) {
 
 export async function bootstrapServerPlatform() {
   const payload = await serverRequest("/api/platform/bootstrap");
+  setStaffAccessConfig(payload);
   session = payload.session || session;
+  replaceMemberReportCache(session.user?.id, payload.myReports);
   hydrateServerPlatform(payload);
   hydrateServerIdentity(session.authenticated ? session.user : null);
+  if (session.authenticated && payload.social) await restoreDeviceSocialPreferences();
   return payload;
+}
+
+export function updateSocialPreference(kind, targetId, active) {
+  return serverRequest("/api/social/preferences", { method:"POST", headers:{ "Content-Type":"application/json" },
+    body:JSON.stringify({ kind, targetId, active }) });
+}
+
+async function restoreDeviceSocialPreferences() {
+  const auth = session;
+  const actor = auth.user.id;
+  const key = `k1nd.social-import.v1:${actor}`;
+  try { if (globalThis.localStorage?.getItem(key)) return; } catch (_) { /* Idempotent on the server. */ }
+  const preferences = getLegacySocialPreferences(actor);
+  if (!preferences.likedPostIds.length && !preferences.followedProfileIds.length) return;
+  try {
+    const payload = await serverRequest("/api/social/import", { method:"POST", headers:{ "Content-Type":"application/json" }, body:JSON.stringify(preferences) });
+    if (session !== auth) return;
+    commitSocialSnapshot(payload.social, actor);
+    globalThis.localStorage?.setItem(key, "1");
+  } catch (_) { /* Sign-in still works and migration can retry later. */ }
 }
 
 export async function loginServerSession(userId, pin) {
@@ -43,9 +68,11 @@ export async function loginServerSession(userId, pin) {
   return acceptSession(payload);
 }
 
-function acceptSession(payload) {
+async function acceptSession(payload) {
   session = { authenticated:true, user:payload.user, csrfToken:payload.csrfToken, expiresAt:payload.expiresAt };
-  hydrateServerIdentity(payload.user);
+  replaceMemberReportCache(payload.user.id, payload.myReports);
+  hydrateServerIdentity(payload.user, payload.social);
+  if (payload.social) await restoreDeviceSocialPreferences();
   return payload;
 }
 
@@ -69,7 +96,8 @@ export async function savePersonalProfile(profile) {
 export async function logoutServerSession() {
   const payload = await serverRequest("/api/auth/logout", { method:"POST", headers:{ "Content-Type":"application/json" }, body:"{}" });
   session = { authenticated:false, user:null, csrfToken:null, expiresAt:null };
-  hydrateServerIdentity(null);
+  clearMemberSafetyCache();
+  hydrateServerIdentity(null, payload.social);
   return payload;
 }
 

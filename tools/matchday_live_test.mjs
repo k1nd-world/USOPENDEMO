@@ -11,7 +11,6 @@ function stub(path, exports) { mock.module(new URL(path, pages), { exports }); }
 stub("../store.js?v=4.24.1.brand1", { isAdmin:() => false, useCurrentUser:() => ({}) });
 stub("../lib/moderationCopy.js", {
   moderationGuidance:() => "Edit the reaction.",
-  reactionHeading:d => d.deliveredToAthlete ? "Reaction sent" : "Reaction held for review",
 });
 stub("../moderation.js?v=4.24.1.brand1", { moderateContent:() => ({rewrite:{suggestion:rewriteSuggestion}}) });
 stub("../intentRewrite.js?v=4.24.1.brand1", { refineRewrite:() => null });
@@ -175,7 +174,9 @@ test("SSE updates score, stream and room status without replacing the focused co
   assert.deepEqual([input.selectionStart,input.selectionEnd,input.selectionDirection],[2,10,"backward"]);
   assert.equal(input.getBoundingClientRect().top,top);
   assert.equal(input.listeners.input.length,1); assert.equal(form.listeners.submit.length,1);
-  assert.match(outlet.nodes.score.innerHTML,/6–4 3–2/);
+  assert.match(outlet.nodes.score.innerHTML,/data-matchday-current-games>3/);
+  assert.match(outlet.nodes.score.innerHTML,/data-matchday-sets-won>1/);
+  assert.match(outlet.nodes.score.innerHTML,/Sofia/);
   assert.equal(outlet.nodes.stream.rows.length,2);
   assert.match(outlet.nodes.status.innerHTML,/paused/);
   sources[0].emit(snapshot(2,0));
@@ -217,7 +218,7 @@ test("own clean/warning/review results keep the composer and preserve newer typi
   input.value="Original reaction"; await input.fire("input");
   await form.fire("submit");
   assert.equal(input.value,""); assert.equal(outlet.nodes.input,input);
-  assert.match(outlet.nodes.decision.innerHTML,/Reaction sent/);
+  assert.match(outlet.nodes.decision.innerHTML,/data-fan-delivery-status>Delivered/);
   for (const outcome of ["warning","review"]) {
     input.value="Draft needs editing";
     send=async () => ({arena:snapshot(3),fanDecision:{outcome,deliveredToAthlete:false}});
@@ -267,7 +268,7 @@ test("edit and rewrite controls remain active, and Leave invalidates the old str
   };
   await outlet.nodes.decision.fire("click",{closest:selector => selector==="[data-arena-rewrite]" ? rewriteButton : null});
   assert.equal(input.value,""); assert.equal(outlet.nodes.input,input);
-  assert.match(outlet.nodes.decision.innerHTML,/Reaction sent/);
+  assert.match(outlet.nodes.decision.innerHTML,/data-fan-delivery-status>Delivered/);
   const source=sources[0];
   await outlet.nodes.leave.fire("click");
   await Promise.resolve();
@@ -339,7 +340,7 @@ test("send failure survives live updates, preserves draft and can be retried", a
   send=async () => ({arena:snapshot(3,2),fanDecision:{outcome:"clean",deliveredToAthlete:true}});
   await recover(region);
   assert.equal(region.hidden,true); assert.equal(input.value,"");
-  assert.match(outlet.nodes.decision.innerHTML,/Reaction sent/);
+  assert.match(outlet.nodes.decision.innerHTML,/data-fan-delivery-status>Delivered/);
 });
 
 test("rewrite and Leave failures stay near their own controls", async () => {
@@ -473,4 +474,21 @@ test("unsupported suggested versions and authoritative validation preserve the o
   assert.equal(input.value,"Original reaction");
   assert.equal(errorCopy(outlet.nodes.sendError),"Remove the monkey emoji and try again.");
   assert.equal(input.attributes["aria-invalid"],"true");
+});
+
+test("public reactions use delivery labels without timings or private withheld metadata", async () => {
+  await renderAudienceArena(outlet);
+  const next=snapshot(2,3);
+  Object.assign(next.roomStream[0],{outcome:"warning",deliveredToAthlete:false,category:"private-policy-category",safePreview:"[withheld · evidence private-digest]",latencyMs:543});
+  Object.assign(next.roomStream[1],{outcome:"review",deliveredToAthlete:false,safePreview:"[withheld · evidence another-private-digest]"});
+  sources[0].emit(next);
+  const html=outlet.nodes.stream.innerHTML;
+  assert.match(html,/Withheld/); assert.match(html,/Needs review/); assert.match(html,/Delivered/);
+  assert.doesNotMatch(html,/Edit reaction|private-policy|private-digest|\d+ms|Reached athlete/);
+  outlet.nodes.input.value="Author's draft";
+  send=async () => ({arena:next,fanDecision:{outcome:"warning",deliveredToAthlete:false}});
+  await outlet.nodes.form.fire("submit");
+  assert.match(outlet.nodes.decision.innerHTML,/data-fan-delivery-status>Withheld/);
+  assert.match(outlet.nodes.decision.innerHTML,/Edit the reaction\./);
+  assert.match(outlet.nodes.decision.innerHTML,/data-edit-reaction>Edit reaction/);
 });

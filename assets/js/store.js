@@ -10,6 +10,7 @@
 import { uid, avatarDataUri } from "./lib/util.js";
 import { DEMO_PHOTOS } from "./lib/photos.js";
 import { moderateContent } from "./moderation.js?v=4.24.1.brand1";
+import { setPersonalParticipation, canCommentInPersonalPilot } from "./lib/personalParticipation.js";
 
 const LS_STATE = "k1nd_state_v4_15_authenticated_platform";
 const REPORT_STORAGE_PREFIX = "k1nd_device_report_v1:";
@@ -400,6 +401,7 @@ mergeStoredReports();
 
 let currentUserId = "u_observer";
 let serverAuthenticated = false;
+let serverSocial = null;
 
 // ---- subscription (so UI re-renders on any change) -------------------------
 const listeners = new Set();
@@ -440,6 +442,7 @@ export function useCurrentUser() { return currentUser(); }
 export function isServerAuthenticated() { return serverAuthenticated; }
 
 export function hydrateServerPlatform(payload = {}) {
+  if (payload.participation) setPersonalParticipation(payload.participation);
   if (Array.isArray(payload.profiles) && payload.profiles.length) {
     state.profiles = payload.profiles.map((profile) => {
       if (profile.id !== "u_tennisdesk") return profile;
@@ -453,10 +456,12 @@ export function hydrateServerPlatform(payload = {}) {
   }
   if (Array.isArray(payload.posts)) state.posts = payload.posts;
   if (Array.isArray(payload.comments)) state.comments = payload.comments;
+  if (payload.social) serverSocial = payload.social;
   emit();
 }
 
-export function hydrateServerIdentity(user = null) {
+export function hydrateServerIdentity(user = null, social = null) {
+  if (social) serverSocial = social;
   serverAuthenticated = !!user;
   if (user) {
     const saved = getProfile(user.id);
@@ -475,7 +480,9 @@ export function setCurrentUser(id) {
 }
 
 // ---- permission logic (enforced here, not just in the UI) ------------------
-export function canComment(user = currentUser()) {
+export function canComment(user = currentUser(), postId = null, parentId = null) {
+  if (user?.personalProfile) return canCommentInPersonalPilot(user, postId, parentId,
+    { authenticated:serverAuthenticated && user.id === currentUserId, posts:state.posts, comments:state.comments });
   return !!user && user.role !== ROLES.OBSERVER;
 }
 export function canPublish(user = currentUser()) {
@@ -492,12 +499,39 @@ export function isAdmin(user = currentUser()) {
 
 // ---- write functions (permission-enforcing) --------------------------------
 export function addLike(userId, postId) {
-  // Everyone, including observers, may like.
   const exists = state.likes.find((l) => l.userId === userId && l.postId === postId);
   if (exists) return { ok: true, alreadyLiked: true };
   state.likes.push({ id: uid("l"), userId, postId, createdAt: new Date().toISOString() });
   emit();
   return { ok: true };
+}
+
+export function hasLiked(userId, postId) {
+  if (!serverSocial) return state.likes.some((row) => row.userId === userId && row.postId === postId);
+  return serverSocial.viewerId === userId && serverSocial.likedPostIds.includes(postId);
+}
+
+export function getLikeCount(postId) {
+  return serverSocial ? serverSocial.likeCounts[postId] || 0 : state.likes.filter((row) => row.postId === postId).length;
+}
+
+export function getGivenLikeCount(userId) {
+  if (!serverSocial) return state.likes.filter((row) => row.userId === userId).length;
+  return serverSocial.viewerId === userId ? serverSocial.likedPostIds.length : 0;
+}
+
+export function getLegacySocialPreferences(userId) {
+  return {
+    likedPostIds: [...new Set(state.likes.filter((row) => row.userId === userId && /^l_/.test(row.id)).map((row) => row.postId))].slice(0, 1000),
+    followedProfileIds: [...new Set(state.follows.filter((row) => row.followerId === userId && /^fw_/.test(row.id)).map((row) => row.targetId))].slice(0, 1000),
+  };
+}
+
+export function commitSocialSnapshot(snapshot, actor, notify = true) {
+  if (!serverAuthenticated || currentUserId !== actor || snapshot?.viewerId !== actor) return;
+  if (serverSocial?.viewerId === actor && serverSocial.revision > snapshot.revision) return;
+  serverSocial = snapshot;
+  if (notify) emit();
 }
 export function removeLike(userId, postId) {
   const before = state.likes.length;
@@ -517,23 +551,23 @@ export function toggleRepost(user, postId) {
 
 // ---- follows ---------------------------------------------------------------
 export function isFollowing(userId, targetId) {
-  return state.follows.some((f) => f.followerId === userId && f.targetId === targetId);
+  return (serverSocial?.follows || state.follows).some((f) => f.followerId === userId && f.targetId === targetId);
 }
 export function getFollowerCount(targetId) {
   const base = getProfile(targetId)?.baseFollowers || 0;
-  return base + state.follows.filter((f) => f.targetId === targetId).length;
+  return base + (serverSocial?.follows || state.follows).filter((f) => f.targetId === targetId).length;
 }
 export function getFollowingCount(userId) {
-  return state.follows.filter((f) => f.followerId === userId).length;
+  return (serverSocial?.follows || state.follows).filter((f) => f.followerId === userId).length;
 }
 export function getFollowers(targetId) {
-  return state.follows
+  return (serverSocial?.follows || state.follows)
     .filter((f) => f.targetId === targetId)
     .map((f) => getProfile(f.followerId))
     .filter(Boolean);
 }
 export function getFollowing(userId) {
-  return state.follows
+  return (serverSocial?.follows || state.follows)
     .filter((f) => f.followerId === userId)
     .map((f) => getProfile(f.targetId))
     .filter(Boolean);
@@ -632,7 +666,7 @@ function moderationEvidence(result, envelope = {}, serverReceipt = null) {
 }
 
 export function addComment(user, postId, content, moderationStatus = "clean", parentId = null, moderationMeta = {}) {
-  if (!canComment(user)) return { ok: false, error: "Only verified users can comment." };
+  if (!canComment(user, postId, parentId)) return { ok: false, error: "You can’t comment in this conversation." };
   if (moderationStatus !== "approved_after_review" && (!moderationMeta.serverReceipt?.receiptId || !moderationMeta.serverReceipt?.publicationId || moderationMeta.serverReceipt?.publicationAuthorized !== true)) {
     return { ok:false, error:"A server-verified publication authorization is required before publication." };
   }
@@ -807,8 +841,8 @@ export function logModerationEvent(userId, contentType, originalText, eventType,
 // addPost/addComment and therefore cannot appear in the feed by accident.
 export function submitForEnhancedReview(user, payload = {}) {
   if (!user) return { ok: false, error: "Sign in to submit for review." };
-  if (payload.contentType === "comment" && !canComment(user))
-    return { ok: false, error: "Only verified users can comment." };
+  if (payload.contentType === "comment" && !canComment(user, payload.postId, payload.parentId))
+    return { ok: false, error: "You can’t comment in this conversation." };
   if (payload.contentType === "post" && !canPublish(user))
     return { ok: false, error: "Posting access is invite-only for trusted users." };
 

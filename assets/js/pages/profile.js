@@ -9,18 +9,39 @@ import { sealSvg, authorBadges, toast } from "../lib/ui.js";
 import { isPublicExperience } from "../lib/publicExperience.js?v=4.24.1.brand1";
 import { attachLiveSafetyGuard } from "../lib/liveGuard.js?v=4.24.1.brand1";
 import { hasUnsupportedEmoji, UNSUPPORTED_EMOJI_MESSAGE } from "../lib/unsupportedEmoji.js";
+import { PERSONAL_PILOT_ACCESS, PERSONAL_PUBLISHER_ACCESS, PERSONAL_INVITATION_ACCESS, personalPilotHref } from "../lib/personalParticipation.js";
+
+let profileNavigationVersion = 0;
+let profileNavigationReady = false;
+function watchProfileNavigation() {
+  if (profileNavigationReady || typeof window === "undefined" || !window.addEventListener) return;
+  profileNavigationReady = true;
+  window.addEventListener("k1nd:navigate", () => { profileNavigationVersion++; });
+}
+function profileUrl() { return window.location.pathname + window.location.search + window.location.hash; }
+function focusSavedProfile(userId, url, navigationVersion, originalForm) {
+  requestAnimationFrame(() => {
+    if (url !== profileUrl() || navigationVersion !== profileNavigationVersion || !isServerAuthenticated() || useCurrentUser().id !== userId) return;
+    const main = document.getElementById("outlet");
+    const profile = main?.querySelector("[data-member-profile-id]");
+    if (!profile?.isConnected || profile.dataset.memberProfileId !== userId || !main.contains(profile)) return;
+    const active = document.activeElement;
+    if (active && active !== document.body && active !== document.documentElement && !originalForm.contains(active)) return;
+    profile.querySelector("[data-profile-edit-toggle]")?.focus();
+  });
+}
 
 function userMetrics(userId, s) {
   const ev = s.moderationEvents.filter((m) => m.userId === userId);
   return {
-    posts: s.posts.filter((p) => p.authorId === userId).length,
-    comments: s.comments.filter((c) => c.authorId === userId).length,
+    posts: s.posts.filter((p) => p.authorId === userId && p.moderationStatus !== "removed").length,
+    comments: s.comments.filter((c) => c.authorId === userId && c.moderationStatus !== "removed").length,
     likesGiven: s.likes.filter((l) => l.userId === userId).length,
     clean: ev.filter((m) => m.eventType === "clean").length,
     warnings: ev.filter((m) => m.eventType === "warning").length,
     rewrites: ev.filter((m) => m.eventType === "rewrite_accepted").length,
     blocks: ev.filter((m) => m.eventType === "block").length,
-    reportsMade: s.reports.filter((r) => r.reporterId === userId).length,
+    reportsMade: s.reports.filter((r) => r.reporterId === userId && /^r_/.test(r.id) && r.source !== "fixture").length,
   };
 }
 
@@ -51,9 +72,41 @@ function statusPill(status) {
   return `<span class="status-pill ${cls}">${cls === "ok" ? sealSvg(14) : ""} ${label}</span>`;
 }
 
+function accessNote(user) {
+  if (user.personalProfile) return canPublish(user) ? PERSONAL_PUBLISHER_ACCESS : PERSONAL_PILOT_ACCESS;
+  if (isAdmin(user)) {
+    const actions = [canPublish(user) ? "post" : "", canComment(user) ? "comment" : ""].filter(Boolean);
+    return actions.length ? `This staff preview account can ${actions.join(", ")} and use the moderation workspace.` : "This staff preview account has browsing and moderation workspace access.";
+  }
+  if (canPublish(user) && canComment(user)) return "This preview account can post and comment. Identity checks are simulated.";
+  if (canPublish(user)) return "This preview account can start posts. Commenting is not enabled for this account.";
+  if (canComment(user)) return "This preview account can comment. Starting posts is limited to designated accounts.";
+  return "This preview account can browse, follow people and like posts; posting and commenting are not enabled.";
+}
+
+function accountActivity(user) {
+  return `<section class="info-card profile-account-activity" aria-labelledby="profile-account-activity-title" data-profile-account-activity>
+    <h2 id="profile-account-activity-title">Account activity</h2>
+    <div class="profile-account-links">
+      <a class="profile-account-link" data-link href="/submissions" data-profile-submissions><strong>My submissions</strong><span>Track posts you sent for review.</span></a>
+      <a class="profile-account-link" data-link href="/appeals" data-profile-appeals><strong>Appeal decisions</strong><span>Ask for a review and check your appeals.</span></a>
+    </div>
+    <div class="profile-account-tools">${user.personalProfile ? `<a class="text-link" data-link href="${escapeHtml(personalPilotHref())}" data-personal-pilot-link>Join a pilot conversation</a>${canPublish(user) ? '<a class="text-link" data-link href="/create">Create a post</a>' : ""}` : `<a class="text-link" data-link href="/verify">Verification details</a>${isAdmin(user) ? '<a class="text-link" data-link href="/admin">Moderation workspace</a>' : ""}`}</div>
+  </section>`;
+}
+
+function participationMetrics(metrics, publicMode) {
+  const values = [[metrics.posts, "Posts published"], [metrics.comments, "Comments made"], [metrics.likesGiven, "Likes given"], [metrics.reportsMade, "Reports made"]];
+  if (!publicMode) values.push([metrics.clean, "Clean messages"], [metrics.warnings, "Warnings received"], [metrics.rewrites, "Safer rewrites accepted"], [metrics.blocks, "Hard-blocked attempts"]);
+  const visible = publicMode ? values.filter(([count]) => count > 0) : values;
+  if (!visible.length) return "";
+  return `<section class="info-card profile-participation" data-profile-participation><h2>Participation</h2><div class="metric-grid">${visible.map(([count, label]) => `<div class="metric"><b>${count}</b><span>${label}</span></div>`).join("")}</div></section>`;
+}
+
 export function renderProfile(outlet) {
+  watchProfileNavigation();
   if (!isServerAuthenticated()) {
-    outlet.innerHTML = `<div class="profile-wrap"><div class="page-head"><div>
+    outlet.innerHTML = `<div class="profile-wrap member-profile-page"><div class="page-head"><div>
       <span class="eyebrow">Your account</span><h1>Create a profile</h1></div></div>
       <p>Already have a profile? <a class="text-link" data-link href="/sign-in?account=personal">Sign in with your handle</a>.</p>
       ${createProfileSection()}</div>`;
@@ -66,35 +119,30 @@ export function renderProfile(outlet) {
   const m = userMetrics(user.id, s);
   const lastV = [...s.verificationEvents].reverse().find((v) => v.userId === user.id);
 
-  const myPosts = s.posts.filter((p) => p.authorId === user.id).map((p) => ({ type: "Post", text: p.content, at: p.createdAt }));
-  const myComments = s.comments.filter((c) => c.authorId === user.id).map((c) => ({ type: "Comment", text: c.content, at: c.createdAt }));
+  const myPosts = s.posts.filter((p) => p.authorId === user.id && p.moderationStatus !== "removed").map((p) => ({ type: "Post", text: p.content, at: p.createdAt }));
+  const myComments = s.comments.filter((c) => c.authorId === user.id && c.moderationStatus !== "removed").map((c) => ({ type: "Comment", text: c.content, at: c.createdAt }));
   const activity = [...myPosts, ...myComments].sort((a, b) => new Date(b.at) - new Date(a.at)).slice(0, 6);
 
   outlet.innerHTML = `
-    <div class="profile-wrap">
+    <div class="profile-wrap member-profile-page" data-member-profile-id="${escapeHtml(user.id)}">
       <div class="page-head"><span class="eyebrow">Your profile</span></div>
 
-      <div class="profile-header member-profile-card">
+      <section class="profile-header member-profile-card" aria-labelledby="member-profile-name" data-profile-summary>
         <img class="avatar avatar-lg" src="${user.avatarUrl}" alt="">
         <div class="who">
-          <div class="row gap-8 wrap">${statusPill(user.verificationStatus)}</div>
-          <h1>${escapeHtml(user.displayName)}</h1>
+          <h1 id="member-profile-name">${escapeHtml(user.displayName)}</h1>
           <span class="member-handle">@${escapeHtml(user.handle || user.id)}</span>
-          ${user.bio ? `<p>${escapeHtml(user.bio)}</p>` : ""}
-          <div class="row gap-8 wrap">
-            ${publicMode ? "" : authorBadges(user)}
-            ${publicMode ? "" : `<span class="badge">${escapeHtml(user.role)}</span>`}
-            <span class="badge">member since ${fmtDate(user.createdAt)}</span>
-          </div>
+          ${user.bio ? `<p class="member-profile-bio">${escapeHtml(user.bio)}</p>` : user.personalProfile ? '<p class="member-profile-bio muted">Add a bio to introduce yourself to the community.</p>' : ""}
+          <p class="member-profile-meta">Member since ${fmtDate(user.createdAt)}</p>
+          ${publicMode ? "" : `<div class="row gap-8 wrap">${statusPill(user.verificationStatus)}${authorBadges(user)}<span class="badge">${escapeHtml(user.role)}</span></div>`}
           ${publicMode ? "" : `<div class="profile-demo-note">🔒 Demo verification status — no real identity is stored.</div>`}
         </div>
-        <div class="row gap-8 wrap">
+        <div class="member-profile-actions">
           ${user.personalProfile ? '<button class="btn btn-teal" type="button" data-profile-edit-toggle aria-expanded="false" aria-controls="profile-fields">Edit profile</button>' : ""}
-          <a class="btn btn-ghost" data-link href="${profilePath(user)}">View public profile</a>
-          ${user.personalProfile ? "" : `<a class="btn btn-ghost" data-link href="/verify">Manage verification</a>`}
-          <a class="btn btn-ghost" data-link href="/appeals">Appeal decisions</a>
+          <a class="btn btn-ghost" data-link href="${profilePath(user)}" data-public-profile-preview>Preview public profile</a>
         </div>
-      </div>
+      </section>
+      <p class="profile-access-note" data-profile-access>${escapeHtml(accessNote(user))}</p>
 
       ${user.personalProfile ? `<form class="info-card profile-edit-card profile-edit-form" id="profile-fields" data-profile-edit-form hidden>
           <h2>Edit profile</h2>
@@ -113,46 +161,35 @@ export function renderProfile(outlet) {
             <button class="btn btn-teal" type="submit">Save profile</button>
           </div>
           <p class="form-error" role="alert" data-profile-error hidden></p>
-        </form>` : createProfileSection()}
+        </form>` : ""}
 
-      <div class="profile-grid ${publicMode ? "public-profile-mode" : ""}">
+      ${accountActivity(user)}
+      ${!user.personalProfile ? `<details class="profile-invitation-secondary"><summary>Create a personal profile with an invitation</summary>${createProfileSection(false)}</details>` : ""}
+
+      ${publicMode ? "" : `<div class="profile-grid">
         <div class="info-card">
-          <div class="card-eyebrow">${publicMode ? "Account access" : "Verification &amp; access"}</div>
-          ${user.personalProfile ? '<p>You can browse the feed, follow people and like posts. Commenting and posting are limited to designated preview accounts.</p><a class="text-link" data-link href="/feed">Browse the feed</a>' : ""}
+          <div class="card-eyebrow">Verification &amp; access</div>
           <div class="kvline"><span class="k">Status</span><span class="v">${prettyStatus(user.verificationStatus)}</span></div>
-          ${publicMode ? "" : `<div class="kvline"><span class="k">Provider</span><span class="v">${lastV ? "Simulated" : "—"}</span></div>`}
-          ${publicMode ? "" : `<div class="kvline"><span class="k">Reference</span><span class="v mono">${lastV ? escapeHtml(lastV.referenceId) : "—"}</span></div>`}
+          <div class="kvline"><span class="k">Provider</span><span class="v">${lastV ? "Simulated" : "—"}</span></div>
+          <div class="kvline"><span class="k">Reference</span><span class="v mono">${lastV ? escapeHtml(lastV.referenceId) : "—"}</span></div>
           <div class="kvline"><span class="k">Can comment</span><span class="v">${yn(canComment(user))}</span></div>
           <div class="kvline"><span class="k">Can publish posts</span><span class="v">${yn(canPublish(user))}</span></div>
-          ${publicMode ? "" : `<div class="kvline"><span class="k">Admin access</span><span class="v">${yn(isAdmin(user))}</span></div>`}
+          <div class="kvline"><span class="k">Admin access</span><span class="v">${yn(isAdmin(user))}</span></div>
         </div>
 
-        ${publicMode ? "" : `<div class="info-card">
+        <div class="info-card">
           <div class="card-eyebrow">Trust score</div>
           <div class="trust-block">
             ${trustRing(user.trustScore)}
             <div class="desc">Built from verified status and a clean participation history. Warnings and blocks lower it; constructive posting raises it.</div>
           </div>
-        </div>`}
-      </div>
-
-      <div class="info-card" style="margin-top:16px">
-        <div class="card-eyebrow">Participation metrics</div>
-        <div class="metric-grid">
-          <div class="metric accent"><b>${m.posts}</b><span>Posts published</span></div>
-          <div class="metric accent"><b>${m.comments}</b><span>Comments made</span></div>
-          <div class="metric"><b>${m.likesGiven}</b><span>Likes given</span></div>
-          ${publicMode ? "" : `<div class="metric"><b>${m.clean}</b><span>Clean messages</span></div>`}
-          ${publicMode ? "" : `<div class="metric warnc"><b>${m.warnings}</b><span>Warnings received</span></div>`}
-          ${publicMode ? "" : `<div class="metric accent"><b>${m.rewrites}</b><span>Safer rewrites accepted</span></div>`}
-          ${publicMode ? "" : `<div class="metric blockc"><b>${m.blocks}</b><span>Hard-blocked attempts</span></div>`}
-          <div class="metric"><b>${m.reportsMade}</b><span>Reports made</span></div>
         </div>
-      </div>
+      </div>`}
 
-      <div class="info-card" style="margin-top:16px">
-        <div class="card-eyebrow">Recent activity</div>
-        <p><a class="text-link" data-link href="/submissions">My submissions</a></p>
+      ${participationMetrics(m, publicMode)}
+
+      ${activity.length || !publicMode ? `<section class="info-card profile-recent-activity">
+        <h2>Recent contributions</h2>
         <div class="activity-list">
           ${activity.length
             ? activity.map((a) => `
@@ -160,18 +197,18 @@ export function renderProfile(outlet) {
                 <div class="meta">${a.type} · ${timeAgo(a.at)} ago</div>
                 <div class="txt">${escapeHtml(a.text)}</div>
               </div>`).join("")
-            : `<div class="activity-empty">${user.personalProfile ? "Browse the feed to find people to follow and posts to like." : "No posts or comments yet. " + (canComment(user) ? "Join the conversation on the feed." : "Get verified to participate.")}</div>`}
+            : `<div class="activity-empty">${user.personalProfile ? "Join a pilot conversation to leave your first comment." : "No posts or comments yet. " + (canComment(user) ? "Join the conversation on the feed." : "Get verified to participate.")}</div>`}
         </div>
-      </div>
+      </section>` : ""}
     </div>`;
 
   attachProfileEdit(outlet);
 }
 
-function createProfileSection() {
+function createProfileSection(includeAccess = true) {
   return `<section class="info-card stack">
     <h2>Your invitation</h2>
-    <p>With this invitation, you can browse the feed, follow people and like posts. Commenting and posting are limited to designated preview accounts.</p>
+    <p ${includeAccess ? 'class="profile-access-note" data-profile-access' : ""}>${escapeHtml(PERSONAL_INVITATION_ACCESS)}</p>
     <p>Enter the single-use code from your host and choose your own sign-in details. Your handle, display name and bio will be public.</p>
     <form class="profile-edit-form" data-create-personal>
       <label class="field"><span>Invitation code</span><input name="invitation" autocomplete="off" autocapitalize="none" spellcheck="false" maxlength="32" required></label>
@@ -197,7 +234,7 @@ function attachProfileEdit(outlet) {
       await createPersonalProfile(data.get("invitation").trim(), data.get("handle"), data.get("password"), {
         displayName:data.get("displayName"), bio:data.get("bio"),
       });
-      toast("Your profile is ready. You can browse the feed.");
+      toast("Your profile is ready. You can join the pilot conversations.");
     }));
     return;
   }
@@ -223,6 +260,7 @@ function attachProfileEdit(outlet) {
   bio?.addEventListener("input", () => { if (count) count.textContent = String(bio.value.length); });
 
   form.addEventListener("submit", (event) => submitProfile(event, async (data) => {
+    const url = profileUrl(), navigationVersion = profileNavigationVersion, userId = useCurrentUser().id;
     await savePersonalProfile({
       displayName: data.get("displayName"),
       bio: data.get("bio"),
@@ -230,6 +268,7 @@ function attachProfileEdit(outlet) {
       favouriteSport: data.get("favouriteSport"),
     });
     toast("Profile updated");
+    focusSavedProfile(userId, url, navigationVersion, form);
   }));
 }
 

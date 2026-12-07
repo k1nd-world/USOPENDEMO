@@ -1,5 +1,6 @@
 import { isAdmin, useCurrentUser } from "../store.js?v=4.24.1.brand1";
-import { moderationGuidance, reactionHeading } from "../lib/moderationCopy.js";
+import { moderationGuidance } from "../lib/moderationCopy.js";
+import { matchdayScore, reactionDelivery } from "../lib/matchdayDisplay.js";
 import { unsupportedEmojiDecision, UNSUPPORTED_EMOJI_MESSAGE } from "../lib/unsupportedEmoji.js";
 import { moderateContent } from "../moderation.js?v=4.24.1.brand1";
 import { refineRewrite } from "../intentRewrite.js?v=4.24.1.brand1";
@@ -261,7 +262,7 @@ function updateFanLive(outlet) {
   if (court) court.textContent = fanArena.event.court;
   const intro = outlet.querySelector("[data-fan-intro]");
   if (intro) intro.textContent = `Share your take on the match. Messages are checked before they reach ${fanArena.event.score.player}.`;
-  replaceHtmlIfChanged(outlet.querySelector("[data-fan-score]"), scoreCardContents(fanArena.event));
+  replaceHtmlIfChanged(outlet.querySelector("[data-fan-score]"), fanScoreCardContents(fanArena.event));
   replaceHtmlIfChanged(stream, fanStreamHtml());
   replaceHtmlIfChanged(outlet.querySelector("[data-fan-room-status]"), fanRoomStatusHtml());
   stream.scrollTop = streamTop; stream.scrollLeft = streamLeft;
@@ -298,10 +299,12 @@ function updateFanDecision(outlet) {
 function renderFanDecision() {
   if (!fanDecision) return "";
   const d = fanDecision;
+  const delivery = reactionDelivery(d);
   const rewrite = ["warning", "review"].includes(d.outcome) && fanRewrite?.suggestion
     ? `<div class="arena-rewrite"><span>Suggested draft</span><blockquote>${escapeHtml(fanRewrite.suggestion)}</blockquote><button class="btn btn-ghost btn-sm" type="button" data-arena-rewrite aria-describedby="matchday-rewrite-error">Send this version</button></div>` : "";
-  return `<div class="arena-decision outcome-${escapeHtml(d.outcome)}" role="status">
-    <div class="arena-decision-head"><b>${reactionHeading(d)}</b></div>
+  return `<div class="arena-decision outcome-${escapeHtml(d.outcome)}" role="status" data-reaction-delivery="${delivery.key}">
+    <div class="arena-decision-head"><b data-fan-delivery-status>${delivery.label}</b></div>
+    <p class="matchday-reaction-detail">${escapeHtml(delivery.detail)}</p>
     ${d.deliveredToAthlete ? "" : `<p>${escapeHtml(moderationGuidance(d))}</p>
       <button class="btn btn-ghost btn-sm" type="button" data-edit-reaction>Edit reaction</button>`}
     ${rewrite}
@@ -398,7 +401,7 @@ function attachFan(outlet) {
       fanDraft = input.value;
       fanRewrite = null; updateFanDecision(outlet);
       clearFanError(outlet, "rewrite"); clearFanError(outlet, "send");
-      toast(result.fanDecision.deliveredToAthlete ? `Your safer version reached ${fanArena.event.score.player}` : "The new draft needs another check");
+      toast(result.fanDecision.deliveredToAthlete ? "Suggested version delivered to the athlete stream in this preview." : "The new draft needs another check");
     } catch (error) { if (active()) showFanError(outlet, "rewrite", error); }
     finally { if (active()) { sending = false; submit.disabled = false; rewriteButton.disabled = false; } }
   });
@@ -474,7 +477,7 @@ function paintAthlete(outlet, code) {
   const athlete = athleteArena.athlete;
   outlet.innerHTML = `<div class="arena-athlete-screen">
     <header class="arena-athlete-head"><div><span class="arena-live-pill"><i></i> LIVE PROTECTED STREAM · ${connectionLabel(athleteConnection)}</span><h1>${escapeHtml(athlete.displayName)}</h1><p>${escapeHtml(athlete.handle)} · ${escapeHtml(athleteArena.event.court)} · personal shield ${escapeHtml(athleteArena.state.shieldLevel)}</p></div><div class="athlete-score"><span><b>${escapeHtml(athleteArena.event.score.sets)}</b><small>vs ${escapeHtml(athleteArena.event.score.opponent)}</small></span><span><b>LIVE</b><small>${escapeHtml(athleteArena.event.court)}</small></span></div></header>
-    <section class="athlete-screen-proof"><span><b>${c.delivered}</b> live messages</span><span><b>${c.withheld}</b> kept away</span><span><b>0</b> hostile originals shown</span><span><b>${athleteArena.latency.latestMs ?? "—"}ms</b> latest local decision</span></section>
+    <section class="athlete-screen-proof"><span><b>${c.delivered}</b> live messages</span><span><b>${c.withheld}</b> kept away</span><span><b>0</b> hostile originals shown</span></section>
     <section class="arena-athlete-main"><div class="athlete-live-inbox"><div><span class="mini-kicker">Live audience</span><h2>What ${escapeHtml(athlete.displayName)} receives</h2></div><div class="athlete-live-list">${athleteArena.athleteInbox.slice().reverse().map(athleteItem).join("") || `<div class="athlete-live-empty"><b>Your stream is ready</b><p>Allowed live reactions will arrive here without exposing intercepted originals.</p></div>`}</div></div>
       <aside class="athlete-live-aside"><div class="athlete-shield-orb">K1</div><span class="mini-kicker">Personal shield digest</span><h2>${escapeHtml(athleteArena.shieldDigest.headline)}</h2><p>${escapeHtml(athleteArena.shieldDigest.wellbeingCopy)}</p><div class="digest-tags">${athleteArena.shieldDigest.categories.map(item => `<span>${escapeHtml(pretty(item.category))} <b>${item.count}</b></span>`).join("") || `<span>Healthy conversation</span>`}</div><small>Raw hostile wording is never included in this role's server payload.</small></aside>
     </section>
@@ -540,9 +543,25 @@ function connectControl(outlet, code="") {
 function scheduleControlPoll(outlet, code="") { clearTimeout(controlPoll); controlPoll = setTimeout(async () => { if (!document.body.contains(outlet)) return stopControlLive(); try { const next = (await getAudienceArenaSummary("presenter", code)).arena; if (next.revision !== controlArena.revision) { controlArena = next; paintControl(outlet); } } catch (_) {} scheduleControlPoll(outlet, code); }, 1200); }
 
 function scoreCardContents(event) { return `<span>${escapeHtml(event.court.toUpperCase())}</span><div><b>${escapeHtml(event.score.player)}</b><strong>${escapeHtml(event.score.sets)}</strong></div><div><b>${escapeHtml(event.score.opponent)}</b><strong>LIVE</strong></div><small>● ${escapeHtml(event.round)}</small>`; }
-function scoreCard(event, attribute="") { return `<div class="arena-score-card" ${attribute}>${scoreCardContents(event)}</div>`; }
-function streamItem(item) { return `<article class="arena-stream-item outcome-${escapeHtml(item.outcome)}" data-arena-message-id="${escapeHtml(item.messageId)}"><span>${item.deliveredToAthlete ? "✓" : "⊘"}</span><div><b>${escapeHtml(item.displayName)}</b><p>${escapeHtml(item.safePreview)}</p><small>${item.deliveredToAthlete ? "Reached athlete" : pretty(item.category)} · ${item.latencyMs}ms · ${timeAgo(item.createdAt)} ago</small></div></article>`; }
-function athleteItem(item) { return `<article><span>${escapeHtml(initials(item.displayName))}</span><div><b>${escapeHtml(item.displayName)}</b><p>${escapeHtml(item.safePreview)}</p><small>event verified · ${item.latencyMs}ms · ${timeAgo(item.createdAt)} ago</small></div></article>`; }
+function fanScoreCardContents(event) {
+  const score = event.score || {};
+  const model = matchdayScore(score);
+  if (!model) return `<p class="matchday-score-fallback">${escapeHtml(score.player)} · ${escapeHtml(score.opponent)}</p><p class="matchday-score-fallback">Reported set score: ${escapeHtml(score.sets || "Unavailable")}</p>`;
+  const currentHeader = model.current ? `<th scope="col" class="matchday-score-current">Current set<small>Set ${model.current.number}</small></th>` : "";
+  const rows = [score.player, score.opponent].map((name, index) => `<tr data-matchday-score-player="${index === 0 ? "primary" : "opponent"}">
+    <th scope="row">${escapeHtml(name)}</th><td data-matchday-sets-won>${model.setsWon[index]}</td>
+    ${model.completed.map(games => `<td>${games[index]}</td>`).join("")}
+    ${model.current ? `<td class="matchday-score-current" data-matchday-current-games>${model.current.games[index]}</td>` : ""}</tr>`).join("");
+  return `<table class="matchday-score-table"><caption>${escapeHtml(event.round)} · Sample score</caption>
+    <thead><tr><th scope="col">Player</th><th scope="col">Sets won</th>${model.completed.map((_, index) => `<th scope="col">Set ${index + 1}</th>`).join("")}${currentHeader}</tr></thead>
+    <tbody>${rows}</tbody></table>`;
+}
+function scoreCard(event, attribute="") { return `<div class="arena-score-card ${attribute ? "matchday-score-card" : ""}" ${attribute}>${attribute ? fanScoreCardContents(event) : scoreCardContents(event)}</div>`; }
+function streamItem(item) {
+  const delivery = reactionDelivery(item);
+  return `<article class="arena-stream-item outcome-${escapeHtml(item.outcome)}" data-arena-message-id="${escapeHtml(item.messageId)}" data-reaction-delivery="${delivery.key}"><span aria-hidden="true">${delivery.icon}</span><div><b>${escapeHtml(item.displayName)}</b><p>${escapeHtml(item.deliveredToAthlete ? item.safePreview : delivery.detail)}</p><small><span class="matchday-reaction-status">${delivery.label}</span> · <time datetime="${escapeHtml(item.createdAt)}">${timeAgo(item.createdAt)} ago</time></small></div></article>`;
+}
+function athleteItem(item) { return `<article><span>${escapeHtml(initials(item.displayName))}</span><div><b>${escapeHtml(item.displayName)}</b><p>${escapeHtml(item.safePreview)}</p><small>Delivered · <time datetime="${escapeHtml(item.createdAt)}">${timeAgo(item.createdAt)} ago</time></small></div></article>`; }
 function ledgerItem(item) { return `<article class="outcome-${escapeHtml(item.outcome)}"><span>${item.deliveredToAthlete ? "✓" : "⊘"}</span><div><b>${escapeHtml(item.displayName)} · ${escapeHtml(pretty(item.outcome))}</b><p>${escapeHtml(item.safePreview)}</p><small>${escapeHtml(pretty(item.category))} · ${item.latencyMs}ms · digest ${escapeHtml(item.evidenceDigest)}</small></div></article>`; }
 function participantItem(item) { return `<article><span>${escapeHtml(initials(item.display_name))}</span><div><b>${escapeHtml(item.display_name)}</b><small>${escapeHtml(item.badge)} · ${item.clean_messages} delivered · ${item.interventions} interventions</small></div><em>${escapeHtml(item.status)}</em></article>`; }
 function timelineItem(item) { return `<article><i></i><div><b>${escapeHtml(item.actor_label)}</b><p>${escapeHtml(item.detail)}</p><small>${escapeHtml(pretty(item.event_type))} · ${timeAgo(item.created_at)} ago</small></div></article>`; }

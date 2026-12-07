@@ -2,9 +2,9 @@
 
 import {
   useCurrentUser, getState, getProfile, isAdmin,
-  updateReportStatus, setModerationStatus, setVerificationStatus,
+  setVerificationStatus,
   resolveEnhancedReview, submitLanguageCandidate, resolveLanguageCandidate, resolveRedTeamCase, resolvePolicyLearning,
-  resolveAppeal, getHarassmentGraph,
+  getHarassmentGraph,
 } from "../store.js?v=4.24.1.brand1";
 import { escapeHtml, timeAgo, fmtDate } from "../lib/util.js";
 import { toast } from "../lib/ui.js";
@@ -24,8 +24,10 @@ import { NEXT_WAVE_ABUSE_RULES, NEXT_WAVE_PACK_VERSION } from "../nextWaveAbuse.
 import { V412_LANGUAGE_RULES, V412_LANGUAGE_PACK_VERSION } from "../v412LanguageWave.js?v=4.24.1.brand1";
 import { V412_SIGNAL_RULES, V412_SIGNAL_PACK_VERSION } from "../v412ContextSignals.js?v=4.24.1.brand1";
 import { getLanguageQualitySnapshot } from "../languageQuality.js?v=4.24.1.brand1";
-import { getServerEvidenceSummary, getServerHealth, persistAdjudicationOnServer } from "../serverEvidence.js?v=4.24.1.brand1";
+import { getServerEvidenceSummary, getServerHealth } from "../serverEvidence.js?v=4.24.1.brand1";
 import { getModerationCases, getEvaluationSummary, updateModerationCase, serverRequest } from "../serverPlatform.js?v=4.24.1.brand1";
+import { getAppealReviewQueue, getReportReviewQueue, decideMemberAppeal, resolveMemberReport } from "../lib/memberSafety.js";
+import { mountInvitationAdmin } from "../lib/invitationAdmin.js";
 
 export function renderAdmin(outlet) {
   const user = useCurrentUser();
@@ -43,6 +45,59 @@ export function renderAdmin(outlet) {
   paint(outlet);
   hydrateServerEvidence(outlet);
   hydratePostSubmissions(outlet);
+  hydrateAppealQueue(outlet);
+  hydrateReportInbox(outlet);
+  mountInvitationAdmin(outlet.querySelector("[data-profile-invitations]"));
+}
+
+async function hydrateAppealQueue(outlet) {
+  const panel = outlet.querySelector("[data-server-appeals]");
+  const owner = useCurrentUser().id;
+  if (!panel) return;
+  const current = () => panel.isConnected && isAdmin(useCurrentUser()) && useCurrentUser().id === owner;
+  try {
+    const result = await getAppealReviewQueue();
+    if (!current()) return;
+    const rows = result.appeals || [];
+    panel.innerHTML = `<div class="adm-head"><div><h3>Member appeals</h3><p class="adm-intro">Private server queue across accounts and devices. Read the statement and recorded decision. Your reason is shown to the author; leave out restricted wording and private evidence. Changing a decision does not publish the original.</p></div><span class="adm-count">${rows.length} pending</span></div>${rows.length ? rows.map(item => `<form class="appeal-review-item" data-server-appeal="${escapeHtml(item.id)}"><div class="review-item-head"><strong>${escapeHtml(getProfile(item.userId)?.displayName || item.userId)}</strong><span>${timeAgo(item.createdAt)} ago</span><span class="badge badge-review">Appeal pending</span></div><p>${escapeHtml(item.contentType || "Legacy contribution")} · ${escapeHtml(item.originalCategory || "No receipt category recorded")}</p>${item.diagnosticReason ? `<details><summary>Recorded decision details</summary><p>${escapeHtml(item.diagnosticReason)}</p></details>` : ""}<div class="reported-content">“${escapeHtml(item.statement)}”</div><label class="field"><span>Reason visible to the author</span><textarea name="notes" rows="3" minlength="12" maxlength="600" required placeholder="Explain the final decision without restricted wording or private evidence."></textarea></label><label class="field compact-field"><span>Category if correcting</span><select name="correctedCategory"><option value="context_error">Context error</option><option value="quotation_or_report">Quotation or report</option><option value="language_ambiguity">Language ambiguity</option><option value="target_resolution">Target resolution</option><option value="policy_gap">Policy gap</option></select></label><div class="report-actions"><button class="btn btn-ghost btn-sm" type="submit" name="decision" value="upheld">Uphold</button><button class="btn btn-teal btn-sm" type="submit" name="decision" value="overturned">Overturn</button><button class="btn btn-primary btn-sm" type="submit" name="decision" value="corrected">Correct category</button></div><p class="form-error" data-safety-error role="alert" hidden></p></form>`).join("") : '<div class="adm-empty">No member appeals are waiting for review.</div>'}`;
+    panel.querySelectorAll("[data-server-appeal]").forEach(form => form.addEventListener("submit",async event => {
+      event.preventDefault();
+      if (!current() || form.dataset.saving) return;
+      form.dataset.saving = "true";
+      const buttons = form.querySelectorAll("button"); buttons.forEach(button => { button.disabled = true; });
+      try {
+        await decideMemberAppeal({appealId:form.dataset.serverAppeal,decision:event.submitter?.value,notes:form.elements.notes.value,correctedCategory:form.elements.correctedCategory.value});
+        if (current()) { toast("Appeal decision saved for the author"); await hydrateAppealQueue(outlet); }
+      } catch (error) { if (current()) { const node = form.querySelector("[data-safety-error]"); node.textContent = error.message || "The decision was not saved. Try again."; node.hidden = false; } }
+      finally { delete form.dataset.saving; buttons.forEach(button => { button.disabled = false; }); }
+    }));
+  } catch {
+    if (current()) { panel.innerHTML = '<div class="adm-head"><h3>Member appeals unavailable</h3></div><p role="alert">The server queue could not be loaded. No review decision has been made.</p><button class="btn btn-ghost" data-safety-retry>Retry appeals</button>'; panel.querySelector("[data-safety-retry]")?.addEventListener("click",() => hydrateAppealQueue(outlet)); }
+  }
+}
+
+async function hydrateReportInbox(outlet) {
+  const panel = outlet.querySelector("[data-server-reports]");
+  const owner = useCurrentUser().id;
+  if (!panel) return;
+  const current = () => panel.isConnected && isAdmin(useCurrentUser()) && useCurrentUser().id === owner;
+  try {
+    const result = await getReportReviewQueue();
+    if (!current()) return;
+    const rows = result.reports || [];
+    panel.innerHTML = `<div class="adm-head"><div><h3>Member report inbox</h3><p class="adm-intro">Reports received by the server. Review the target, then record an outcome and a reason visible to the reporter. Reviewed and Dismissed close the report; they do not remove content or suspend an account.</p></div><span class="adm-count">${rows.length} open</span></div>${rows.length ? rows.map(item => `<form class="report-item" data-server-report="${escapeHtml(item.id)}"><div class="report-top"><strong>${escapeHtml(getProfile(item.reporterId)?.displayName || item.reporterId)}</strong><span>reported a ${escapeHtml(item.targetType)} · ${timeAgo(item.createdAt)} ago</span></div><p><strong>Reason</strong> ${escapeHtml(item.reason)}</p>${item.content ? `<p>Author: ${escapeHtml(getProfile(item.content.author_id)?.displayName || item.content.author_id)}</p><div class="reported-content">${escapeHtml(item.content.content || "Photo contribution")}</div>${item.content.image_url ? `<a href="${escapeHtml(item.content.image_url)}" target="_blank" rel="noopener">Inspect attached image</a>` : ""}${item.url ? `<p><a data-link href="${escapeHtml(item.url)}">Open original conversation</a></p>` : ""}` : '<p>Content is no longer available.</p>'}<label class="field"><span>Reason visible to the reporter</span><textarea name="reason" rows="3" minlength="12" maxlength="600" required placeholder="Explain what was reviewed and the outcome without private evidence."></textarea></label><div class="report-actions"><button class="btn btn-teal btn-sm" name="status" value="reviewed" type="submit">Mark reviewed</button><button class="btn btn-ghost btn-sm" name="status" value="dismissed" type="submit">Dismiss report</button></div><p class="form-error" data-safety-error role="alert" hidden></p></form>`).join("") : '<div class="adm-empty">No member reports are waiting for review.</div>'}`;
+    panel.querySelectorAll("[data-server-report]").forEach(form => form.addEventListener("submit",async event => {
+      event.preventDefault();
+      if (!current() || form.dataset.saving) return;
+      form.dataset.saving = "true";
+      const buttons = form.querySelectorAll("button"); buttons.forEach(button => { button.disabled = true; });
+      try { await resolveMemberReport({reportId:form.dataset.serverReport,status:event.submitter?.value,reason:form.elements.reason.value}); if (current()) { toast("Report outcome saved for the reporter"); await hydrateReportInbox(outlet); } }
+      catch (error) { if (current()) { const node = form.querySelector("[data-safety-error]"); node.textContent = error.message || "The report outcome was not saved. Try again."; node.hidden = false; } }
+      finally { delete form.dataset.saving; buttons.forEach(button => { button.disabled = false; }); }
+    }));
+  } catch {
+    if (current()) { panel.innerHTML = '<div class="adm-head"><h3>Member report inbox unavailable</h3></div><p role="alert">The server inbox could not be loaded. No reports have been changed.</p><button class="btn btn-ghost" data-safety-retry>Retry reports</button>'; panel.querySelector("[data-safety-retry]")?.addEventListener("click",() => hydrateReportInbox(outlet)); }
+  }
 }
 
 async function hydratePostSubmissions(outlet) {
@@ -136,7 +191,7 @@ async function hydrateServerEvidence(outlet) {
 
 function paint(outlet) {
   const s = getState();
-  const openReports = s.reports.filter((r) => r.status === "open");
+  const openReports = s.reports.filter((r) => /^r_/.test(r.id) && r.status === "open");
   const enhanced = s.reviewQueue.filter((r) => r.status === "pending").sort(byNewest);
   const blocks = s.moderationEvents.filter((m) => m.eventType === "block").sort(byNewest).slice(0, 12);
   const outcomes = s.moderationEvents
@@ -148,7 +203,7 @@ function paint(outlet) {
   const policyLearnings = [...s.policyLearnings].sort(byNewest);
   const pendingRedTeam = redTeamCases.filter((item) => item.status === "captured");
   const pendingLearnings = policyLearnings.filter((item) => item.status === "awaiting_regression");
-  const pendingAppeals = s.appeals.filter((item) => item.status === "pending").sort(byNewest);
+  const pendingAppeals = s.appeals.filter((item) => /^ap_/.test(item.id) && item.status === "pending").sort(byNewest);
   const harassmentGraph = getHarassmentGraph();
   const languageQuality = getLanguageQualitySnapshot();
 
@@ -168,13 +223,13 @@ function paint(outlet) {
 
       <div class="admin-summary">
         <div class="as alert"><b>${enhanced.length}</b><span>Enhanced review</span></div>
-        <div class="as alert"><b>${openReports.length}</b><span>Open reports</span></div>
+        <div class="as alert"><b>${openReports.length}</b><span>Older device reports</span></div>
         <div class="as alert"><b>${totalBlocks}</b><span>Hard blocks</span></div>
         <div class="as warn"><b>${totalWarnings}</b><span>Warnings shown</span></div>
         <div class="as"><b>${pendingRedTeam.length}</b><span>Red-team probes</span></div>
         <div class="as"><b>${languageCandidates.filter((item) => item.status === "native_review_required").length}</b><span>Language candidates</span></div>
         <div class="as"><b>${pendingLearnings.length}</b><span>Learning queue</span></div>
-        <div class="as"><b>${pendingAppeals.length}</b><span>Pending appeals</span></div>
+        <div class="as"><b>${pendingAppeals.length}</b><span>Older device appeals</span></div>
         <div class="as"><b>${s.profiles.filter((p) => p.role !== "observer").length}</b><span>Verified members</span></div>
       </div>
 
@@ -197,9 +252,11 @@ function paint(outlet) {
         <div class="quality-boundary">${escapeHtml(languageQuality.measurementBoundary)}</div>
       </div>
 
+      <div class="adm-section" data-profile-invitations><h3>Loading profile invitations…</h3></div>
+      <div class="adm-section appeals-admin-section" data-server-appeals><h3>Loading member appeals…</h3></div>
       <div class="adm-section appeals-admin-section">
-        <div class="adm-head"><div><span class="eyebrow">Human correction loop</span><h3>Appeals and adjudication</h3><p class="adm-intro">Every decision records a reason. Corrections enter the regression backlog rather than silently changing live policy.</p></div><span class="adm-count">${pendingAppeals.length} pending</span></div>
-        ${pendingAppeals.length ? pendingAppeals.map(appealReviewItem).join("") : `<div class="adm-empty">The appeals queue is clear.</div>`}
+        <div class="adm-head"><div><h3>On this device: older appeal history</h3><p class="adm-intro">These records are preserved from the preview. Use the server queue above for genuine member decisions. This history is read-only.</p></div></div>
+        ${pendingAppeals.length ? pendingAppeals.map(item => `<article class="appeal-review-item"><strong>${escapeHtml(getProfile(item.userId)?.displayName || item.userId)}</strong><p>“${escapeHtml(item.statement)}”</p><small>Older device record · ${escapeHtml(item.status)}</small></article>`).join("") : `<div class="adm-empty">No older device appeals.</div>`}
       </div>
 
       <div class="adm-section product-ops-section">
@@ -386,9 +443,10 @@ function paint(outlet) {
         ${enhanced.length ? enhanced.map(enhancedItem).join("") : `<div class="adm-empty">The enhanced moderation queue is clear.</div>`}
       </div>
 
+      <div class="adm-section" data-server-reports><h3>Loading member report inbox…</h3></div>
       <div class="adm-section">
-        <div class="adm-head"><h3>Open reports</h3><span class="adm-count">${openReports.length} open</span></div>
-        ${openReports.length ? openReports.map((r) => reportItem(r, s)).join("") : `<div class="adm-empty">No open reports. 🎉</div>`}
+        <div class="adm-head"><div><h3>On this device: older report history</h3><p class="adm-intro">These reports were never sent to the moderation team. They are preserved here as read-only device history.</p></div><span class="adm-count">${openReports.length} saved</span></div>
+        ${openReports.length ? openReports.map((r) => reportItem(r, s)).join("") : `<div class="adm-empty">No older device reports.</div>`}
       </div>
 
       <div class="adm-section">
@@ -411,12 +469,6 @@ function paint(outlet) {
 }
 
 function byNewest(a, b) { return new Date(b.createdAt) - new Date(a.createdAt); }
-
-function appealReviewItem(item) {
-  const author = getProfile(item.userId);
-  const event = getState().moderationEvents.find((row) => row.id === item.moderationEventId);
-  return `<div class="appeal-review-item" data-appeal-row="${item.id}"><div class="review-item-head"><div><span class="badge badge-review">appeal pending</span><strong>${escapeHtml(author?.displayName || item.userId)}</strong><span class="muted">· ${timeAgo(item.createdAt)} ago</span></div><span class="review-reason">${escapeHtml(event?.reason || item.originalCategory)}</span></div><div class="reported-content">“${escapeHtml(item.statement)}”</div><label class="field"><span>Adjudication reason</span><textarea rows="2" maxlength="600" data-appeal-notes placeholder="Record why the first decision was right or wrong."></textarea></label><label class="field compact-field"><span>Corrected category</span><select data-appeal-category><option value="context_error">Context error</option><option value="quotation_or_report">Quotation or report</option><option value="language_ambiguity">Language ambiguity</option><option value="target_resolution">Target resolution</option><option value="policy_gap">Policy gap</option></select></label><div class="report-actions"><button class="btn btn-ghost btn-sm" data-appeal-decision="upheld">Uphold</button><button class="btn btn-teal btn-sm" data-appeal-decision="overturned">Overturn</button><button class="btn btn-primary btn-sm" data-appeal-decision="corrected">Correct category</button></div></div>`;
-}
 
 function languageCandidateItem(item) {
   const pending = item.status === "native_review_required";
@@ -495,12 +547,7 @@ function reportItem(r, s) {
       </div>
       ${content !== null ? `<div class="reported-content">“${escapeHtml(content)}”</div>` : `<div class="reported-content missing">Content no longer available.</div>`}
       <div class="report-reason"><span class="rr-label">Reason:</span> ${escapeHtml(r.reason)}</div>
-      <div class="report-actions">
-        <button class="btn btn-ghost btn-sm" data-report="${r.id}" data-act="reviewed">Mark reviewed</button>
-        <button class="btn btn-danger btn-sm" data-report="${r.id}" data-act="remove" data-target-type="${r.targetType}" data-target-id="${r.targetId}">Remove content</button>
-        <button class="btn btn-danger btn-sm" data-report="${r.id}" data-act="suspend">Suspend user</button>
-        <button class="btn btn-quiet btn-sm" data-report="${r.id}" data-act="dismiss">Dismiss</button>
-      </div>
+      <p class="muted">Saved only on this device · not sent</p>
     </div>`;
 }
 
@@ -592,44 +639,6 @@ function attach(root) {
     if (enhanced) {
       const res = resolveEnhancedReview(admin, enhanced.dataset.enhancedReview, enhanced.dataset.decision);
       toast(res.ok ? (enhanced.dataset.decision === "approved" ? "Approved and published" : "Content declined") : (res.error || "Failed"));
-      return;
-    }
-
-    const appealDecision = e.target.closest("[data-appeal-decision]");
-    if (appealDecision) {
-      const row = appealDecision.closest("[data-appeal-row]");
-      const payload = {
-        appealId:row.dataset.appealRow, moderatorId:admin.id,
-        decision:appealDecision.dataset.appealDecision,
-        notes:row.querySelector("[data-appeal-notes]").value,
-        correctedCategory:row.querySelector("[data-appeal-category]").value,
-      };
-      appealDecision.disabled = true;
-      try {
-        await persistAdjudicationOnServer(payload);
-        const res = resolveAppeal(admin, payload.appealId, payload);
-        toast(res.ok ? "Appeal adjudicated in both audit ledgers" : res.error);
-      } catch (error) {
-        appealDecision.disabled = false;
-        toast(error?.message || "The durable adjudication was not recorded");
-      }
-      return;
-    }
-
-    const rep = e.target.closest("[data-report]");
-    if (rep) {
-      const id = rep.dataset.report;
-      const act = rep.dataset.act;
-      if (act === "reviewed") { updateReportStatus(admin, id, "reviewed"); toast("Report marked reviewed"); }
-      else if (act === "dismiss") { updateReportStatus(admin, id, "dismissed"); toast("Report dismissed"); }
-      else if (act === "remove") {
-        setModerationStatus(admin, rep.dataset.targetType, rep.dataset.targetId, "removed");
-        updateReportStatus(admin, id, "reviewed");
-        toast("Content removed & report closed");
-      } else if (act === "suspend") {
-        updateReportStatus(admin, id, "reviewed");
-        toast("User suspended (demo)");
-      }
       return;
     }
 

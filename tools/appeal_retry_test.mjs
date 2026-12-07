@@ -18,6 +18,7 @@ beforeEach(() => {
     statement:"Please reconsider the context of this fictional example.", status:"pending", durableStatus:"unavailable",
   };
   store.getState().appeals.push(appeal);
+  globalThis.fetch = async () => ({ok:true,status:200,json:async () => ({ok:true,appeals:[],decisions:store.useCurrentUser().id === owner.id ? [{id:"server_fictional",receiptId:appeal.receiptId,userId:owner.id,contentType:"post",eventType:"block",category:"personal_contact",createdAt:new Date().toISOString()}] : []})});
 });
 
 test("retry keeps identity and statement, disables duplicates and stops after receipt", () => {
@@ -71,15 +72,15 @@ test("persisted pending delivery is retryable after a reload, while an active re
   store.markAppealDurability(appeal.id, "unavailable");
 });
 
-test("guest and another account do not see this owner's appeal history", () => {
+test("guest and another account do not see this owner's appeal history", async () => {
   const outlet = { innerHTML:"", querySelector:() => null, querySelectorAll:() => [] };
-  renderAppeals(outlet);
+  await renderAppeals(outlet);
   assert.match(outlet.innerHTML, /data-retry-appeal="ap_fictional_retry"/);
   store.hydrateServerIdentity(store.getProfile("u_adult"));
-  renderAppeals(outlet);
+  await renderAppeals(outlet);
   assert.doesNotMatch(outlet.innerHTML, /fictional_retry|fictional example/);
   store.hydrateServerIdentity(null);
-  renderAppeals(outlet);
+  await renderAppeals(outlet);
   assert.match(outlet.innerHTML, /\/sign-in\?next=appeals/);
   assert.doesNotMatch(outlet.innerHTML, /data-appeal-form|data-retry-appeal|fictional example/);
   assert.equal(store.submitAppeal(store.useCurrentUser(), "m4", "A fictional context explanation.").ok, false);
@@ -93,19 +94,17 @@ test("only a matching durable server acknowledgment counts as delivery", async (
   assert.equal((await persistAppealOnServer(payload)).idempotent, true);
 });
 
-test("public appeal reasons use plain category copy while diagnostics stay in details and outcomes do not promise publication", () => {
-  store.getState().moderationEvents.push({id:"fixture-public-copy",userId:owner.id,eventType:"block",contentType:"post",
-    context:{category:"personal_contact"},reason:"Private adapter diagnostic fixture",createdAt:new Date(Date.now() + 60_000).toISOString()});
+test("server reasons use plain category copy, and outcomes do not promise publication", async () => {
+  store.getState().appeals = [];
   const outlet = {innerHTML:"",querySelector:() => null,querySelectorAll:() => []};
-  renderAppeals(outlet);
-  assert.match(outlet.innerHTML.split("<details>")[0], /This includes personal contact details/);
-  assert.doesNotMatch(outlet.innerHTML.split("<details>")[0], /Private adapter diagnostic fixture/);
-  assert.match(outlet.innerHTML, /<details><summary>Decision details<\/summary><p>Private adapter diagnostic fixture<\/p>/);
-  appeal.status = "overturned";
-  appeal.durableStatus = "stored";
-  renderAppeals(outlet);
+  await renderAppeals(outlet);
+  assert.match(outlet.innerHTML, /This includes personal contact details/);
+  assert.doesNotMatch(outlet.innerHTML, /Private adapter diagnostic|Decision details/);
+  globalThis.fetch = async () => ({ok:true,status:200,json:async () => ({ok:true,appeals:[{...appeal,status:"overturned",durableStatus:"stored",reason:"The original sporting context was missed."}],decisions:[]})});
+  await renderAppeals(outlet);
   assert.match(outlet.innerHTML, /does not automatically publish your original contribution/);
   assert.match(outlet.innerHTML, /Delivery confirmed/);
+  assert.match(outlet.innerHTML, /The original sporting context was missed/);
 });
 
 test("private appeal statements remain outside the unsupported-emoji product rule", () => {

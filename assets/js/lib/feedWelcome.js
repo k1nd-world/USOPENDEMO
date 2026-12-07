@@ -27,8 +27,7 @@ export function feedWelcomeHtml({ signedIn = false, readingConversation = false 
   return `<section class="feed-first-visit" data-feed-welcome aria-labelledby="feed-welcome-title">
     <div class="feed-first-visit-heading"><h2 id="feed-welcome-title">Welcome to K1ND.WORLD</h2>
       <button type="button" class="btn btn-quiet btn-sm" data-feed-welcome-dismiss aria-label="Dismiss welcome">Dismiss</button></div>
-    <p>Browse sports conversations as a guest. Posts and comments are checked before they appear.</p>
-    <p>Create a profile with your host’s invitation to follow people and like posts. Only eligible preview accounts can post or comment.</p>
+    <p>Read as a guest. Use your host’s invitation to follow people, like posts and comment in pilot conversations.</p>
     <a class="text-link" data-link href="/profile">Use a profile invitation</a>
   </section>`;
 }
