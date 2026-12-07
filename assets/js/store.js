@@ -12,6 +12,7 @@ import { DEMO_PHOTOS } from "./lib/photos.js";
 import { moderateContent } from "./moderation.js?v=4.24.1.brand1";
 
 const LS_STATE = "k1nd_state_v4_15_authenticated_platform";
+const REPORT_STORAGE_PREFIX = "k1nd_device_report_v1:";
 
 // ---- roles -----------------------------------------------------------------
 export const ROLES = {
@@ -266,15 +267,15 @@ function buildSeed() {
   const reports = [
     {
       id: "r1", reporterId: "u_adult", targetType: "comment", targetId: "c5",
-      reason: "Possible targeting of the match official", status: "open", createdAt: iso(0, 2),
+      reason: "Possible targeting of the match official", status: "open", source:"fixture", createdAt: iso(0, 2),
     },
     {
       id: "r2", reporterId: "u_fan", targetType: "comment", targetId: "c6",
-      reason: "Possible personal criticism of the player", status: "open", createdAt: iso(1, 1),
+      reason: "Possible personal criticism of the player", status: "open", source:"fixture", createdAt: iso(1, 1),
     },
     {
       id: "r3", reporterId: "u_u18", targetType: "comment", targetId: "c5",
-      reason: "Aggressive language", status: "reviewed", createdAt: iso(3, 1),
+      reason: "Aggressive language", status: "reviewed", source:"fixture", createdAt: iso(3, 1),
     },
   ];
 
@@ -395,6 +396,7 @@ state = load();
 ["profiles", "posts", "comments", "likes", "reposts", "reports", "moderationEvents", "reviewQueue", "verificationEvents", "follows", "languageCandidates", "redTeamCases", "policyLearnings", "appeals", "adjudications"]
   .forEach((k) => { if (!Array.isArray(state[k])) state[k] = []; });
 if (!state.demoMeta || !state.demoMeta.startedAt) state.demoMeta = { startedAt: new Date().toISOString() };
+mergeStoredReports();
 
 let currentUserId = "u_observer";
 let serverAuthenticated = false;
@@ -403,6 +405,24 @@ let serverAuthenticated = false;
 const listeners = new Set();
 export function subscribe(fn) { listeners.add(fn); return () => listeners.delete(fn); }
 function emit() { persist(); listeners.forEach((fn) => fn()); }
+if (typeof window !== "undefined" && window.addEventListener) {
+  window.addEventListener("storage", (event) => {
+    if (!event.key?.startsWith(REPORT_STORAGE_PREFIX)) return;
+    try {
+      const current = localStorage.getItem(event.key);
+      const row = JSON.parse(current || event.oldValue || "null");
+      if (!actualReport(row) || reportKey(row.reporterId, row.targetType, row.targetId) !== event.key) return;
+      let changed;
+      if (current) changed = mergeReport(row);
+      else {
+        const before = state.reports.length;
+        state.reports = state.reports.filter(item => !sameReportTarget(item, row.reporterId, row.targetType, row.targetId));
+        changed = state.reports.length !== before;
+      }
+      if (changed) listeners.forEach((fn) => fn());
+    } catch (_) { /* Invalid external storage data never becomes report state. */ }
+  });
+}
 
 // ---- read helpers ----------------------------------------------------------
 export function getState() { return state; }
@@ -648,14 +668,131 @@ export function addPost(user, content, opts = {}) {
   return { ok: true, post: row };
 }
 
-export function addReport(user, targetType, targetId, reason) {
-  if (!user) return { ok: false, error: "Sign in to report." };
-  state.reports.push({
-    id: uid("r"), reporterId: user.id, targetType, targetId, reason,
-    status: "open", createdAt: new Date().toISOString(),
-  });
-  persist(); // silent: admin queue reads this on its next render
-  return { ok: true };
+function actualReport(row) {
+  return !!row && typeof row.id === "string" && /^r_/.test(row.id) && row.source !== "fixture"
+    && typeof row.reporterId === "string" && ["post", "comment"].includes(row.targetType)
+    && typeof row.targetId === "string" && typeof row.reason === "string" && !!row.reason.trim()
+    && Number.isFinite(new Date(row.createdAt).getTime());
+}
+
+function reportKey(userId, targetType, targetId) {
+  return REPORT_STORAGE_PREFIX + encodeURIComponent(JSON.stringify([userId, targetType, targetId]));
+}
+
+function sameReportTarget(row, userId, targetType, targetId) {
+  return actualReport(row) && row.reporterId === userId && row.targetType === targetType && row.targetId === targetId;
+}
+
+function mergeReport(row) {
+  const matching = state.reports.filter(item => sameReportTarget(item, row.reporterId, row.targetType, row.targetId));
+  if (matching.length === 1 && JSON.stringify(matching[0]) === JSON.stringify(row)) return false;
+  state.reports = state.reports.filter(item => !sameReportTarget(item, row.reporterId, row.targetType, row.targetId));
+  state.reports.push(row);
+  return true;
+}
+
+function readStoredReport(userId, targetType, targetId) {
+  const raw = localStorage.getItem(reportKey(userId, targetType, targetId));
+  if (raw === null) return null;
+  const row = JSON.parse(raw);
+  if (!sameReportTarget(row, userId, targetType, targetId)) throw new Error("Invalid saved report");
+  return row;
+}
+
+function mergeStoredReports() {
+  let changed = false;
+  try {
+    for (let index = 0; index < localStorage.length; index++) {
+      const key = localStorage.key(index);
+      if (!key?.startsWith(REPORT_STORAGE_PREFIX)) continue;
+      try {
+        const row = JSON.parse(localStorage.getItem(key));
+        if (actualReport(row) && reportKey(row.reporterId, row.targetType, row.targetId) === key) changed = mergeReport(row) || changed;
+      } catch (_) { /* An unreadable item is not presented as a saved action. */ }
+    }
+  } catch (_) { /* Reads may be disabled; creation reports an honest failure. */ }
+  return changed;
+}
+
+function legacyReport(userId, targetType, targetId, fresh = false) {
+  let reports = state.reports;
+  if (fresh) {
+    try {
+      const saved = JSON.parse(localStorage.getItem(LS_STATE) || "null");
+      if (Array.isArray(saved?.reports)) reports = [...reports, ...saved.reports];
+    } catch (_) { /* Existing in-memory legacy rows remain usable. */ }
+  }
+  return reports.filter(row => row.source !== "device-local" && sameReportTarget(row, userId, targetType, targetId))
+    .sort((a, b) => new Date(a.createdAt) - new Date(b.createdAt))[0] || null;
+}
+
+export function getReportFor(userId, targetType, targetId) {
+  if (!isServerAuthenticated() || userId !== currentUserId || !["post", "comment"].includes(targetType)) return null;
+  try {
+    const stored = readStoredReport(userId, targetType, targetId);
+    if (stored) { mergeReport(stored); return { ...stored }; }
+  } catch (_) { return null; }
+  const legacy = legacyReport(userId, targetType, targetId);
+  return legacy ? { ...legacy } : null;
+}
+
+function reportableTarget(targetType, targetId) {
+  const publicPost = id => state.posts.some(post => post.id === id && post.moderationStatus !== "removed");
+  if (targetType === "post") return publicPost(targetId);
+  if (targetType !== "comment") return false;
+  const comment = state.comments.find(item => item.id === targetId && item.moderationStatus !== "removed");
+  if (!comment || !publicPost(comment.postId)) return false;
+  const seen = new Set([comment.id]);
+  let parentId = comment.parentId;
+  while (parentId) {
+    const parent = state.comments.find(item => item.id === parentId && item.postId === comment.postId && item.moderationStatus !== "removed");
+    if (!parent || seen.has(parentId)) return false;
+    seen.add(parentId); parentId = parent.parentId;
+  }
+  return true;
+}
+
+export async function addReport(user, targetType, targetId, reason) {
+  const statement = String(reason || "").trim().slice(0, 600);
+  if (!statement) return { ok:false, error:"Choose a reason for your report." };
+  const commit = () => {
+    if (!user || !isServerAuthenticated() || user.id !== currentUserId) return { ok:false, error:"Sign in to report." };
+    if (!reportableTarget(targetType, targetId)) return { ok:false, error:"This item is no longer available to report." };
+    try {
+      const existing = readStoredReport(user.id, targetType, targetId);
+      if (existing) {
+        mergeReport(existing); persist();
+        return { ok:true, report:{ ...existing }, alreadyReported:true, persisted:true };
+      }
+      const previous = legacyReport(user.id, targetType, targetId, true);
+      const row = previous ? { ...previous, source:"device-local" } : {
+        id:"r_local_" + encodeURIComponent(JSON.stringify([user.id, targetType, targetId])),
+        reporterId:user.id, targetType, targetId, reason:statement,
+        status:"open", source:"device-local", createdAt:new Date().toISOString(),
+      };
+      localStorage.setItem(reportKey(user.id, targetType, targetId), JSON.stringify(row));
+      const confirmed = readStoredReport(user.id, targetType, targetId);
+      if (!confirmed) throw new Error("No saved report receipt");
+      const alreadyReported = !!previous || confirmed.id !== row.id || confirmed.reason !== row.reason;
+      const auditId = "m_report_" + confirmed.id;
+      if (!alreadyReported && !state.moderationEvents.some(event => event.id === auditId)) {
+        state.moderationEvents.push({
+          id:auditId, userId:confirmed.reporterId, contentType:confirmed.targetType,
+          originalText:"(reported content)", eventType:"report", reason:confirmed.reason,
+          context:{ reportId:confirmed.id, deviceLocal:true }, createdAt:confirmed.createdAt,
+        });
+      }
+      mergeReport(confirmed); persist(); // Same public store shape; no server delivery.
+      return { ok:true, report:{ ...confirmed }, alreadyReported, persisted:true };
+    } catch (_) {
+      return { ok:false, error:"We couldn’t confirm this report was saved on this device. Please try again." };
+    }
+  };
+  if (typeof navigator !== "undefined" && navigator.locks?.request) {
+    try { return await navigator.locks.request(reportKey(user?.id, targetType, targetId), { mode:"exclusive" }, commit); }
+    catch (_) { /* Fall back to one deterministic item key if locks are unavailable. */ }
+  }
+  return commit();
 }
 
 export function logModerationEvent(userId, contentType, originalText, eventType, reason, context = null) {
@@ -741,7 +878,14 @@ export function resolveEnhancedReview(admin, reviewId, decision) {
 export function updateReportStatus(user, reportId, status) {
   if (!isAdmin(user)) return { ok: false, error: "Admin only." };
   const r = state.reports.find((x) => x.id === reportId);
-  if (r) { r.status = status; emit(); }
+  if (r && actualReport(r)) {
+    try {
+      const stored = readStoredReport(r.reporterId, r.targetType, r.targetId) || r;
+      localStorage.setItem(reportKey(r.reporterId, r.targetType, r.targetId), JSON.stringify({ ...stored, status, source:"device-local" }));
+      mergeReport(readStoredReport(r.reporterId, r.targetType, r.targetId));
+    } catch (_) { return { ok:false, error:"The report status could not be saved on this device." }; }
+    emit();
+  } else if (r) { r.status = status; emit(); }
   return { ok: true };
 }
 export function setModerationStatus(user, contentType, id, status) {
@@ -1030,6 +1174,7 @@ export function getHarassmentGraph() {
 // ---- demo reset ------------------------------------------------------------
 export function resetDemo() {
   state = buildSeed();
+  mergeStoredReports();
   // Reset presentation data without changing the server-authenticated identity.
   if (!serverAuthenticated) currentUserId = "u_observer";
   emit();

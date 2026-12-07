@@ -2,18 +2,19 @@
 
 import {
   useCurrentUser, getState, getProfile, canComment, canPublish, isServerAuthenticated,
-  addLike, removeLike, addComment, addReport, logModerationEvent,
+  addLike, removeLike, addComment,
   isFollowing, toggleFollow, profilePath, toggleRepost, getConversationEnvelope,
 } from "../store.js?v=4.24.1.brand1";
 import { timeAgo, escapeHtml } from "../lib/util.js";
 import { heartIcon, commentIcon, flagIcon, authorBadges, toast } from "../lib/ui.js";
 import { submitWithModeration } from "../lib/moderationFlow.js?v=4.24.1.brand1";
 import { attachLiveSafetyGuard, getLiveGuardIncident } from "../lib/liveGuard.js?v=4.24.1.brand1";
-import { openModal } from "../lib/modal.js";
+import { openReportDialog, savedReportFor } from "../lib/reportDialog.js";
 import { openTrustTrail } from "../lib/trustTrail.js?v=4.24.1.brand1";
 import { navigate, render as renderRoute } from "../lib/router.js";
 import { isPublicExperience } from "../lib/publicExperience.js?v=4.24.1.brand1";
 import { conversationRequest, conversationSignInHref, visibleConversationComments } from "../lib/conversation.js";
+import { feedWelcomeHtml, attachFeedWelcome } from "../lib/feedWelcome.js";
 
 // In-progress comment text, preserved across store-driven re-renders.
 let commentDrafts = {};
@@ -157,12 +158,14 @@ export function renderFeed(outlet) {
           <button class="feed-filter-btn ${displayMode === "following" ? "active" : ""}" data-action="feed-mode" data-mode="following" aria-pressed="${displayMode === "following"}">Following</button>
         </div>
         ${signedIn && !canComment(user) ? observerBanner(user) : ""}
+        ${feedWelcomeHtml({signedIn, readingConversation:request.requested})}
         <div class="feed">${posts.length ? posts.map((p) => renderPost(p, viewer, s, publicMode, request)).join("") : displayMode === "following" ? followingEmpty(signedIn) : '<p class="activity-empty">No posts yet.</p>'}</div>
       </section>
       ${publicMode ? feedSidebar(signedIn, allPosts) : ""}
     </div>`;
 
   attachHandlers(outlet.querySelector(".feed-wrap"), viewer);
+  attachFeedWelcome(outlet.querySelector(".feed-wrap"));
   const restoringActionFocus = restoreFeedActionFocus(outlet, viewer);
 
   if (request.requested && restoringActionFocus) linkedConversationShown = focusUrl();
@@ -295,8 +298,11 @@ function memberControl(viewer, label, className, content, attributes, count = ""
 }
 
 function reportControl(viewer, type, id) {
-  return memberControl(viewer, "Report " + type, "icon-btn", flagIcon(),
-    `data-action="report" data-type="${type}" data-id="${escapeHtml(id)}"`);
+  const reported = viewer && savedReportFor(viewer.id, type, id);
+  return memberControl(viewer, reported ? `Reported ${type}. View saved reason` : "Report " + type,
+    "icon-btn report-control" + (reported ? " is-reported" : ""),
+    flagIcon() + (reported ? '<span>Reported</span>' : ""),
+    `data-action="report" data-type="${type}" data-id="${escapeHtml(id)}" aria-haspopup="dialog"${reported ? ' data-reported="true"' : ""}`);
 }
 
 function miniFollowButton(viewer, author) {
@@ -340,6 +346,7 @@ function renderReply(c, user, publicMode, comments) {
     <a class="avatar-link" data-link href="${profilePath(a)}"><img class="avatar avatar-sm" src="${a.avatarUrl}" alt=""></a>
     <div class="body"><div class="c-top"><a class="c-name user-link" data-link href="${profilePath(a)}">${escapeHtml(a.displayName)}</a>${authorBadges(a, { hideRole: publicMode })}<span class="c-time">· ${timeAgo(c.sampleDisplayAt || c.createdAt)} ago</span></div><div class="c-text">${escapeHtml(c.content)}</div></div>
     ${publicMode ? "" : `<button class="trust-icon-btn" data-action="trust" data-type="comment" data-id="${c.id}" title="Open K1ND.WORLD Trust Trail">🛡</button>`}
+    ${reportControl(user, "comment", c.id)}
   </div>${replies.length ? `<div class="comment-replies">${replies.map(reply => renderReply(reply, user, publicMode, comments)).join("")}</div>` : ""}</div>`;
 }
 
@@ -445,7 +452,33 @@ function attachHandlers(root, user) {
       const item = type === "post" ? state.posts.find((x) => x.id === id) : state.comments.find((x) => x.id === id);
       if (item) openTrustTrail(item, type);
     } else if (action === "report") {
-      openReport(user, type, id);
+      const state = getState();
+      const item = (type === "post" ? state.posts : state.comments).find((row) => row.id === id);
+      if (!item) { toast("This content is no longer available."); return; }
+      const route = focusUrl();
+      const matchingReport = () => [...document.querySelectorAll('[data-action="report"]')]
+        .find((control) => control.dataset.type === type && control.dataset.id === id);
+      const sameContext = () => isServerAuthenticated() && useCurrentUser().id === user.id && focusUrl() === route;
+      const restoreReportFocus = () => { if (sameContext()) matchingReport()?.focus({preventScroll:true}); };
+      openReportDialog({
+        user, targetType:type, targetId:id, text:item.content,
+        author:getProfile(item.authorId)?.displayName || "Community member",
+        imageUrl:type === "post" ? item.imageUrl : undefined,
+        imageAlt:type === "post" ? item.imageAlt : undefined,
+        onClose:restoreReportFocus,
+        onSaved:(_report, {dialogClosed} = {}) => {
+          if (!sameContext()) return;
+          const control = matchingReport();
+          if (control) {
+            control.innerHTML = flagIcon() + '<span>Reported</span>';
+            control.classList.add("is-reported");
+            control.dataset.reported = "true";
+            control.setAttribute("aria-label", `Reported ${type}. View saved reason`);
+            control.setAttribute("title", `Reported ${type}. View saved reason`);
+          }
+          if (dialogClosed && document.activeElement === document.body) restoreReportFocus();
+        },
+      });
     }
   });
 }
@@ -488,30 +521,5 @@ async function submitComment(user, postId, root) {
       const t = root.querySelector(`[data-comment-input][data-id="${postId}"]`);
       if (t) { t.focus(); const v = t.value; t.value = ""; t.value = v; }
     },
-  });
-}
-
-const REPORT_REASONS = [
-  ["Personal abuse", "btn-ghost"],
-  ["Hate or discrimination", "btn-ghost"],
-  ["Threat or safety concern", "btn-ghost"],
-  ["Spam or off-topic", "btn-ghost"],
-];
-
-function openReport(user, targetType, targetId) {
-  openModal({
-    title: `Report this ${targetType}`,
-    bodyHtml: `<p class="muted">Tell us what’s wrong. Reports are saved in this preview.</p>`,
-    buttons: [
-      ...REPORT_REASONS.map(([reason, cls]) => ({
-        label: reason, class: cls,
-        onClick: () => {
-          addReport(user, targetType, targetId, reason);
-          logModerationEvent(user.id, targetType, "(reported content)", "report", reason);
-          toast("Report saved in this preview");
-        },
-      })),
-      { label: "Cancel", class: "btn-quiet" },
-    ],
   });
 }

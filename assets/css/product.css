@@ -593,6 +593,17 @@ body.public-experience-active {
 .action-error p { margin: 0; }
 .action-error .btn { min-height: 44px; margin-top: 6px; }
 .action-error[hidden], .action-error [hidden] { display: none; }
+.feed-first-visit { display: grid; gap: 6px; margin: 0 0 16px; padding: 12px 16px; border: 1px solid var(--line); border-left: 3px solid var(--brand-accent); border-radius: 9px; background: #fffdf4; }
+.feed-first-visit-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.feed-first-visit h2 { margin: 0; color: var(--brand-black); font-size: 1.1rem; line-height: 1.3; }
+.feed-first-visit p { margin: 0; font-size: .9rem; line-height: 1.5; }
+.feed-first-visit-heading button { flex: none; min-height: 44px; color: var(--brand-black); }
+.feed-first-visit > a { display: inline-flex; align-items: center; justify-self: start; min-height: 44px; font-size: .9rem; }
+@media (max-width: 720px) {
+  .feed-first-visit { padding: 10px 12px; gap: 7px; }
+  .feed-first-visit-heading { gap: 8px; }
+  .feed-first-visit h2 { font-size: 1.05rem; }
+}
 .create-wrap .composer-draft-state { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 12px 0; padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--soft); }
 .create-wrap .composer-draft-state p { flex: 1 1 260px; margin: 0; font-size: .86rem; line-height: 1.45; }
 .create-wrap .composer-draft-state .btn { min-height: 44px; }
@@ -653,4 +664,30 @@ body.public-experience-active {
   .modal-dialog .modal-body { padding: 12px; }
   .modal-dialog .modal-actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); padding: 8px 12px; gap: 6px; }
   .modal-dialog .modal-actions .btn { min-width: 0; width: 100%; padding: 9px 10px; line-height: 1.25; }
+}
+
+/* Report context, choice and saved reason stay inside the shared phone dialog. */
+.report-dialog { min-width: 0; }
+.report-dialog-context { padding: 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--paper); overflow-wrap: anywhere; }
+.report-dialog-context .report-dialog-target { margin: 0; font-size: .9rem; }
+.report-dialog-context blockquote { margin: 9px 0 0; font-size: 1rem; line-height: 1.5; }
+.report-dialog-context figure { display: grid; grid-template-columns: 88px minmax(0, 1fr); align-items: center; gap: 12px; margin: 10px 0 0; }
+.report-dialog-context img { display: block; width: 88px; height: 72px; max-width: 100%; object-fit: contain; border: 1px solid var(--line); border-radius: 5px; }
+.report-dialog-context figcaption { font-size: .85rem; line-height: 1.5; overflow-wrap: anywhere; }
+.report-dialog-disclosure { margin-block: 12px; color: var(--muted); font-size: .9rem; line-height: 1.5; }
+.report-dialog-reasons { min-width: 0; margin: 16px 0; padding: 0; border: 0; }
+.report-dialog-reasons legend { margin-bottom: 8px; font-weight: 700; }
+.report-dialog-reason { display: flex; align-items: flex-start; gap: 10px; min-height: 48px; margin-top: 8px; padding: 12px; border: 1px solid var(--line-strong); border-radius: 8px; cursor: pointer; line-height: 1.4; }
+.report-dialog-reason input { flex: 0 0 auto; width: 18px; height: 18px; margin: 2px 0 0; accent-color: var(--brand-accent-ink); }
+.report-dialog-reason:has(input:checked) { border-color: var(--brand-accent-ink); background: var(--brand-accent-tint); }
+.report-dialog-reason:focus-within { outline: 2px solid var(--brand-accent-ink); outline-offset: 2px; }
+.report-dialog-status { font-weight: 700; }
+.report-dialog-saved { margin-block: 16px; overflow-wrap: anywhere; }
+.report-dialog-saved dt { font-weight: 700; }
+.report-dialog-saved dd { margin: 6px 0 0; }
+.product-feed .report-control { gap: 6px; min-width: 44px; padding-inline: 9px; }
+.product-feed .report-control.is-reported { width: auto; background: var(--brand-accent-tint); color: var(--brand-accent-ink); font-size: .8rem; font-weight: 650; }
+@media (max-width: 540px) {
+  .report-dialog-context figure { grid-template-columns: 64px minmax(0, 1fr); gap: 9px; }
+  .report-dialog-context img { width: 64px; height: 64px; }
 }

@@ -63,8 +63,9 @@ SUBMISSION_JSON_LIMIT = 2 * 1024 * 1024 + 64 * 1024
 IMAGE_LIMIT = 8 * 1024 * 1024
 COOKIE_NAME = "k1nd_session"
 ARENA_COOKIE_NAME = "k1nd_arena_session"
-APP_MODULE_PREFIX = "/assets/december-2026-r8/js/"
+APP_MODULE_PREFIX = "/assets/december-2026-r9/js/"
 PREVIOUS_APP_MODULE_PREFIXES = (
+    "/assets/december-2026-r8/js/",
     "/assets/december-2026-r7/js/",
     "/assets/december-2026-r6/js/", "/assets/december-2026-r5/js/", "/assets/december-2026-r4/js/",
     "/assets/december-2026-r3/js/", "/assets/december-2026-r2/js/",
