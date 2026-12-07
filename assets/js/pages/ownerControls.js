@@ -1,5 +1,6 @@
 import { useCurrentUser, isServerAuthenticated } from "../store.js?v=4.24.1.brand1";
 import { escapeHtml } from "../lib/util.js";
+import { mountAvatarReview } from "../lib/profilePhoto.js";
 import {
   isOwnerActor, getOwnerAccess, subscribeOwnerAccess,
   refreshOwnerAccess, unlockOwnerAccess, lockOwnerAccess,
@@ -14,7 +15,7 @@ export function renderOwnerControls(outlet, mountWorkflows) {
       <p>Owner controls are unavailable to this account.</p><a class="btn btn-ghost" data-link href="/profile">Back to my profile</a></section>`;
     return () => {};
   }
-  let alive = true, verified = false, busy = false, workflowCleanup = null, mounted = false;
+  let alive = true, verified = false, busy = false, workflowCleanup = null, avatarCleanup = null, mounted = false;
   outlet.innerHTML = `<div class="owner-controls-page" data-owner-controls>
     <div class="page-head"><div><span class="eyebrow">Private account tools</span><h1>Owner controls</h1></div>
       <a class="text-link" data-link href="/profile">Back to my profile</a></div>
@@ -51,7 +52,7 @@ export function renderOwnerControls(outlet, mountWorkflows) {
   }
   function allowed() { return current() && verified && !busy && getOwnerAccess(actor).unlocked; }
   function unmount() {
-    if (mounted) { mounted = false; workflowCleanup?.(); workflowCleanup = null; }
+    if (mounted) { mounted = false; workflowCleanup?.(); avatarCleanup?.(); workflowCleanup = avatarCleanup = null; }
     workflows.hidden = true;
     workflows.innerHTML = "";
   }
@@ -80,12 +81,14 @@ export function renderOwnerControls(outlet, mountWorkflows) {
     if (!open) { unmount(); return; }
     if (!mounted) {
       workflows.innerHTML = `<section class="adm-section" data-profile-invitations></section>
+        <section class="adm-section" data-avatar-review></section>
         <section class="adm-section" data-post-submissions-review></section>
         <section class="adm-section" data-server-reports></section>
         <section class="adm-section" data-server-appeals></section>`;
       workflows.hidden = false;
       mounted = true;
       workflowCleanup = mountWorkflows?.(workflows, allowed) || null;
+      avatarCleanup = mountAvatarReview(workflows.querySelector?.("[data-avatar-review]"), allowed);
     }
   }
   async function check() {

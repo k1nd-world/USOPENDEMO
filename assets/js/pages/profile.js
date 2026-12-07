@@ -11,7 +11,9 @@ import { attachLiveSafetyGuard } from "../lib/liveGuard.js?v=4.24.1.brand1";
 import { hasUnsupportedEmoji, UNSUPPORTED_EMOJI_MESSAGE } from "../lib/unsupportedEmoji.js";
 import { PERSONAL_PILOT_ACCESS, PERSONAL_INVITATION_ACCESS, personalPilotHref } from "../lib/personalParticipation.js";
 import { getOwnerAccess } from "../lib/ownerAccess.js";
+import { mountProfilePhotoEditor } from "../lib/profilePhoto.js";
 
+const photoEditors = new WeakMap();
 let profileNavigationVersion = 0;
 let profileNavigationReady = false;
 function watchProfileNavigation() {
@@ -101,7 +103,7 @@ function ownerTools(user) {
   if (!getOwnerAccess(user).eligible) return "";
   return `<section class="info-card profile-owner-card" aria-labelledby="profile-owner-title" data-profile-owner-tools>
     <div><span class="eyebrow">Site management</span><h2 id="profile-owner-title">Owner controls</h2>
-      <p>Manage invitations, posts awaiting review, reports and appeals across K1ND.WORLD.</p>
+      <p>Manage invitations, profile photos, posts awaiting review, reports and appeals across K1ND.WORLD.</p>
       <p class="profile-section-help">Unlock with your separate moderator password. You stay signed in with this personal profile.</p></div>
     <a class="btn btn-teal" data-link href="/owner" data-owner-controls-link>Open owner controls</a>
   </section>`;
@@ -127,6 +129,7 @@ function participationMetrics(metrics, publicMode) {
 }
 
 export function renderProfile(outlet) {
+  photoEditors.get(outlet)?.(); photoEditors.delete(outlet);
   watchProfileNavigation();
   if (!isServerAuthenticated()) {
     outlet.innerHTML = `<div class="profile-wrap member-profile-page"><div class="page-head"><div>
@@ -151,7 +154,7 @@ export function renderProfile(outlet) {
       <div class="page-head"><span class="eyebrow">Your public profile</span></div>
 
       <section class="profile-header member-profile-card" aria-labelledby="member-profile-name" data-profile-summary>
-        <img class="avatar avatar-lg" src="${user.avatarUrl}" alt="">
+        <img class="avatar avatar-lg" src="${escapeHtml(user.avatarUrl)}" alt="" data-profile-current-avatar>
         <div class="who">
           <h1 id="member-profile-name">${escapeHtml(user.displayName)}</h1>
           <span class="member-handle">@${escapeHtml(user.handle || user.id)}</span>
@@ -165,12 +168,13 @@ export function renderProfile(outlet) {
           ${user.personalProfile ? '<button class="btn btn-teal" type="button" data-profile-edit-toggle aria-expanded="false" aria-controls="profile-fields">Edit profile</button>' : ""}
           <a class="btn btn-ghost" data-link href="${profilePath(user)}" data-public-profile-preview aria-describedby="profile-public-preview-help">Preview public profile</a>
           <p id="profile-public-preview-help" class="profile-public-preview-help">See your name, bio and contributions as other people see them.</p>
+          ${user.personalProfile ? '<p class="profile-public-preview-help" role="status" data-profile-photo-review-summary hidden></p>' : ""}
         </div>
       </section>
 
       ${user.personalProfile ? `<form class="info-card profile-edit-card profile-edit-form" id="profile-fields" data-profile-edit-form hidden>
           <h2>Edit profile</h2>
-          <p class="muted">These details appear on your public K1ND.WORLD profile.</p>
+          <p class="muted">These details appear on your public K1ND.WORLD profile. Photo changes are saved separately for owner review below.</p>
           <div class="form-grid two-col">
             <label class="field"><span>Display name</span><input name="displayName" maxlength="40" required value="${escapeHtml(user.displayName)}"></label>
             <label class="field"><span>Public handle</span><input value="@${escapeHtml(user.handle || user.id)}" disabled aria-label="Public handle"></label>
@@ -185,6 +189,7 @@ export function renderProfile(outlet) {
             <button class="btn btn-teal" type="submit">Save profile</button>
           </div>
           <p class="form-error" role="alert" data-profile-error hidden></p>
+          <section class="profile-photo-editor" data-profile-photo-panel aria-label="Profile photo"></section>
         </form>` : ""}
 
       ${ownerTools(user)}
@@ -229,6 +234,22 @@ export function renderProfile(outlet) {
     </div>`;
 
   attachProfileEdit(outlet);
+  if (user.personalProfile) {
+    const version = profileNavigationVersion;
+    const current = () => version === profileNavigationVersion && isServerAuthenticated() && useCurrentUser()?.id === user.id;
+    photoEditors.set(outlet, mountProfilePhotoEditor(outlet.querySelector("[data-profile-photo-panel]"), {
+      actor:user, isAllowed:current,
+      onPublicPhoto:url => { if (current()) { const img = outlet.querySelector("[data-profile-current-avatar]"); if (img) img.src = url; } },
+      onReviewStatus:review => {
+        if (!current()) return;
+        const summary = outlet.querySelector("[data-profile-photo-review-summary]");
+        if (!summary) return;
+        summary.hidden = !["pending", "rejected"].includes(review?.status);
+        summary.textContent = review?.status === "pending" ? "Photo awaiting approval. Open Edit profile to see your private replacement."
+          : "Your replacement photo wasn’t approved. Open Edit profile to choose another photo.";
+      },
+    }));
+  }
 }
 
 function createProfileSection(includeAccess = true) {

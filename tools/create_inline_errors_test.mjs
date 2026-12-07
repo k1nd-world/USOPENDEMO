@@ -9,7 +9,7 @@ const user = { id:"fictional-author", displayName:"Fictional Author", avatarUrl:
 let renderCreate, root, outlet, moderate, saved, calls, toasts, destination, sequence = 0;
 let drafts, revisionSequence, storageStatus, currentUser, readers, photoPrepare, photoBind, publications;
 stub("../store.js?v=4.24.1.brand1", {
-  useCurrentUser:() => currentUser, canPublish:() => true, canComment:() => true, isServerAuthenticated:() => true,
+  useCurrentUser:() => currentUser, canPublish:() => true, canComment:() => true, isServerAuthenticated:() => true, getState:() => ({profiles:[]}),
   addPost:(...args) => {publications.push(args);return saved;},
 });
 stub("../lib/moderationFlow.js?v=4.24.1.brand1", { submitWithModeration:async value => { calls.push(value); await moderate(value); } });

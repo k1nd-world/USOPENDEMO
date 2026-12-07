@@ -1,6 +1,6 @@
 // assets/js/pages/create.js
 
-import { useCurrentUser, canPublish, canComment, addPost, isServerAuthenticated } from "../store.js?v=4.24.1.brand1";
+import { useCurrentUser, canPublish, canComment, addPost, getState, isServerAuthenticated } from "../store.js?v=4.24.1.brand1";
 import { submitWithModeration } from "../lib/moderationFlow.js?v=4.24.1.brand1";
 import { attachLiveSafetyGuard, getLiveGuardIncident } from "../lib/liveGuard.js?v=4.24.1.brand1";
 import { toast, sealSvg } from "../lib/ui.js";
@@ -11,6 +11,7 @@ import { DEMO_PHOTOS, PHOTO_KEYS, PHOTO_LABELS, PHOTO_ALTS, analysePhoto } from 
 import { analyseUploadedMedia } from "../mediaIntelligence.js?v=4.24.1.brand1";
 import { prepareUploadedPhoto, bindPhotoEvidence, PhotoAttachmentError } from "../lib/photoAttachment.js";
 import { POST_PHOTO_ACCEPT, resizeSelectedPhoto } from "../lib/photoResize.js";
+import { attachMentionSuggestions } from "../lib/mentions.js";
 import { PERSONAL_PILOT_ACCESS, personalPilotHref } from "../lib/personalParticipation.js";
 
 let postDraft = "";
@@ -236,7 +237,8 @@ function fullComposer(user) {
       <div class="composer-draft-state"><p data-draft-status role="status" aria-live="polite">${escapeHtml(saveStatusCopy())}</p>
         <button class="btn btn-ghost btn-sm" type="button" data-draft-save-retry ${["partial", "unavailable"].includes(draftStatus) ? "" : "hidden"}>Retry saving draft</button>
         <button class="btn btn-quiet btn-sm" type="button" data-draft-discard ${hasDraft() ? "" : "disabled"}>Discard draft</button></div>
-      <textarea data-post-input aria-label="Write your post" aria-invalid="${postDraftInvalid}" ${postDraftInvalid ? 'aria-describedby="post-action-error"' : ""} placeholder="Share something about the match, athlete or moment…">${escapeHtml(postDraft)}</textarea>
+      <textarea data-post-input aria-label="Write your post" aria-invalid="${postDraftInvalid}" aria-describedby="post-mention-help${postDraftInvalid ? " post-action-error" : ""}" placeholder="Share something about the match, athlete or moment…">${escapeHtml(postDraft)}</textarea>
+      <p class="mention-help" id="post-mention-help">Type @ to tag someone.</p>
       <div class="composer-photos">
         <span class="cp-label">${photoIcon()} Add a photo</span>
         <details class="composer-samples"><summary>Choose a sample photo</summary><div class="cp-thumbs">
@@ -333,6 +335,7 @@ function attachComposer(root, user) {
   if (ta) attachLiveSafetyGuard(ta, {
     onSafeInput:value => { postDraft = value; edited(); },
   });
+  attachMentionSuggestions(ta, () => getState().profiles);
 
   async function discardDraft() {
     if (!sameOwner()) return;

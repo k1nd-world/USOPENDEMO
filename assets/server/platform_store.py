@@ -13,7 +13,9 @@ from pathlib import Path
 from evidence_store import now_iso
 from moderator_access import staff_password_required, moderator_credential_matches
 from pilot_participation import validate_personal_participation
-from post_attachment import validate_post_attachment
+from post_attachment import validate_image_bytes, validate_post_attachment
+from profile_avatar import (AvatarReviewChanged, DEFAULT_AVATAR_URL, MAX_AVATAR_STORED_BYTES,
+                            avatar_url, pending_avatar_url)
 from public_emoji import validate_public_emoji
 
 
@@ -128,6 +130,17 @@ class PlatformStore:
                     token_hash TEXT PRIMARY KEY, expires_at TEXT NOT NULL, used_at TEXT,
                     public_id TEXT, account_type TEXT NOT NULL DEFAULT 'member', created_at TEXT, created_by TEXT
                 );
+                CREATE TABLE IF NOT EXISTS profile_avatars (
+                    user_id TEXT PRIMARY KEY REFERENCES platform_users(user_id),
+                    version TEXT NOT NULL UNIQUE, jpeg BLOB NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS profile_avatar_reviews (
+                    user_id TEXT PRIMARY KEY REFERENCES platform_users(user_id),
+                    version TEXT NOT NULL UNIQUE, jpeg BLOB,
+                    status TEXT NOT NULL CHECK (status IN ('pending','approved','rejected')),
+                    created_at TEXT NOT NULL, decided_at TEXT, decided_by TEXT REFERENCES platform_users(user_id)
+                );
+                CREATE INDEX IF NOT EXISTS idx_profile_avatar_reviews_status ON profile_avatar_reviews(status, created_at);
                 CREATE TABLE IF NOT EXISTS platform_posts (
                     content_id TEXT PRIMARY KEY, publication_id TEXT UNIQUE, author_id TEXT NOT NULL,
                     content TEXT NOT NULL, sport TEXT NOT NULL, image_url TEXT, image_alt TEXT,
@@ -267,7 +280,7 @@ class PlatformStore:
         user_id = "member_" + handle
         profile = dict(public, id=user_id, handle=handle, personalProfile=True, role="observer",
                        verificationStatus="unverified", canPost=False, trustScore=0, isAthlete=False,
-                       baseFollowers=0, createdAt=now_iso(), avatarUrl="/assets/images/profile-avatar.svg")
+                       baseFollowers=0, createdAt=now_iso(), avatarUrl=DEFAULT_AVATAR_URL)
         salt = secrets.token_bytes(16)
         verifier = _hash_pin(password, salt)
         with self.lock, self.connect() as db:
@@ -303,6 +316,109 @@ class PlatformStore:
             profile.update(public)
             db.execute("UPDATE platform_users SET profile_json=? WHERE user_id=?", (json.dumps(profile), user["id"]))
             return profile
+
+    @staticmethod
+    def _avatar_personal_profile(db, session):
+        user_id = session["user"]["id"]
+        row = db.execute("""SELECT u.* FROM platform_users u JOIN auth_sessions s ON s.user_id=u.user_id
+            WHERE u.user_id=? AND u.active=1 AND s.token_hash=? AND s.revoked_at IS NULL AND s.expires_at>?""",
+            (user_id, session["tokenHash"], now_iso())).fetchone()
+        if row is None:
+            raise PermissionError("Sign in again to manage your profile photo.")
+        profile = _public_profile(row)
+        if profile.get("personalProfile") is not True:
+            raise PermissionError("Create your own profile to manage its photo.")
+        return profile
+
+    @staticmethod
+    def _avatar_review(review):
+        if not review:
+            return None
+        return {"id": review["version"], "status": review["status"], "createdAt": review["created_at"],
+                "decidedAt": review["decided_at"],
+                "previewUrl": pending_avatar_url(review["version"]) if review["status"] == "pending" else None}
+
+    def personal_avatar(self, session):
+        with self.lock, self.connect() as db:
+            db.execute("BEGIN")
+            profile = self._avatar_personal_profile(db, session)
+            review = db.execute("""SELECT version,status,created_at,decided_at FROM profile_avatar_reviews
+                WHERE user_id=?""", (profile["id"],)).fetchone()
+            return {"user": profile, "avatarReview": self._avatar_review(review)}
+
+    def save_personal_avatar(self, session, jpeg):
+        if jpeg is not None:
+            validate_image_bytes(jpeg, "image/jpeg")
+            if len(jpeg) > MAX_AVATAR_STORED_BYTES:
+                raise ValueError("The resized profile photo is too large.")
+        with self.lock, self.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            profile = self._avatar_personal_profile(db, session)
+            user_id = profile["id"]
+            if jpeg is None:
+                db.execute("DELETE FROM profile_avatar_reviews WHERE user_id=?", (user_id,))
+                db.execute("DELETE FROM profile_avatars WHERE user_id=?", (user_id,))
+                profile["avatarUrl"] = DEFAULT_AVATAR_URL
+                db.execute("UPDATE platform_users SET profile_json=? WHERE user_id=?", (json.dumps(profile), user_id))
+                return {"user": profile, "avatarReview": None}
+
+            version, created = uuid.uuid4().hex, now_iso()
+            db.execute("""INSERT INTO profile_avatar_reviews (user_id,version,jpeg,status,created_at)
+                VALUES (?,?,?,'pending',?) ON CONFLICT (user_id) DO UPDATE SET version=excluded.version,
+                jpeg=excluded.jpeg,status='pending',created_at=excluded.created_at,decided_at=NULL,decided_by=NULL""",
+                (user_id, version, jpeg, created))
+            return {"user": profile, "avatarReview": self._avatar_review(
+                {"version": version, "status": "pending", "created_at": created, "decided_at": None})}
+
+    def public_avatar(self, version):
+        with self.lock, self.connect() as db:
+            row = db.execute("""SELECT a.jpeg FROM profile_avatars a JOIN platform_users u ON u.user_id=a.user_id
+                WHERE a.version=? AND u.active=1""", (version,)).fetchone()
+            return row["jpeg"] if row else None
+
+    def pending_avatar(self, version, user_id, *, reviewer=False):
+        with self.lock, self.connect() as db:
+            row = db.execute("""SELECT r.jpeg FROM profile_avatar_reviews r JOIN platform_users u ON u.user_id=r.user_id
+                WHERE r.version=? AND r.status='pending' AND u.active=1 AND (r.user_id=? OR ?)""",
+                (version, user_id, bool(reviewer))).fetchone()
+            return row["jpeg"] if row else None
+
+    def avatar_review_queue(self, reviewer):
+        if reviewer.get("role") != "admin":
+            raise PermissionError("Only moderators can review profile photos.")
+        with self.lock, self.connect() as db:
+            return [{"id": row["version"], "userId": row["user_id"], "createdAt": row["created_at"],
+                     "previewUrl": pending_avatar_url(row["version"]),
+                     "handle": row["handle"], "displayName": row["display_name"]}
+                    for row in db.execute("""SELECT r.version,r.user_id,r.created_at,
+                        json_extract(u.profile_json,'$.handle') AS handle,
+                        json_extract(u.profile_json,'$.displayName') AS display_name
+                        FROM profile_avatar_reviews r JOIN platform_users u ON u.user_id=r.user_id
+                        WHERE r.status='pending' AND u.active=1 ORDER BY r.created_at,r.version LIMIT 100""")]
+
+    def resolve_avatar_review(self, reviewer, version, decision):
+        if reviewer.get("role") != "admin":
+            raise PermissionError("Only moderators can review profile photos.")
+        if not isinstance(version, str) or not re.fullmatch(r"[a-f0-9]{32}", version) or decision not in ("approve", "reject"):
+            raise ValueError("Choose a pending profile photo and a decision.")
+        with self.lock, self.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute("""SELECT r.jpeg,u.* FROM profile_avatar_reviews r
+                JOIN platform_users u ON u.user_id=r.user_id WHERE r.version=? AND r.status='pending' AND u.active=1""",
+                (version,)).fetchone()
+            if row is None:
+                raise AvatarReviewChanged("This photo changed or was already reviewed. Open the current queue and try again.")
+            if decision == "approve":
+                db.execute("""INSERT INTO profile_avatars (user_id,version,jpeg) VALUES (?,?,?)
+                    ON CONFLICT (user_id) DO UPDATE SET version=excluded.version,jpeg=excluded.jpeg""",
+                    (row["user_id"], version, row["jpeg"]))
+                profile = _public_profile(row)
+                profile["avatarUrl"] = avatar_url(version)
+                db.execute("UPDATE platform_users SET profile_json=? WHERE user_id=?", (json.dumps(profile), row["user_id"]))
+            status = "approved" if decision == "approve" else "rejected"
+            db.execute("UPDATE profile_avatar_reviews SET jpeg=NULL,status=?,decided_at=?,decided_by=? WHERE version=?",
+                       (status, now_iso(), reviewer["id"], version))
+            return {"id": version, "status": status}
 
     def _new_session(self, db, profile):
         raw_token = secrets.token_urlsafe(32)

@@ -3,7 +3,8 @@ import { MAX_PHOTO_BYTES, PHOTO_ACCEPT, PHOTO_TYPES, PhotoAttachmentError, valid
 
 const MAX_SOURCE_BYTES = 32 * 1024 * 1024;
 const MAX_SOURCE_PIXELS = 52_000_000;
-const MAX_EDGE = 2048;
+const POST_MAX_EDGE = 2048;
+const AVATAR_MAX_EDGE = 512;
 const JPEG_QUALITIES = [.88, .76, .64];
 const MIME_BY_EXTENSION = {
   jpg:"image/jpeg", jpeg:"image/jpeg", png:"image/png", webp:"image/webp",
@@ -12,6 +13,7 @@ const MIME_BY_EXTENSION = {
 const HEIF_TYPES = ["image/heic", "image/heif"];
 const INPUT_TYPES = [...PHOTO_TYPES, ...HEIF_TYPES];
 export const POST_PHOTO_ACCEPT = [PHOTO_ACCEPT, ...HEIF_TYPES, ".heic", ".heif"].join(",");
+export const AVATAR_PHOTO_ACCEPT = [...INPUT_TYPES.filter(type => type !== "image/gif"), ".heic", ".heif"].join(",");
 
 function photoType(file) {
   const mime = file.type.toLowerCase();
@@ -43,7 +45,7 @@ function openPhoto(image, url, signal) {
   });
 }
 
-async function canvasJpeg(image, signal) {
+async function canvasJpeg(image, signal, maxEdge) {
   const width = image.naturalWidth;
   const height = image.naturalHeight;
   if (!width || !height || width * height > MAX_SOURCE_PIXELS || Math.max(width, height) > 12_000) {
@@ -52,7 +54,7 @@ async function canvasJpeg(image, signal) {
   const canvas = document.createElement("canvas");
   const context = canvas.getContext("2d", {alpha:false});
   if (!context) throw new PhotoAttachmentError("We couldn’t resize this photo. Try another image.");
-  let scale = Math.min(1, MAX_EDGE / Math.max(width, height));
+  let scale = Math.min(1, maxEdge / Math.max(width, height));
   try {
     // Reduce JPEG quality first, then use a smaller canvas if needed.
     for (let pass = 0; pass < 3; pass++, scale *= .75) {
@@ -78,10 +80,11 @@ async function canvasJpeg(image, signal) {
   }
 }
 
-async function prepareHeifOnServer(file, signal) {
+async function prepareHeifOnServer(file, signal, avatar) {
+  const endpoint = avatar ? "/api/profile/avatar/prepare-heic" : "/api/media/prepare-heic";
   let response;
   try {
-    response = await fetch("/api/media/prepare-heic", {
+    response = await fetch(endpoint, {
       method:"POST", credentials:"same-origin", signal, body:file,
       headers:{"Content-Type":file.type, "X-K1ND-CSRF":getCsrfToken()},
     });
@@ -96,14 +99,16 @@ async function prepareHeifOnServer(file, signal) {
   return response.blob();
 }
 
-export async function resizeSelectedPhoto(original, signal) {
+export async function resizeSelectedPhoto(original, signal, {purpose = "post"} = {}) {
   const type = photoType(original);
+  const avatar = purpose === "avatar";
+  if (avatar && (!type || type === "image/gif")) throw new PhotoAttachmentError("Choose a JPEG, PNG, WebP or iPhone HEIC or HEIF photo.");
   if (!type) throw new PhotoAttachmentError("Choose a PNG, JPEG, WebP or GIF image, or an iPhone HEIC or HEIF photo.");
   if (!original.size) throw new PhotoAttachmentError("This photo is empty. Choose another image.");
   if (original.size > MAX_SOURCE_BYTES) throw new PhotoAttachmentError("Choose an original photo up to 32 MB.");
   const heif = HEIF_TYPES.includes(type);
   const file = type === original.type ? original : new File([original], original.name, {type});
-  if (!heif && file.size <= MAX_PHOTO_BYTES) return file;
+  if (!avatar && !heif && file.size <= MAX_PHOTO_BYTES) return file;
   if (type === "image/gif") throw new PhotoAttachmentError("Choose a GIF up to 1.5 MB to keep its animation.");
 
   checkCancelled(signal);
@@ -118,7 +123,7 @@ export async function resizeSelectedPhoto(original, signal) {
       if (!heif) throw error;
       native = false;
     }
-    ready = native ? await canvasJpeg(image, signal) : await prepareHeifOnServer(file, signal);
+    ready = native ? await canvasJpeg(image, signal, avatar ? AVATAR_MAX_EDGE : POST_MAX_EDGE) : await prepareHeifOnServer(file, signal, avatar);
   } finally {
     image.removeAttribute("src");
     URL.revokeObjectURL(url);

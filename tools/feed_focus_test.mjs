@@ -5,12 +5,18 @@ import { beforeEach, mock, test } from "node:test";
 let state, following, outlet, frames, signedIn = true, focusCalls, scrollCalls;
 const navigationListeners = new Set();
 const user = { id:"fictional-viewer" };
-const people = { a:{ id:"a", displayName:"A", handle:"a" }, b:{ id:"b", displayName:"B", handle:"b" } };
+const people = {
+  a:{ id:"a", displayName:"A", handle:"a" },
+  b:{ id:"b", displayName:"B", handle:"b" },
+  owner:{ id:"owner", displayName:"Owner Fixture", handle:"n1m" },
+};
 const pages = new URL("../assets/js/pages/", import.meta.url);
 const stub = (path, exports) => mock.module(new URL(path, pages), { exports });
 function remount() { outlet.isConnected = false; outlet.root.disconnect(); outlet = new Outlet(); renderFeed(outlet); }
 stub("../store.js?v=4.24.1.brand1", {
   useCurrentUser:() => user, getState:() => state, getProfile:id => people[id],
+  getProfileByHandle:handle => Object.values(people).find(profile => profile.handle === handle),
+  getFollowerCount:() => 0, getFollowingCount:() => 0, getFollowers:() => [], getFollowing:() => [],
   canComment:viewer => !!viewer, canPublish:() => false, isServerAuthenticated:() => signedIn,
   hasLiked:(userId, postId) => state.likes.some(item => item.userId === userId && item.postId === postId),
   getLikeCount:postId => state.likes.filter(item => item.postId === postId).length,
@@ -22,7 +28,7 @@ stub("../store.js?v=4.24.1.brand1", {
   },
   isFollowing:(userId, id) => following.has(id),
   toggleRepost:(viewer, postId) => { state.reposts.push({ userId:viewer.id, postId }); remount(); return { ok:true, reposted:true }; },
-  profilePath:person => "/user/" + person.id,
+  profilePath:person => "/user/" + (person.handle || person.id),
   addComment:() => ({ ok:true }), addReport:() => {}, logModerationEvent:() => {},
   getConversationEnvelope:() => ({ conversationHistory:[] }),
 });
@@ -43,6 +49,7 @@ stub("../lib/router.js", { render:() => renderFeed(outlet), navigate:path => {
 } });
 stub("../lib/publicExperience.js?v=4.24.1.brand1", { isPublicExperience:() => true });
 const { renderFeed } = await import(new URL("feed.js", pages));
+const { renderPublicProfile } = await import(new URL("publicProfile.js", pages));
 
 // A deliberately small DOM model exercises the real action handlers through
 // complete outlet replacements. Browser checks cover layout and native Tab.
@@ -96,7 +103,7 @@ function activate(button) { document.activeElement = button; outlet.root.click({
 function flush() { const ready = frames; frames = []; ready.forEach(callback => callback()); }
 
 beforeEach(() => {
-  state = { posts:[{ id:"p1", authorId:"a", content:"First", createdAt:"2026-12-06T12:00:00Z" }, { id:"p2", authorId:"b", content:"Second", createdAt:"2026-12-06T11:00:00Z" }], likes:[], reposts:[], comments:[] };
+  state = { profiles:Object.values(people), posts:[{ id:"p1", authorId:"a", content:"First", createdAt:"2026-12-06T12:00:00Z" }, { id:"p2", authorId:"b", content:"Second", createdAt:"2026-12-06T11:00:00Z" }], likes:[], reposts:[], comments:[] };
   following = new Set(["a", "b"]); frames = []; focusCalls = []; scrollCalls = []; signedIn = true;
   globalThis.window ||= {
     addEventListener:(type, listener) => { if (type === "k1nd:navigate") navigationListeners.add(listener); },
@@ -208,4 +215,28 @@ test("bootstrap remounts before the first frame keep the final deep-link focus r
   assert.equal(scrollCalls.length, 1);
   remount(); flush();
   assert.equal(scrollCalls.length, 1);
+});
+
+test("known tags link in feed posts, comments, nested replies and public profile activity", () => {
+  signedIn = false;
+  state.posts[0].content = "Post tag for @N1M";
+  state.comments = [
+    { id:"c1", postId:"p1", authorId:"a", content:"Comment tag for @n1m and @missing <b>", createdAt:"2026-12-06T12:01:00Z" },
+    { id:"c2", postId:"p1", parentId:"c1", authorId:"a", content:"Reply tag for @n1m", createdAt:"2026-12-06T12:02:00Z" },
+    { id:"c3", postId:"p1", parentId:"c2", authorId:"a", content:"Nested tag for @n1m", createdAt:"2026-12-06T12:03:00Z" },
+  ];
+  remount();
+  const tagLinks = html => html.match(/<a class="mention-link" data-link href="\/user\/n1m">@n1m<\/a>/gi) || [];
+  assert.equal(tagLinks(outlet.root.html).length, 4);
+  assert.match(outlet.root.html, /and @missing &lt;b&gt;/);
+  assert.doesNotMatch(outlet.root.html, /data-comment-input/);
+  const profileOutlet = {innerHTML:"", querySelector:() => null};
+  window.location.pathname = "/user/a";
+  window.location.search = "?tab=posts";
+  renderPublicProfile(profileOutlet, {id:"a"});
+  assert.equal(tagLinks(profileOutlet.innerHTML).length, 1);
+  window.location.search = "?tab=replies";
+  renderPublicProfile(profileOutlet, {id:"a"});
+  assert.equal(tagLinks(profileOutlet.innerHTML).length, 6, "three replies each include the original post");
+  assert.match(profileOutlet.innerHTML, /and @missing &lt;b&gt;/);
 });

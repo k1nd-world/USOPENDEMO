@@ -101,7 +101,7 @@ class PhotoResizeHTTPTest(unittest.TestCase):
                 self.assertEqual(self.request(client, b"not a HEIC", mime=mime, csrf=csrf)[0], expected)
 
     def test_busy_and_oversize_return_before_reading_body(self):
-        slot = self.app["HEIC_DECODER_SLOT"]
+        slot = self.app["PHOTO_PREPARATION_SLOT"]
         with slot:
             status, headers, _ = self.request(self.publisher, b"this will not be decoded")
             self.assertEqual(status, 503)

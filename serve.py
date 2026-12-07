@@ -33,6 +33,8 @@ from pilot_participation import pilot_participation_config
 from photo_resize import HEIC_TYPES, MAX_HEIC_BYTES, PhotoResizeError, prepare_heic_photo
 from post_attachment import MAX_IMAGE_BYTES, POST_JSON_LIMIT, validate_image_bytes, validate_post_attachment
 from post_link_removal import PostLinkRemoval
+from profile_avatar import (AVATAR_INPUT_TYPES, MAX_AVATAR_INPUT_BYTES, AvatarDecoderUnavailable,
+                            AvatarReviewChanged, normalize_avatar)
 from social_store import SocialStore
 from submission_store import SubmissionStore
 from pilot_operations import PilotOperations
@@ -73,11 +75,12 @@ MATCH_ROOM = LiveMatchRoom(EVIDENCE, SAFETY)
 AUDIENCE_ARENA = LiveAudienceArena(EVIDENCE, SAFETY)
 TOURNAMENT = TournamentOperations(EVIDENCE, AUDIENCE_ARENA, STARTUP_GATE, ROOT)
 JSON_LIMIT = 512 * 1024
-HEIC_DECODER_SLOT = Lock()
+PHOTO_PREPARATION_SLOT = Lock()
 COOKIE_NAME = "k1nd_session"
 ARENA_COOKIE_NAME = "k1nd_arena_session"
-APP_MODULE_PREFIX = "/assets/december-2026-r15/js/"
+APP_MODULE_PREFIX = "/assets/december-2026-r16/js/"
 PREVIOUS_APP_MODULE_PREFIXES = (
+    "/assets/december-2026-r15/js/",
     "/assets/december-2026-r14/js/",
     "/assets/december-2026-r13/js/",
     "/assets/december-2026-r12/js/",
@@ -237,7 +240,7 @@ class SPAHandler(SimpleHTTPRequestHandler):
         if session["user"].get("role") == "admin":
             return session
         path = self.path.split("?", 1)[0]
-        if path in {"/api/profile/invitations", "/api/submissions/review", "/api/submissions/resolve",
+        if path in {"/api/profile/invitations", "/api/profile/avatars/review", "/api/submissions/review", "/api/submissions/resolve",
                     "/api/appeals/review", "/api/appeals/adjudicate", "/api/reports/review", "/api/reports/resolve"}:
             if OWNER_ACCESS.status(session)["unlocked"]:
                 # Legacy queue stores check a moderator role, but actions are
@@ -264,6 +267,9 @@ class SPAHandler(SimpleHTTPRequestHandler):
             if clean == "/api/profile/create": return self.handle_profile_create()
             if clean == "/api/profile/save": return self.handle_profile_save()
             if clean == "/api/profile/password": return self.handle_profile_password()
+            if clean == "/api/profile/avatar": return self.handle_avatar_upload()
+            if clean == "/api/profile/avatar/prepare-heic": return self.handle_prepare_heic(avatar=True)
+            if clean == "/api/profile/avatars/review": return self.handle_avatar_review()
             if clean in {"/api/owner/unlock", "/api/owner/lock"}:
                 session = self.require_session(csrf=True)
                 payload = self.read_json()
@@ -386,6 +392,50 @@ class SPAHandler(SimpleHTTPRequestHandler):
                                                   self.request_client_address())
         return self.send_json(200, {"ok": True, **result})
 
+    def handle_avatar_upload(self):
+        self.close_connection = True
+        session = self.require_session(csrf=True)
+        if session["user"].get("personalProfile") is not True:
+            raise Forbidden("Create your own profile to manage its photo.")
+        content_type = self.headers.get("Content-Type", "").split(";", 1)[0].strip().lower()
+        if content_type == "application/json":
+            data = self.read_json(limit=1024)
+            if not isinstance(data, dict) or set(data) != {"remove"} or data["remove"] is not True:
+                raise ValueError("Choose a photo or remove your current profile photo.")
+            return self.send_json(200, {"ok": True, **PLATFORM.save_personal_avatar(session, None)})
+        if content_type not in AVATAR_INPUT_TYPES:
+            return self.send_json(415, {"ok": False, "error": "Choose a JPEG, PNG, WebP or GIF photo."})
+        length = int(self.headers.get("Content-Length", "0") or 0)
+        if length <= 0:
+            raise ValueError("This photo is empty or could not be read.")
+        if length > MAX_AVATAR_INPUT_BYTES:
+            return self.send_json(413, {"ok": False, "error": "Choose a prepared profile photo up to 1.5 MB."})
+        if not PHOTO_PREPARATION_SLOT.acquire(blocking=False):
+            return self.send_json(503, {"ok": False, "error": "Photo processing is busy. Try again in a moment."},
+                                  {"Retry-After": "2"})
+        try:
+            data = self.read_photo_bytes(length)
+            jpeg = normalize_avatar(bytes(data), content_type)
+        except TimeoutError:
+            return self.send_json(408, {"ok": False, "error": "The upload took too long. Try saving the photo again."})
+        except AvatarDecoderUnavailable as error:
+            return self.send_json(503, {"ok": False, "error": str(error)})
+        finally:
+            PHOTO_PREPARATION_SLOT.release()
+        return self.send_json(200, {"ok": True, **PLATFORM.save_personal_avatar(session, jpeg)})
+
+    def handle_avatar_review(self):
+        self.close_connection = True
+        reviewer = self.require_admin(csrf=True)["user"]
+        data = self.read_json(limit=1024)
+        if not isinstance(data, dict) or set(data) != {"id", "decision"}:
+            raise ValueError("Choose a pending profile photo and a decision.")
+        try:
+            decision = PLATFORM.resolve_avatar_review(reviewer, data["id"], data["decision"])
+        except AvatarReviewChanged as error:
+            return self.send_json(409, {"ok": False, "error": str(error)})
+        return self.send_json(200, {"ok": True, "decision": decision})
+
     def handle_remove_post_links(self):
         user = self.require_session(csrf=True)["user"]
         payload = self.read_json()
@@ -504,12 +554,31 @@ class SPAHandler(SimpleHTTPRequestHandler):
         self.read_json()
         return self.send_json(200, {"ok": True, "adversarialGate": ADVERSARIAL.run()})
 
-    def handle_prepare_heic(self):
+    def read_photo_bytes(self, length):
+        data = bytearray(length)
+        received = 0
+        deadline = monotonic() + 20
+        with memoryview(data) as body:
+            while received < length:
+                remaining = deadline - monotonic()
+                if remaining <= 0:
+                    raise TimeoutError
+                self.connection.settimeout(remaining)
+                chunk_size = self.rfile.readinto1(body[received:])
+                if not chunk_size:
+                    raise ValueError("This photo was not received completely. Choose it again.")
+                received += chunk_size
+        self.connection.settimeout(10)
+        return data
+
+    def handle_prepare_heic(self, *, avatar=False):
         # Close the connection if authentication or headers are rejected with
         # part of the request body unread.
         self.close_connection = True
         session = self.require_session(csrf=True)
-        if not session["user"].get("canPost"):
+        if avatar and session["user"].get("personalProfile") is not True:
+            raise Forbidden("Create your own profile to manage its photo.")
+        if not avatar and not session["user"].get("canPost"):
             raise Forbidden("This profile needs publishing access to attach photos.")
         content_type = self.headers.get("Content-Type", "").split(";", 1)[0].strip().lower()
         if content_type not in HEIC_TYPES:
@@ -519,32 +588,18 @@ class SPAHandler(SimpleHTTPRequestHandler):
             raise ValueError("This photo is empty or could not be read.")
         if length > MAX_HEIC_BYTES:
             return self.send_json(413, {"ok": False, "error": "Choose a photo up to 32 MB."})
-        if not HEIC_DECODER_SLOT.acquire(blocking=False):
+        if not PHOTO_PREPARATION_SLOT.acquire(blocking=False):
             return self.send_json(503, {"ok": False, "error": "Photo resizing is busy. Try again in a moment."},
                                   {"Retry-After": "2"})
 
         try:
-            data = bytearray(length)
-            received = 0
-            deadline = monotonic() + 20
-            with memoryview(data) as body:
-                while received < length:
-                    remaining = deadline - monotonic()
-                    if remaining <= 0:
-                        raise TimeoutError
-                    self.connection.settimeout(remaining)
-                    chunk_size = self.rfile.readinto1(body[received:])
-                    if not chunk_size:
-                        raise ValueError("This photo was not received completely. Choose it again.")
-                    received += chunk_size
-            self.connection.settimeout(10)
-            jpeg = prepare_heic_photo(data)
+            jpeg = prepare_heic_photo(self.read_photo_bytes(length))
         except TimeoutError:
             return self.send_json(408, {"ok": False, "error": "The upload took too long. Try choosing the photo again."})
         except PhotoResizeError as error:
             return self.send_json(error.status, {"ok": False, "error": str(error)})
         finally:
-            HEIC_DECODER_SLOT.release()
+            PHOTO_PREPARATION_SLOT.release()
         return self.send_binary(200, jpeg, "image/jpeg")
 
     def handle_media(self):
@@ -965,6 +1020,25 @@ class SPAHandler(SimpleHTTPRequestHandler):
             if clean == "/api/profile/invitations":
                 admin = self.require_admin()["user"]
                 return self.send_json(200, {"ok": True, "invitations": PLATFORM.recent_profile_invitations(admin)})
+            if clean == "/api/profile/avatar":
+                session = self.require_session(csrf=False)
+                return self.send_json(200, {"ok": True, **PLATFORM.personal_avatar(session)})
+            if clean == "/api/profile/avatars/review":
+                reviewer = self.require_admin()["user"]
+                return self.send_json(200, {"ok": True, "avatars": PLATFORM.avatar_review_queue(reviewer)})
+            match = re.fullmatch(r"/api/profile/avatars/(pending/)?([a-f0-9]{32})\.jpg", clean)
+            if match:
+                pending, version = match.groups()
+                if pending:
+                    session = self.require_session(csrf=False)
+                    user = session["user"]
+                    reviewer = user.get("role") == "admin" or OWNER_ACCESS.status(session)["unlocked"]
+                    jpeg = PLATFORM.pending_avatar(version, user["id"], reviewer=reviewer)
+                else:
+                    jpeg = PLATFORM.public_avatar(version)
+                if not jpeg:
+                    return self.send_json(404, {"ok": False, "error": "Profile photo unavailable."})
+                return self.send_binary(200, jpeg, "image/jpeg")
             if clean == "/api/appeals/history":
                 user = self.require_session(csrf=False)["user"]
                 return self.send_json(200, {"ok": True, **MEMBER_SAFETY.appeal_history(user)})

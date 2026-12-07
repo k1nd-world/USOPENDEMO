@@ -17,6 +17,7 @@ import { conversationRequest, conversationSignInHref, visibleConversationComment
 import { feedWelcomeHtml, attachFeedWelcome } from "../lib/feedWelcome.js";
 import { isPersonalPilotConversation, personalPilotHref } from "../lib/personalParticipation.js";
 import { postDateHtml, showSocialError } from "../lib/socialPresentation.js";
+import { attachMentionSuggestions, renderMentions } from "../lib/mentions.js";
 import { updateSocialPreference } from "../serverPlatform.js?v=4.24.1.brand1";
 
 // In-progress comment text, preserved across store-driven re-renders.
@@ -270,7 +271,7 @@ function renderPost(p, viewer, s, publicMode, request) {
         ${reportControl(viewer, "post", p.id)}
       </header>
 
-      <div class="post-body">${escapeHtml(p.content)}</div>
+      <div class="post-body">${renderMentions(p.content, s.profiles, profilePath)}</div>
       ${p.imageUrl ? `<div class="post-image"><img src="${escapeHtml(p.imageUrl)}" alt="${escapeHtml(p.imageAlt || "Post image")}" loading="lazy"></div>` : ""}
 
       <div class="post-actions">
@@ -285,7 +286,7 @@ function renderPost(p, viewer, s, publicMode, request) {
       <p class="form-error social-action-error" data-social-error role="alert" hidden></p>
 
       <div class="comments" id="thread-${p.id}" ${openThreads.has(p.id) ? "" : "hidden"}>
-        ${comments.filter((c) => !c.parentId).map((c) => renderComment(c, comments, viewer, publicMode)).join("")}
+        ${comments.filter((c) => !c.parentId).map((c) => renderComment(c, comments, viewer, publicMode, s.profiles)).join("")}
         ${commentComposer(p, viewer, publicMode)}
       </div>
     </article>`;
@@ -322,7 +323,7 @@ function miniFollowButton(viewer, author, postId) {
     `data-action="follow" data-user="${escapeHtml(author.id)}" aria-pressed="${following}"`, "", postId);
 }
 
-function renderComment(c, comments = [], user, publicMode) {
+function renderComment(c, comments, user, publicMode, profiles) {
   const a = getProfile(c.authorId) || { displayName: "Unknown", avatarUrl: "" };
   const replies = comments.filter(reply => reply.parentId === c.id);
   return `
@@ -337,25 +338,25 @@ function renderComment(c, comments = [], user, publicMode) {
             ${authorBadges(a, { hideRole: publicMode })}
             <span class="c-time">· ${timeAgo(c.sampleDisplayAt || c.createdAt)} ago</span>
           </div>
-          <div class="c-text">${escapeHtml(c.content)}</div>
+          <div class="c-text">${renderMentions(c.content, profiles, profilePath)}</div>
           ${canComment(user, c.postId, c.id) ? `<button class="reply-action" data-action="reply" data-id="${c.id}" data-post="${c.postId}" data-author="${c.authorId}">Reply</button>` : ""}
         </div>
         ${publicMode ? "" : `<button class="trust-icon-btn" data-action="trust" data-type="comment" data-id="${c.id}" title="Open K1ND.WORLD Trust Trail">🛡</button>`}
         ${reportControl(user, "comment", c.id)}
       </div>
-      ${replies.length ? `<div class="comment-replies">${replies.map((r) => renderReply(r, user, publicMode, comments)).join("")}</div>` : ""}
+      ${replies.length ? `<div class="comment-replies">${replies.map((r) => renderReply(r, user, publicMode, comments, profiles)).join("")}</div>` : ""}
     </div>`;
 }
 
-function renderReply(c, user, publicMode, comments) {
+function renderReply(c, user, publicMode, comments, profiles) {
   const a = getProfile(c.authorId) || { displayName: "Unknown", avatarUrl: "" };
   const replies = comments.filter(reply => reply.parentId === c.id);
   return `<div class="comment-reply-branch"><div class="comment reply-comment" id="comment-${escapeHtml(c.id)}" tabindex="-1">
     <a class="avatar-link" data-link href="${profilePath(a)}"><img class="avatar avatar-sm" src="${a.avatarUrl}" alt=""></a>
-    <div class="body"><div class="c-top"><a class="c-name user-link" data-link href="${profilePath(a)}">${escapeHtml(a.displayName)}</a>${authorBadges(a, { hideRole: publicMode })}<span class="c-time">· ${timeAgo(c.sampleDisplayAt || c.createdAt)} ago</span></div><div class="c-text">${escapeHtml(c.content)}</div></div>
+    <div class="body"><div class="c-top"><a class="c-name user-link" data-link href="${profilePath(a)}">${escapeHtml(a.displayName)}</a>${authorBadges(a, { hideRole: publicMode })}<span class="c-time">· ${timeAgo(c.sampleDisplayAt || c.createdAt)} ago</span></div><div class="c-text">${renderMentions(c.content, profiles, profilePath)}</div></div>
     ${publicMode ? "" : `<button class="trust-icon-btn" data-action="trust" data-type="comment" data-id="${c.id}" title="Open K1ND.WORLD Trust Trail">🛡</button>`}
     ${reportControl(user, "comment", c.id)}
-  </div>${replies.length ? `<div class="comment-replies">${replies.map(reply => renderReply(reply, user, publicMode, comments)).join("")}</div>` : ""}</div>`;
+  </div>${replies.length ? `<div class="comment-replies">${replies.map(reply => renderReply(reply, user, publicMode, comments, profiles)).join("")}</div>` : ""}</div>`;
 }
 
 function repeatIcon() {
@@ -407,6 +408,7 @@ function attachHandlers(root, user) {
         autoGrow(ta);
       },
     });
+    attachMentionSuggestions(ta, () => getState().profiles);
     if (ta.value) autoGrow(ta);
   });
 

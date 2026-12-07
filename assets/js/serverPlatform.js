@@ -1,4 +1,4 @@
-import { commitSocialSnapshot, getLegacySocialPreferences, hydrateServerIdentity, hydrateServerPlatform } from "./store.js?v=4.24.1.brand1";
+import { commitSocialSnapshot, getLegacySocialPreferences, hydrateServerIdentity, hydrateServerPlatform, getProfile, useCurrentUser } from "./store.js?v=4.24.1.brand1";
 import { clearMemberSafetyCache, replaceMemberReportCache } from "./lib/memberSafety.js";
 import { setStaffAccessConfig } from "./lib/staffAccess.js";
 import { setOwnerAccess } from "./lib/ownerAccess.js";
@@ -7,6 +7,13 @@ let session = { authenticated:false, user:null, csrfToken:null, expiresAt:null }
 
 export function getServerSession() { return session; }
 export function getCsrfToken() { return session.csrfToken || ""; }
+
+export function syncCurrentAvatar(userId, avatarUrl) {
+  if (!session.authenticated || session.user?.id !== userId || useCurrentUser().id !== userId || typeof avatarUrl !== "string") return;
+  session.user.avatarUrl = avatarUrl;
+  const profile = getProfile(userId);
+  if (profile) profile.avatarUrl = avatarUrl;
+}
 
 export async function serverRequest(path, options = {}) {
   const headers = new Headers(options.headers || {});

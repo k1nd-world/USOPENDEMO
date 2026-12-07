@@ -87,6 +87,8 @@ test("personal identity leads, Edit is primary and account actions are visible t
   assert.match(html, /Public bio/);
   assert.match(html, /aria-describedby="profile-public-preview-help"/);
   assert.match(html, /See your name, bio and contributions as other people see them/);
+  assert.match(html, /data-profile-photo-panel/);
+  assert.match(html, /Photo changes are saved separately for owner review below/);
   assert.equal((html.match(/href="\/submissions"/g) || []).length, 1);
   assert.equal((html.match(/href="\/appeals"/g) || []).length, 1);
   assert.doesNotMatch(html, /status-pill|Can comment|Can publish posts|data-profile-participation|Recent contributions/);

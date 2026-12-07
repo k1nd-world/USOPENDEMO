@@ -1,0 +1,60 @@
+"""Normalize profile photos to safe, bounded, metadata-free JPEGs."""
+
+import io
+
+from post_attachment import IMAGE_TYPES, MAX_IMAGE_BYTES, validate_image_bytes
+
+
+DEFAULT_AVATAR_URL = "/assets/images/profile-avatar.svg"
+AVATAR_INPUT_TYPES = IMAGE_TYPES
+MAX_AVATAR_INPUT_BYTES = MAX_IMAGE_BYTES
+MAX_AVATAR_INPUT_EDGE = 2048
+MAX_AVATAR_EDGE = 512
+MAX_AVATAR_STORED_BYTES = 192 * 1024
+
+
+class AvatarReviewChanged(ValueError):
+    pass
+
+
+class AvatarDecoderUnavailable(Exception):
+    pass
+
+
+def avatar_url(version):
+    return f"/api/profile/avatars/{version}.jpg"
+
+
+def pending_avatar_url(version):
+    return f"/api/profile/avatars/pending/{version}.jpg"
+
+
+def normalize_avatar(data, content_type):
+    try:
+        from PIL import Image, ImageOps
+    except ImportError:
+        raise AvatarDecoderUnavailable("Photo processing is temporarily unavailable. Try again in a moment.") from None
+
+    image_type = validate_image_bytes(data, content_type)
+    expected_format = image_type.split("/", 1)[1].upper()
+    try:
+        with Image.open(io.BytesIO(data), formats=(expected_format,)) as source:
+            if max(source.size) > MAX_AVATAR_INPUT_EDGE or min(source.size) < 1:
+                raise ValueError("Choose a profile photo up to 2048 pixels on each side.")
+            # Pillow reads the initial frame. Flatten the crop before writing
+            # new JPEG bytes, with no metadata or data from later frames.
+            with ImageOps.exif_transpose(source) as oriented:
+                edge = min(MAX_AVATAR_EDGE, *oriented.size)
+                with ImageOps.fit(oriented, (edge, edge), Image.Resampling.LANCZOS) as crop:
+                    with crop.convert("RGBA") as rgba, Image.new("RGB", crop.size, "white") as jpeg:
+                        jpeg.paste(rgba, mask=rgba.getchannel("A"))
+                        for quality in (86, 74, 60):
+                            with io.BytesIO() as encoded:
+                                jpeg.save(encoded, "JPEG", quality=quality, optimize=True)
+                                if encoded.tell() <= MAX_AVATAR_STORED_BYTES:
+                                    return encoded.getvalue()
+    except Image.DecompressionBombError:
+        raise ValueError("Choose a profile photo up to 2048 pixels on each side.") from None
+    except (OSError, SyntaxError, TypeError):
+        raise ValueError("We couldn’t read this profile photo. Choose another image.") from None
+    raise ValueError("We couldn’t make this profile photo small enough. Choose another image.")
