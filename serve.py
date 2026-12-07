@@ -12,6 +12,8 @@ import re
 import subprocess
 import sys
 import tempfile
+from threading import Lock
+from time import monotonic
 from urllib.parse import parse_qs, urlparse
 
 ROOT = Path(__file__).resolve().parent
@@ -28,6 +30,7 @@ from member_safety import MemberSafetyStore
 from moderator_access import staff_password_required
 from owner_access import OwnerAccess
 from pilot_participation import pilot_participation_config
+from photo_resize import HEIC_TYPES, MAX_HEIC_BYTES, PhotoResizeError, prepare_heic_photo
 from post_attachment import MAX_IMAGE_BYTES, POST_JSON_LIMIT, validate_image_bytes, validate_post_attachment
 from post_link_removal import PostLinkRemoval
 from social_store import SocialStore
@@ -70,10 +73,12 @@ MATCH_ROOM = LiveMatchRoom(EVIDENCE, SAFETY)
 AUDIENCE_ARENA = LiveAudienceArena(EVIDENCE, SAFETY)
 TOURNAMENT = TournamentOperations(EVIDENCE, AUDIENCE_ARENA, STARTUP_GATE, ROOT)
 JSON_LIMIT = 512 * 1024
+HEIC_DECODER_SLOT = Lock()
 COOKIE_NAME = "k1nd_session"
 ARENA_COOKIE_NAME = "k1nd_arena_session"
-APP_MODULE_PREFIX = "/assets/december-2026-r14/js/"
+APP_MODULE_PREFIX = "/assets/december-2026-r15/js/"
 PREVIOUS_APP_MODULE_PREFIXES = (
+    "/assets/december-2026-r14/js/",
     "/assets/december-2026-r13/js/",
     "/assets/december-2026-r12/js/",
     "/assets/december-2026-r11/js/",
@@ -163,7 +168,7 @@ class SPAHandler(SimpleHTTPRequestHandler):
         self.send_header("Cross-Origin-Resource-Policy", "same-origin")
         if self.request_is_secure():
             self.send_header("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
-        self.send_header("Content-Security-Policy", "default-src 'self'; script-src 'self' 'sha256-+FnytL2r4TlnINXWHTWsdSj/0XlBam2HTytdRue4KG4=' 'sha256-x3rBvXO01U9y5q6RHpKbuPHMwdbIAbcGn5qcuzRrfag=' 'sha256-zGzSSahtfsR0mf/5YDXN2WsdeifyZ3C0z4MZv1Ko7N4='; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'")
+        self.send_header("Content-Security-Policy", "default-src 'self'; script-src 'self' 'sha256-+FnytL2r4TlnINXWHTWsdSj/0XlBam2HTytdRue4KG4=' 'sha256-x3rBvXO01U9y5q6RHpKbuPHMwdbIAbcGn5qcuzRrfag=' 'sha256-zGzSSahtfsR0mf/5YDXN2WsdeifyZ3C0z4MZv1Ko7N4='; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'")
         super().end_headers()
 
     def send_json(self, status, payload, headers=None):
@@ -279,6 +284,7 @@ class SPAHandler(SimpleHTTPRequestHandler):
                 actor = self.require_session()["user"]["id"]
                 update = SOCIAL.import_preferences if clean.endswith("/import") else SOCIAL.set_preference
                 return self.send_json(200, {"ok": True, "social": update(actor, self.read_json())})
+            if clean == "/api/media/prepare-heic": return self.handle_prepare_heic()
             if clean == "/api/media/analyze": return self.handle_media()
             if clean == "/api/moderation/enforce": return self.handle_enforce()
             if clean == "/api/publications/commit": return self.handle_publication()
@@ -497,6 +503,49 @@ class SPAHandler(SimpleHTTPRequestHandler):
         self.require_admin(csrf=True)
         self.read_json()
         return self.send_json(200, {"ok": True, "adversarialGate": ADVERSARIAL.run()})
+
+    def handle_prepare_heic(self):
+        # Close the connection if authentication or headers are rejected with
+        # part of the request body unread.
+        self.close_connection = True
+        session = self.require_session(csrf=True)
+        if not session["user"].get("canPost"):
+            raise Forbidden("This profile needs publishing access to attach photos.")
+        content_type = self.headers.get("Content-Type", "").split(";", 1)[0].strip().lower()
+        if content_type not in HEIC_TYPES:
+            return self.send_json(415, {"ok": False, "error": "Choose a HEIC or HEIF photo."})
+        length = int(self.headers.get("Content-Length", "0") or 0)
+        if length <= 0:
+            raise ValueError("This photo is empty or could not be read.")
+        if length > MAX_HEIC_BYTES:
+            return self.send_json(413, {"ok": False, "error": "Choose a photo up to 32 MB."})
+        if not HEIC_DECODER_SLOT.acquire(blocking=False):
+            return self.send_json(503, {"ok": False, "error": "Photo resizing is busy. Try again in a moment."},
+                                  {"Retry-After": "2"})
+
+        try:
+            data = bytearray(length)
+            received = 0
+            deadline = monotonic() + 20
+            with memoryview(data) as body:
+                while received < length:
+                    remaining = deadline - monotonic()
+                    if remaining <= 0:
+                        raise TimeoutError
+                    self.connection.settimeout(remaining)
+                    chunk_size = self.rfile.readinto1(body[received:])
+                    if not chunk_size:
+                        raise ValueError("This photo was not received completely. Choose it again.")
+                    received += chunk_size
+            self.connection.settimeout(10)
+            jpeg = prepare_heic_photo(data)
+        except TimeoutError:
+            return self.send_json(408, {"ok": False, "error": "The upload took too long. Try choosing the photo again."})
+        except PhotoResizeError as error:
+            return self.send_json(error.status, {"ok": False, "error": str(error)})
+        finally:
+            HEIC_DECODER_SLOT.release()
+        return self.send_binary(200, jpeg, "image/jpeg")
 
     def handle_media(self):
         session = self.require_session(csrf=True)

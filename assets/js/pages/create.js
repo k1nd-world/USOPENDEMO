@@ -9,7 +9,8 @@ import { navigate, current } from "../lib/router.js";
 import { createPostDraftRevision, savePostDraft, loadPostDraft, clearPostDraft } from "../lib/postDraftStore.js";
 import { DEMO_PHOTOS, PHOTO_KEYS, PHOTO_LABELS, PHOTO_ALTS, analysePhoto } from "../lib/photos.js";
 import { analyseUploadedMedia } from "../mediaIntelligence.js?v=4.24.1.brand1";
-import { PHOTO_ACCEPT, validatePhotoFile, prepareUploadedPhoto, bindPhotoEvidence, PhotoAttachmentError } from "../lib/photoAttachment.js";
+import { prepareUploadedPhoto, bindPhotoEvidence, PhotoAttachmentError } from "../lib/photoAttachment.js";
+import { POST_PHOTO_ACCEPT, resizeSelectedPhoto } from "../lib/photoResize.js";
 import { PERSONAL_PILOT_ACCESS, personalPilotHref } from "../lib/personalParticipation.js";
 
 let postDraft = "";
@@ -19,8 +20,7 @@ let uploadedMedia = null;
 let uploadError = "";
 let postError = "";
 let postDraftInvalid = false;
-let uploadVersion = 0;
-let readingUpload = false;
+let pendingPhoto = null;
 let draftOwner = null;
 let draftRevision = null;
 let draftLoad = null;
@@ -32,6 +32,12 @@ let composerFocus = null;
 let navigationListener = false;
 let publicationInFlight = false;
 const SPORTS = ["tennis", "football", "rugby", "cricket", "motorsport", "athletics", "basketball"];
+const PREPARING_PHOTO = "Preparing photo… Your current photo stays until the replacement is ready.";
+
+function stopPreparingPhoto() {
+  pendingPhoto?.abort();
+  pendingPhoto = null;
+}
 
 function uploadPreviewHtml() {
   const src = uploadedMedia?.dataUrl || (postPhoto ? DEMO_PHOTOS[postPhoto] : "");
@@ -53,7 +59,7 @@ function draftSnapshot() {
     size:uploadedMedia.size ?? uploadedMedia.file?.size, file:uploadedMedia.file,
   } : null };
 }
-function hasDraft() { return !!(postDraft || postPhoto || uploadedMedia || readingUpload || postSport !== "tennis"); }
+function hasDraft() { return !!(postDraft || postPhoto || uploadedMedia || pendingPhoto || postSport !== "tennis"); }
 function saveStatusCopy() {
   if (draftStatus === "saving") return "Saving draft on this device…";
   if (draftStatus === "saved") return "Draft saved on this device for this account.";
@@ -74,7 +80,7 @@ function syncDraftStatus(root = composerView?.root) {
   const discard = root.querySelector("[data-draft-discard]");
   if (discard) discard.disabled = !hasDraft();
   const read = root.querySelector("[data-photo-read-status]");
-  if (read) { read.textContent = readingUpload ? "Opening image… Your current photo is kept until the replacement is ready." : ""; read.hidden = !readingUpload; }
+  if (read) { read.textContent = pendingPhoto ? PREPARING_PHOTO : ""; read.hidden = !pendingPhoto; }
 }
 async function persistDraft(root, freshRevision = true) {
   if (!ownerMatches()) return;
@@ -91,7 +97,7 @@ async function persistDraft(root, freshRevision = true) {
 function resetDraftMemory() {
   postDraft = ""; postPhoto = null; postSport = "tennis"; uploadedMedia = null;
   uploadError = ""; postError = ""; postDraftInvalid = false;
-  readingUpload = false; uploadVersion++;
+  stopPreparingPhoto();
 }
 function restoreUploadFile(upload) {
   if (upload.file) return upload.file;
@@ -236,9 +242,9 @@ function fullComposer(user) {
         <details class="composer-samples"><summary>Choose a sample photo</summary><div class="cp-thumbs">
           ${PHOTO_KEYS.map((k) => `<button type="button" class="cp-thumb ${postPhoto === k ? "sel" : ""}" data-photo="${k}" aria-pressed="${postPhoto === k}" aria-label="${PHOTO_LABELS[k]}"><img src="${DEMO_PHOTOS[k]}" alt="${PHOTO_ALTS[k]}"></button>`).join("")}
         </div></details>
-        <label class="composer-upload">${photoIcon()} ${uploadedMedia || postPhoto ? "Replace with your own image" : "Upload your own image"}<input type="file" accept="${PHOTO_ACCEPT}" data-photo-upload aria-label="Upload or replace photo" aria-invalid="${!!uploadError}" aria-describedby="post-photo-help${uploadError ? " post-upload-error" : ""}"></label>
-        <p class="composer-photo-help" id="post-photo-help">PNG, JPEG, WebP or GIF, up to 1.5 MB. One photo per post. Choosing a replacement keeps the current photo until the new one is ready.</p>
-        <p class="composer-photo-read" data-photo-read-status role="status" aria-live="polite" ${readingUpload ? "" : "hidden"}>${readingUpload ? "Opening image… Your current photo is kept until the replacement is ready." : ""}</p>
+        <label class="composer-upload">${photoIcon()} ${uploadedMedia || postPhoto ? "Replace with your own image" : "Upload your own image"}<input type="file" accept="${POST_PHOTO_ACCEPT}" data-photo-upload aria-label="Upload or replace photo" aria-invalid="${!!uploadError}" aria-describedby="post-photo-help${uploadError ? " post-upload-error" : ""}"></label>
+        <p class="composer-photo-help" id="post-photo-help">One photo per post. Large photos, including iPhone HEIC photos, are resized automatically. GIFs can be up to 1.5 MB.</p>
+        <p class="composer-photo-read" data-photo-read-status role="status" aria-live="polite" ${pendingPhoto ? "" : "hidden"}>${pendingPhoto ? PREPARING_PHOTO : ""}</p>
         <p class="action-error" id="post-upload-error" data-upload-error role="alert" aria-atomic="true" ${uploadError ? "" : "hidden"}>${escapeHtml(uploadError)}</p>
         <div class="composer-upload-preview" data-upload-preview>${uploadPreviewHtml()}</div>
       </div>
@@ -331,7 +337,7 @@ function attachComposer(root, user) {
   async function discardDraft() {
     if (!sameOwner()) return;
     const expected = draftRevision;
-    uploadVersion++; readingUpload = false; syncDraftStatus(root);
+    stopPreparingPhoto(); syncDraftStatus(root);
     let result;
     try { result = await clearPostDraft(owner, expected || undefined); }
     catch (_) { result = {ok:false,cleared:false}; }
@@ -362,7 +368,7 @@ function attachComposer(root, user) {
   root.querySelectorAll("[data-photo]").forEach(th => {
     th.addEventListener("click", () => {
       if (!sameOwner()) return;
-      uploadVersion++; readingUpload = false;
+      stopPreparingPhoto();
       postPhoto = postPhoto === th.dataset.photo ? null : th.dataset.photo;
       uploadedMedia = null;
       uploadInput.value = "";
@@ -372,7 +378,7 @@ function attachComposer(root, user) {
   uploadPreview?.addEventListener("click", event => {
     if (!sameOwner()) return;
     if (event.target.closest("[data-photo-remove]")) {
-      uploadVersion++; readingUpload = false; postPhoto = null; uploadedMedia = null;
+      stopPreparingPhoto(); postPhoto = null; uploadedMedia = null;
       uploadInput.value = "";
       setUploadError(root); showSelectedPhoto(); edited();
       uploadInput.focus({preventScroll:true});
@@ -383,27 +389,28 @@ function attachComposer(root, user) {
   });
   uploadInput?.addEventListener("change", async () => {
     if (!sameOwner()) return;
-    const version = ++uploadVersion;
-    const file = uploadInput.files?.[0];
-    readingUpload = false;
-    syncDraftStatus(root);
     // A cancelled chooser is not a request to remove the current photo.
-    if (!file) { setUploadError(root); syncDraftStatus(root); return; }
-    try { validatePhotoFile(file); }
-    catch (error) { setUploadError(root, error.message); uploadInput.value = ""; return; }
-    setUploadError(root); readingUpload = true; syncDraftStatus(root);
+    const original = uploadInput.files?.[0];
+    if (!original) return;
+    uploadInput.value = "";
+    stopPreparingPhoto();
+    const preparation = new AbortController();
+    pendingPhoto = preparation;
+    const stillPreparing = () => sameOwner() && pendingPhoto === preparation;
+    setUploadError(root); syncDraftStatus(root);
     try {
+      const file = await resizeSelectedPhoto(original, preparation.signal);
+      if (!stillPreparing()) return;
       const dataUrl = await readImage(file);
-      if (!sameOwner() || version !== uploadVersion) return;
+      if (!stillPreparing()) return;
       postPhoto = null;
-      uploadedMedia = {file, dataUrl, name:file.name, type:file.type, size:file.size};
-      showSelectedPhoto(); edited();
+      uploadedMedia = {file, dataUrl, name:original.name, type:file.type, size:file.size};
+      showSelectedPhoto(activeRoot()); edited();
     } catch (error) {
-      if (!sameOwner() || version !== uploadVersion) return;
-      uploadInput.value = "";
-      setUploadError(root, error.message || "We couldn’t read this image. Try choosing it again.");
+      if (!stillPreparing()) return;
+      setUploadError(activeRoot(), error.message || "We couldn’t read this image. Try choosing it again.");
     } finally {
-      if (sameOwner() && version === uploadVersion) { readingUpload = false; syncDraftStatus(root); }
+      if (stillPreparing()) { pendingPhoto = null; syncDraftStatus(activeRoot()); }
     }
   });
 
@@ -435,7 +442,7 @@ function attachComposer(root, user) {
   btn?.addEventListener("click", async () => {
     if (!sameOwner() || publicationInFlight) return;
     const text = ta ? ta.value : postDraft;
-    if (readingUpload) { setPostError(root, "Wait for your image to finish opening, then try Publish again."); return; }
+    if (pendingPhoto) { setPostError(root, "Wait for your photo to finish preparing, then try Publish again."); return; }
     if (!text.trim() && !postPhoto && !uploadedMedia) { setPostError(root, "Write something or add a photo first.", true); return; }
     setPostError(root); postDraft = text;
     if (!draftRevision) await persistDraft(root);

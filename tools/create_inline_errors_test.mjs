@@ -1,7 +1,7 @@
 // node --experimental-test-module-mocks --test tools/create_inline_errors_test.mjs
 import assert from "node:assert/strict";
 import { afterEach, beforeEach, mock, test } from "node:test";
-import { PHOTO_ACCEPT, validatePhotoFile, PhotoAttachmentError } from "../assets/js/lib/photoAttachment.js";
+import { MAX_PHOTO_BYTES, PHOTO_ACCEPT, PHOTO_TYPES, validatePhotoFile, PhotoAttachmentError } from "../assets/js/lib/photoAttachment.js";
 
 const pages = new URL("../assets/js/pages/", import.meta.url);
 const stub = (path, exports) => mock.module(new URL(path, pages), { exports });
@@ -34,8 +34,9 @@ stub("../lib/photos.js", {
   analysePhoto:() => ({ outcome:"clean" }),
 });
 stub("../mediaIntelligence.js?v=4.24.1.brand1", { analyseUploadedMedia:async () => ({ outcome:"clean" }) });
+stub("../serverPlatform.js?v=4.24.1.brand1", { getCsrfToken:() => "fixture-csrf-token" });
 stub("../lib/photoAttachment.js", {
-  PHOTO_ACCEPT, validatePhotoFile, PhotoAttachmentError,
+  MAX_PHOTO_BYTES, PHOTO_ACCEPT, PHOTO_TYPES, validatePhotoFile, PhotoAttachmentError,
   prepareUploadedPhoto:upload => photoPrepare(upload), bindPhotoEvidence:(photo,analysis) => photoBind(photo,analysis),
 });
 
@@ -109,8 +110,8 @@ afterEach(() => mock.timers.reset());
 test("upload size/type errors remain beside the control and preserve the previous image", async () => {
   write("A fictional match caption."); await choose(photo());
   const previous = preview().innerHTML;
-  await choose(photo({ size:2 * 1024 * 1024 }));
-  assert.match(uploadError().textContent, /up to 1.5 MB/);
+  await choose(photo({ size:33 * 1024 * 1024 }));
+  assert.match(uploadError().textContent, /up to 32 MB/);
   assert.equal(upload().attrs.get("aria-invalid"), "true");
   assert.equal(upload().attrs.get("aria-describedby"), "post-photo-help post-upload-error");
   stillVisible(uploadError());
@@ -232,12 +233,16 @@ test("sample and uploaded photos have one visible current preview and explicit r
 test("an old file read cannot bring back a removed photo or override a sample selection", async () => {
   await choose(photo());
   upload().files=[photo({name:"late.png",deferred:true})];
-  const pending=upload().fire("change"), reader=readers.at(-1);
+  const pending=upload().fire("change");
+  await Promise.resolve();
+  const reader=readers.at(-1);
   await photoAction("remove");
   reader.result="data:image/png;base64,TEFURQ=="; reader.onload(); await pending;
   assert.equal(preview().innerHTML,"");
   upload().files=[photo({name:"second-late.png",deferred:true})];
-  const second=upload().fire("change"), next=readers.at(-1);
+  const second=upload().fire("change");
+  await Promise.resolve();
+  const next=readers.at(-1);
   await root.sample.fire("click");
   next.result="data:image/png;base64,TEFURQ=="; next.onload(); await second;
   assert.match(preview().innerHTML,/Selected sample photo/);
@@ -246,13 +251,17 @@ test("an old file read cannot bring back a removed photo or override a sample se
 
 test("discard and account changes invalidate a pending first upload", async () => {
   upload().files=[photo({deferred:true})];
-  const pending=upload().fire("change"), reader=readers.at(-1);
+  const pending=upload().fire("change");
+  await Promise.resolve();
+  const reader=readers.at(-1);
   assert.equal(root.querySelector("[data-draft-discard]").disabled,false);
   await root.querySelector("[data-draft-discard]").fire("click");
   reader.result="data:image/png;base64,TEFURQ=="; reader.onload(); await pending;
   assert.equal(preview().innerHTML,"");
   upload().files=[photo({deferred:true})];
-  const second=upload().fire("change"), next=readers.at(-1);
+  const second=upload().fire("change");
+  await Promise.resolve();
+  const next=readers.at(-1);
   currentUser={...user,id:"another-fictional-author"};
   outlet=new Outlet(); root=outlet.root; await renderCreate(outlet);
   next.result="data:image/png;base64,TEFURQ=="; next.onload(); await second;
