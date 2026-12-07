@@ -293,6 +293,12 @@ body.public-experience-active {
 .product-feed .post-body { margin: 14px 0; line-height: 1.57; font-size: 1.05rem; color: #181c18; }
 .product-feed .post-image { margin: 5px 0 12px; overflow: hidden; border-radius: 7px; }
 .product-feed .post-image img { width: 100%; height: auto; max-height: 340px; object-fit: cover; }
+.product-feed .post-image img[src^="data:image/"],
+.public-experience-active .profile-post .post-image img[src^="data:image/"] {
+  max-height: min(60vh, 540px);
+  object-fit: contain;
+  background: #0a0a0a;
+}
 .product-feed .post-actions { gap: 8px; border-top: 1px solid #e1e2db; padding-top: 8px; }
 .product-feed .act { min-height: 40px; min-width: 48px; }
 .product-feed .comments[hidden] { display: none; }
