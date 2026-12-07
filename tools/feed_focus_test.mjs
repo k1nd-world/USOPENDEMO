@@ -81,8 +81,8 @@ class Post extends Target {
 class Root {
   constructor(html) {
     this.isConnected = true; this.html = html;
-    const mode = html.includes('data-mode="following" aria-pressed="true"') ? "following" : "all";
-    this.filters = ["all", "following"].map(value => new Control({ action:"feed-mode", mode:value }));
+    const mode = [...html.matchAll(/data-mode="([^"]+)" aria-pressed="true"/g)][0]?.[1] || "all";
+    this.filters = ["all", "following", "people"].map(value => new Control({ action:"feed-mode", mode:value }));
     this.activeFilter = this.filters.find(item => item.dataset.mode === mode);
     this.discovery = [...html.matchAll(/data-action="discover-follow" data-user="([^"]+)"[^>]* aria-pressed="(true|false)"/g)].map(([, id, pressed]) => {
       const control = new Control({action:"discover-follow", user:id});
@@ -92,7 +92,7 @@ class Root {
       control.closest = selector => selector === "[data-people-row]" ? {querySelector:() => error} : selector === "[data-action]" ? control : null;
       return control;
     });
-    this.posts = state.posts.filter(post => post.moderationStatus !== "removed" && (mode === "all" || following.has(post.authorId))).map(post => new Post(post));
+    this.posts = state.posts.filter(post => post.moderationStatus !== "removed" && (mode === "all" || (mode === "following" && following.has(post.authorId)))).map(post => new Post(post));
     this.targets = [...this.posts, ...[...html.matchAll(/id="(comment-[^"]+)"/g)].map(match => new Target(match[1]))];
     if (html.includes('id="conversation-notice"')) this.targets.push(new Target("conversation-notice"));
   }
@@ -142,6 +142,28 @@ test("feed filters keep focus on their logical filter", () => {
   assert.equal(document.activeElement, outlet.root.filters[1]);
   activate(outlet.root.filters[0]); flush();
   assert.equal(document.activeElement, outlet.root.filters[0]);
+});
+
+test("Community leads with real posts and groups visibly labelled sample conversations after them", () => {
+  state.posts[0].sampleDisplayAt = "2026-12-07T12:00:00Z";
+  state.posts[1].createdAt = "2026-11-10T12:00:00Z";
+  remount();
+  const html = outlet.root.html;
+  const latest = html.indexOf('id="post-p2"');
+  const sampleHeading = html.indexOf('id="feed-samples-title"');
+  const sample = html.indexOf('id="post-p1"');
+  assert.ok(latest >= 0 && latest < sampleHeading && sampleHeading < sample);
+  assert.match(html, /Sample conversations/);
+});
+
+test("People is reachable from Community and opens search directly", () => {
+  activate(outlet.root.filters[2]);
+  flush();
+  assert.match(outlet.root.html, /data-mode="people" aria-pressed="true"/);
+  assert.match(outlet.root.html, /<section class="people-discovery people-directory"/);
+  assert.match(outlet.root.html, /type="search"/);
+  assert.doesNotMatch(outlet.root.html, /id="post-p1"/);
+  assert.equal(document.activeElement, outlet.root.filters[2]);
 });
 test("removing Following items prefers next post, then selected filter when empty", async () => {
   activate(outlet.root.filters[1]); flush();

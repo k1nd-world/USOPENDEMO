@@ -273,9 +273,9 @@ test("edit and rewrite controls remain active, and Leave invalidates the old str
   await outlet.nodes.leave.fire("click");
   await Promise.resolve();
   assert.equal(source.closed,true);
-  assert.match(outlet.innerHTML,/Join the conversation/);
+  assert.match(outlet.innerHTML,/Join the match conversation with a room code/);
   source.emit(snapshot(9,9));
-  assert.match(outlet.innerHTML,/Join the conversation/);
+  assert.match(outlet.innerHTML,/Join the match conversation with a room code/);
 });
 
 function failure(status,message) { return Object.assign(new Error(message),{status}); }
@@ -404,11 +404,14 @@ test("sync failure has local recovery and a paused room is not reported as expir
 
 test("entry explains closed room access and offers the community feed", async () => {
   joined=false; await renderAudienceArena(outlet);
-  assert.match(outlet.innerHTML,/event host or organizer supplies the room code/);
+  assert.match(outlet.innerHTML,/event host or organizer supplies this code/);
   assert.match(outlet.innerHTML,/Signing in to the main site or receiving a profile invitation does not supply a room code/);
-  assert.match(outlet.innerHTML,/whether you can join/);
+  assert.match(outlet.innerHTML,/Ask your event host about access/);
   assert.match(outlet.innerHTML,/href="\/feed">browse the community feed/);
   assert.match(outlet.innerHTML,/aria-describedby="matchday-room-code-help matchday-join-error"/);
+  assert.equal((outlet.innerHTML.match(/<h1\b/g) || []).length, 1);
+  assert.ok(outlet.innerHTML.indexOf('name="roomCode"') < outlet.innerHTML.indexOf('name="displayName"'));
+  assert.match(outlet.innerHTML, /<details class="matchday-pass-details"><summary>How match access works<\/summary>/);
 });
 
 test("Jump to reaction focuses the existing input without changing draft or selection", async () => {

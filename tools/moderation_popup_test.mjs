@@ -13,6 +13,7 @@ stub("./ui.js", { toast: (message) => toasts.push(message), sealSvg: () => "" })
 stub("./router.js", { navigate: (value) => { route = value; } });
 stub("../store.js?v=4.24.1.brand1", {
   getBehaviourProfile: () => ({ count:0 }),
+  useCurrentUser:() => fixtureUser, isServerAuthenticated:() => true,
   logModerationEvent: (...args) => events.push(args[3]),
   submitForEnhancedReview: (user, item) => { reviewed.push(item.text); return {ok:true, review:item}; },
 });

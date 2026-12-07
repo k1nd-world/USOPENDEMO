@@ -82,17 +82,17 @@ export function renderPublicProfile(outlet, params = {}) {
           ${authorBadges(profile, { hideRole: publicMode })}
         </div>
         <div class="public-profile-handle">@${escapeHtml(profile.handle || profile.id)}</div>
-        <p class="public-profile-bio">${escapeHtml(profile.bio || "K1ND.WORLD community member.")}</p>
+        ${profile.bio ? `<p class="public-profile-bio">${escapeHtml(profile.bio)}</p>` : ""}
         <div class="public-profile-meta">
           ${profile.location ? `<span>⌖ ${escapeHtml(profile.location)}</span>` : ""}
           ${profile.favouriteSport ? `<span>◉ ${escapeHtml(profile.favouriteSport)}</span>` : ""}
           <span>Joined ${fmtDate(profile.createdAt)}</span>
-          ${profile.isAthlete && !publicMode ? `<span class="fictional-tag">Fictional demo athlete</span>` : ""}
+          ${!profile.personalProfile && publicMode ? '<span class="fictional-tag">Sample profile</span>' : ""}
+          ${profile.isAthlete && !publicMode ? '<span class="fictional-tag">Fictional demo athlete</span>' : ""}
         </div>
         <div class="public-profile-counts">
           <button class="count-link" data-profile-tab="followers"><b data-follower-count>${fmtCount(getFollowerCount(profile.id))}</b> followers</button>
           <button class="count-link" data-profile-tab="following"><b>${fmtCount(getFollowingCount(profile.id))}</b> following</button>
-          <span><b>${posts.length}</b> posts</span>
         </div>
       </section>
 

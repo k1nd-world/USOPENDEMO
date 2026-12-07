@@ -3,7 +3,7 @@
 // through here BEFORE anything is written to the public store.
 
 import { moderateContent } from "../moderation.js?v=4.24.1.brand1";
-import { logModerationEvent, getBehaviourProfile } from "../store.js?v=4.24.1.brand1";
+import { logModerationEvent, getBehaviourProfile, useCurrentUser, isServerAuthenticated } from "../store.js?v=4.24.1.brand1";
 import { openModal } from "./modal.js";
 import { navigate } from "./router.js";
 import { moderationGuidance, publicModerationMessage } from "./moderationCopy.js";
@@ -13,6 +13,26 @@ import { enforceOnServer, commitPublicationOnServer } from "../serverEvidence.js
 import { serverRequest } from "../serverPlatform.js?v=4.24.1.brand1";
 import { unsupportedEmojiDecision, UNSUPPORTED_EMOJI_MESSAGE } from "./unsupportedEmoji.js";
 
+let focusNavigationVersion = 0, focusNavigationReady = false;
+function moderationReturnFocus(user, contentType, postId) {
+  if (typeof document === "undefined" || typeof window === "undefined" || !window.location) return undefined;
+  if (!focusNavigationReady) {
+    window.addEventListener("k1nd:navigate", () => { focusNavigationVersion++; });
+    focusNavigationReady = true;
+  }
+  const path = window.location.pathname.replace(/\/+$/, "") || "/";
+  if ((contentType === "post" && path !== "/create") || (contentType === "comment" && !["/", "/feed"].includes(path))) return undefined;
+  const url = path + window.location.search + window.location.hash, version = focusNavigationVersion;
+  const preferInput = document.activeElement?.matches?.(contentType === "post" ? "[data-post-input]" : "[data-comment-input]");
+  return () => {
+    if (version !== focusNavigationVersion || !isServerAuthenticated() || useCurrentUser()?.id !== user.id
+      || url !== (window.location.pathname.replace(/\/+$/, "") || "/") + window.location.search + window.location.hash) return null;
+    const scope = document.getElementById("outlet");
+    if (contentType === "post") return scope?.querySelector(preferInput ? "[data-post-input]" : "[data-post-submit]") || scope?.querySelector("[data-post-input]");
+    const find = selector => [...scope?.querySelectorAll(selector) || []].find(node => node.dataset.id === String(postId));
+    return find(preferInput ? "[data-comment-input]" : '[data-action="comment"]') || find("[data-comment-input]");
+  };
+}
 
 function auditTextForBlockedAttempt(text, category) {
   if (category === "slur" || category === "severe_abuse" || category === "racist_symbol" || category === "discriminatory") {
@@ -38,6 +58,7 @@ export async function submitWithModeration({
 }) {
   const trimmed = (text || "").trim();
   if (!trimmed) return;
+  const returnFocus = moderationReturnFocus(user, contentType, postId);
   const item = contentType === "comment" ? "comment" : "post";
   const itemTitle = item === "comment" ? "Comment" : "Post";
   const actionError = (message, stage) => {
@@ -46,7 +67,7 @@ export async function submitWithModeration({
   };
   const unsupportedInput = () => {
     if (onActionError) onActionError(UNSUPPORTED_EMOJI_MESSAGE, {stage:"check",code:"unsupported_emoji"});
-    else openModal({title:"Emoji not supported",bodyHtml:`<p>${UNSUPPORTED_EMOJI_MESSAGE}</p><p>Your draft is still here.</p>`,
+    else openModal({title:"Emoji not supported",returnFocus,bodyHtml:`<p>${UNSUPPORTED_EMOJI_MESSAGE}</p><p>Your draft is still here.</p>`,
       buttons:[{label:`Edit ${item}`,class:"btn-primary",onClick:onEditRequest},{label:"Close",class:"btn-quiet"}]});
     return {ok:false,code:"unsupported_emoji"};
   };
@@ -260,6 +281,7 @@ export async function submitWithModeration({
     const message = publicModerationMessage(result, { item, hasSuggestedDraft:!!safeDraft });
     const mediaEvidence = imageAnalysis ? `<div class="modal-media-evidence"><span class="mini-kicker">Media evidence</span><div><b>${escapeHtml(imageAnalysis.ocr?.text ? (imageAnalysis.category === "slur" ? "[prohibited embedded text withheld]" : imageAnalysis.ocr.text) : "No readable embedded text")}</b><small>${imageAnalysis.ocr?.confidence ? `${Math.round(imageAnalysis.ocr.confidence * 100)}% OCR confidence · ` : ""}${escapeHtml(imageAnalysis.ocr?.engine || "evidence service")}</small></div><p>${escapeHtml(imageAnalysis.productionBoundary || "")}</p></div>` : "";
     openModal({
+      returnFocus,
       tone: "block",
       title: `${itemTitle} blocked`,
       bodyHtml: `<p>${escapeHtml(message.reason)}</p><p class="muted">${escapeHtml(message.nextAction)}</p>${safeDraftCard}
@@ -370,6 +392,7 @@ export async function submitWithModeration({
     ? { ...result, category:imageAnalysis.category } : publicResult();
   const message = publicModerationMessage(presentation, { item, canSendForReview, hasSuggestedDraft:availableRewrites.length > 0 });
   openModal({
+    returnFocus,
     tone: isReview ? "review" : "warn",
     title: publicationUnconfirmed ? "Publication unconfirmed" : result.category === "server_enforcement_unavailable" ? "Safety check unavailable"
       : mediaUnavailable ? "Image check unavailable" : isReview ? `${itemTitle} needs review` : `Edit your ${item}`,

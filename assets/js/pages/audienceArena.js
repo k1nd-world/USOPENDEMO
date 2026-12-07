@@ -84,21 +84,24 @@ function paintJoin(outlet, preview, rejoining=false) {
   const code = fanJoinDetails.roomCode || new URLSearchParams(window.location.search).get("room") || "";
   outlet.innerHTML = `
     <div class="arena-wrap arena-join-wrap">
-      <section class="arena-join-hero product-matchday">
-        <div><span class="arena-live-pill">Matchday</span>
-          <h1>${escapeHtml(preview.event.court)}</h1>
-          <p>Follow the match and talk with the people watching it with you.</p>
+      <section class="arena-join-hero product-matchday" aria-labelledby="matchday-entry-title">
+        <div class="matchday-entry-intro"><span class="arena-live-pill">Matchday</span>
+          <h1 id="matchday-entry-title">${escapeHtml(preview.event.court)}</h1>
+          <p>Join the match conversation with a room code.</p>
           <p class="product-match-disclosure">Product preview with a sample match.</p>
         </div>
         <form class="arena-join-card" data-arena-join>
-          <h2>${rejoining ? "Rejoin Matchday" : "Join the conversation"}</h2>
-          <p id="matchday-room-code-help">Your event host or organizer supplies the room code. It gives you a temporary pass for this match. Signing in to the main site or receiving a profile invitation does not supply a room code.</p>
-          ${rejoining ? '<p role="status">Your previous match pass has ended. Your unsent draft is kept while you rejoin.</p>' : ""}
-          <label>Display name<input name="displayName" value="${escapeHtml(fanJoinDetails.displayName)}" minlength="2" maxlength="30" autocomplete="nickname" placeholder="Your first name" aria-describedby="matchday-join-error" required></label>
-          <label>Room code<input name="roomCode" value="${escapeHtml(code)}" maxlength="12" autocomplete="off" placeholder="Room code" aria-describedby="matchday-room-code-help matchday-join-error" required></label>
+          ${rejoining ? '<p class="matchday-entry-notice" role="status">Your match pass has ended. Your unsent draft is kept while you rejoin.</p>' : ""}
+          <div class="matchday-entry-field"><label>Room code<input name="roomCode" value="${escapeHtml(code)}" maxlength="12" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="Room code" aria-describedby="matchday-room-code-help matchday-join-error" required></label>
+            <p class="matchday-field-help" id="matchday-room-code-help">Your event host or organizer supplies this code.</p></div>
+          <div class="matchday-entry-field"><label>Display name<input name="displayName" value="${escapeHtml(fanJoinDetails.displayName)}" minlength="2" maxlength="30" autocomplete="nickname" placeholder="Your name for this match" aria-describedby="matchday-name-help matchday-join-error" required></label>
+            <p class="matchday-field-help" id="matchday-name-help">Shown with your reactions for this match.</p></div>
           <div class="action-error" id="matchday-join-error" role="alert" aria-atomic="true" data-arena-join-error hidden><p data-join-error-copy></p><button class="btn btn-ghost btn-sm" type="button" data-join-retry aria-label="Retry joining Matchday">Retry</button></div>
           <button class="btn btn-teal" type="submit">${rejoining ? "Rejoin Matchday" : "Join Matchday"}</button>
-          <p class="matchday-pass-guidance">No code? Ask the event host or organizer whether you can join, or <a class="text-link" data-link href="/feed">browse the community feed</a>.</p>
+          <p class="matchday-pass-guidance">No code? Ask your event host about access, or <a class="text-link" data-link href="/feed">browse the community feed</a>.</p>
+          <details class="matchday-pass-details"><summary>How match access works</summary>
+            <p>The code gives you a temporary pass for this match. Signing in to the main site or receiving a profile invitation does not supply a room code.</p>
+          </details>
         </form>
       </section>
     </div>`;

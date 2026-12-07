@@ -127,6 +127,27 @@ test("upload size/type errors remain beside the control and preserve the previou
   assert.deepEqual(toasts, []);
 });
 
+test("empty composer keeps Discard out of the action order until there is a draft", async () => {
+  const discard = root.querySelector("[data-draft-discard]");
+  assert.equal(discard.hidden, true);
+  assert.equal(discard.disabled, true);
+  write("A fictional sporting point.");
+  assert.equal(discard.hidden, false);
+  assert.equal(discard.disabled, false);
+  await discard.fire("click");
+  assert.equal(discard.hidden, true);
+  assert.equal(discard.disabled, true);
+  assert.equal(input().value, "");
+});
+
+test("publishing permission alone does not claim verified identity", async () => {
+  assert.doesNotMatch(outlet.innerHTML, /\bVerified\b/);
+  currentUser = {...user, verificationStatus:"verified_adult"};
+  ({renderCreate} = await import(new URL(`create.js?inline-fixture=${++sequence}`, pages)));
+  outlet = new Outlet(); root = outlet.root; await renderCreate(outlet);
+  assert.match(outlet.innerHTML, /\bVerified\b/);
+});
+
 test("FileReader and image decoding failures keep the draft and clear after correction", async () => {
   write("Fictional tennis analysis."); await choose(photo());
   const previous = preview().innerHTML;

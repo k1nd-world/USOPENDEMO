@@ -1,6 +1,7 @@
 // assets/js/lib/modal.js — one modal at a time, appended to <body>.
 
 let activeClose = null;
+let modalVersion = 0;
 
 export function closeModal() {
   if (activeClose) { const c = activeClose; activeClose = null; c(); }
@@ -8,8 +9,9 @@ export function closeModal() {
 
 // buttons: [{ label, class?, onClick?, closeAfter=true }]
 // tone: "warn" | "block" | undefined  (colours the accent bar)
-export function openModal({ title, bodyHtml = "", buttons = [], tone, onClose }) {
+export function openModal({ title, bodyHtml = "", buttons = [], tone, onClose, returnFocus }) {
   closeModal();
+  const version = ++modalVersion;
   const opener = document.activeElement;
 
   const overlay = document.createElement("div");
@@ -61,13 +63,47 @@ export function openModal({ title, bodyHtml = "", buttons = [], tone, onClose })
   requestAnimationFrame(() => overlay.classList.add("show"));
 
   const closeThis = () => {
+    const active = document.activeElement;
+    const ownsFocus = overlay.contains(active) || (typeof returnFocus === "function"
+      && (active === document.body || active === document.documentElement));
     document.removeEventListener("keydown", onKey);
     document.body.style.overflow = previousBodyOverflow;
     overlay.classList.remove("show");
     setTimeout(() => overlay.remove(), 140);
-    if (overlay.contains(document.activeElement) && opener?.isConnected) opener.focus();
+    if (ownsFocus) restoreFocus();
     if (onClose) onClose();
   };
+
+  function restoreFocus() {
+    let cancelled = false, attempts = 0, watching = false;
+    const cleanup = () => {
+      cancelled = true;
+      if (!watching) return;
+      ["focusin", "pointerdown", "keydown", "input"].forEach(name => document.removeEventListener(name, laterInteraction));
+      window.removeEventListener("k1nd:navigate", cleanup);
+    };
+    const laterInteraction = event => { if (!overlay.contains(event.target)) cleanup(); };
+    const attempt = () => {
+      const active = document.activeElement;
+      if (cancelled || version !== modalVersion || activeClose
+        || (active && active !== document.body && active !== document.documentElement && !overlay.contains(active))) { cleanup(); return; }
+      const target = typeof returnFocus === "function" ? returnFocus() : opener;
+      if (target?.isConnected && !target.disabled && target.getClientRects().length) {
+        target.focus({preventScroll:true});
+        if (document.activeElement === target) { cleanup(); return; }
+      }
+      // Only an explicitly supplied resolver opts into deferred recovery.
+      // Composer submit controls can re-enable or remount just after close.
+      if (typeof returnFocus !== "function" || attempts++ >= 3) { cleanup(); return; }
+      if (!watching) {
+        watching = true;
+        ["focusin", "pointerdown", "keydown", "input"].forEach(name => document.addEventListener(name, laterInteraction));
+        window.addEventListener("k1nd:navigate", cleanup);
+      }
+      requestAnimationFrame(attempt);
+    };
+    attempt();
+  }
 
   activeClose = closeThis;
   const first = actions.querySelector(".btn-teal, .btn-primary") || actions.querySelector(".btn") || overlay.querySelector(".modal-close");

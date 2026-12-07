@@ -134,13 +134,20 @@ export function renderFeed(outlet) {
     feedViewer = viewer?.id;
   }
   const allPosts = [...s.posts].filter((p) => p.moderationStatus !== "removed")
-    .sort((a, b) => new Date(b.sampleDisplayAt || b.createdAt) - new Date(a.sampleDisplayAt || a.createdAt));
+    .sort((a, b) => (publicMode ? Number(Boolean(a.sampleDisplayAt)) - Number(Boolean(b.sampleDisplayAt)) : 0)
+      || new Date(b.sampleDisplayAt || b.createdAt) - new Date(a.sampleDisplayAt || a.createdAt));
   const request = conversationRequest(window.location.search);
   const displayMode = request.requested ? "all" : feedMode;
-  const posts = displayMode === "following"
-    ? allPosts.filter((post) => viewer && (post.authorId === viewer.id || isFollowing(viewer.id, post.authorId)))
-    : allPosts;
-  const discovery = displayMode === "following" ? {profiles:s.profiles, posts:allPosts, viewer, profilePath, isFollowing} : null;
+  let posts = allPosts;
+  if (displayMode === "following") {
+    posts = allPosts.filter((post) => viewer && (post.authorId === viewer.id || isFollowing(viewer.id, post.authorId)));
+  } else if (displayMode === "people") {
+    posts = [];
+  }
+  const communityPosts = publicMode ? posts.filter((post) => !post.sampleDisplayAt) : posts;
+  const samplePosts = publicMode ? posts.filter((post) => post.sampleDisplayAt) : [];
+  const renderCard = (post) => renderPost(post, viewer, s, publicMode, request);
+  const discovery = displayMode === "all" ? null : {profiles:s.profiles, posts:allPosts, viewer, profilePath, isFollowing};
   const linkedPost = request.postId && allPosts.find(post => post.id === request.postId);
   const linkedReply = linkedPost && request.replyId && visibleConversationComments(s, linkedPost.id).find(comment => comment.id === request.replyId);
   const newConversation = request.requested && linkedConversationShown !== focusUrl();
@@ -160,17 +167,25 @@ export function renderFeed(outlet) {
           <h1 id="feed-title">The feed<span class="feed-period" aria-hidden="true">.</span></h1>
           ${viewer && canPublish(viewer) ? '<a class="btn btn-teal feed-create" data-link href="/create">New post</a>' : ""}
         </div>
-        ${publicMode && !request.requested ? '<a class="feed-room-shortcut" data-link href="/arena"><strong>Matchday · Centre Court</strong><span class="room-enter">Room code needed</span></a>' : ""}
+        ${publicMode && displayMode === "all" && !request.requested ? '<a class="feed-room-shortcut" data-link href="/arena"><strong>Matchday · Centre Court</strong><span class="room-enter">Room code needed</span></a>' : ""}
         ${unavailableNotice}
         <div class="feed-filter" role="group" aria-label="Feed filter">
           <button class="feed-filter-btn ${displayMode === "all" ? "active" : ""}" data-action="feed-mode" data-mode="all" aria-pressed="${displayMode === "all"}">Community</button>
           <button class="feed-filter-btn ${displayMode === "following" ? "active" : ""}" data-action="feed-mode" data-mode="following" aria-pressed="${displayMode === "following"}">Following</button>
+          ${publicMode ? `<button class="feed-filter-btn ${displayMode === "people" ? "active" : ""}" data-action="feed-mode" data-mode="people" aria-pressed="${displayMode === "people"}">People</button>` : ""}
         </div>
-        ${signedIn && !canComment(user) ? observerBanner(user) : ""}
-        ${feedWelcomeHtml({signedIn, readingConversation:request.requested})}
-        ${discovery && !viewer ? '<div class="activity-empty feed-empty"><b>See posts from people you follow</b><a class="btn btn-primary btn-sm" data-link href="/sign-in">Sign in to view Following</a></div>' : ""}
-        ${discovery ? peopleDiscoveryHtml(discoveryView, discovery, !posts.length) : ""}
-        <div class="feed">${posts.length ? posts.map((p) => renderPost(p, viewer, s, publicMode, request)).join("") : discovery ? "" : '<p class="activity-empty">No posts yet.</p>'}</div>
+        ${signedIn && !canComment(user) && displayMode === "all" && !request.requested ? observerBanner(user) : ""}
+        ${displayMode === "all" ? feedWelcomeHtml({signedIn, readingConversation:request.requested}) : ""}
+        ${displayMode === "following" && !viewer ? '<div class="activity-empty feed-empty"><b>See posts from people you follow</b><a class="btn btn-primary btn-sm" data-link href="/sign-in">Sign in to view Following</a></div>' : ""}
+        ${discovery ? peopleDiscoveryHtml(discoveryView, discovery, !posts.length, displayMode === "people") : ""}
+        <div class="feed">
+          ${communityPosts.map(renderCard).join("")}
+          ${samplePosts.length ? `<section class="feed-samples" aria-labelledby="feed-samples-title">
+            <h2 id="feed-samples-title">Sample conversations</h2>
+            ${samplePosts.map(renderCard).join("")}
+          </section>` : ""}
+          ${!posts.length && !discovery ? '<p class="activity-empty">No posts yet.</p>' : ""}
+        </div>
       </section>
       ${publicMode ? feedSidebar(signedIn, allPosts) : ""}
     </div>`;
@@ -210,13 +225,13 @@ function feedSidebar(signedIn, posts) {
       <section class="product-match-card">
         <div class="product-match-visual" role="presentation"></div>
         <div class="product-match-copy">
-          <span class="eyebrow">Tennis</span>
+          <span class="eyebrow">Matchday</span>
           <h2>Centre Court</h2>
           <p>Join the match conversation with your event room code.</p>
           <a class="btn btn-teal btn-sm" data-link href="/arena">Enter with a room code</a>
         </div>
       </section>
-      ${people.length ? `<section class="feed-people"><h2>In the conversation</h2>
+      ${people.length ? `<section class="feed-people"><h2>People in the feed</h2>
         ${people.map(person => `<a data-link href="${profilePath(person)}">
           <img class="avatar" src="${escapeHtml(person.avatarUrl || "")}" alt="">
           <span><strong>${escapeHtml(person.displayName)}</strong><small>@${escapeHtml(person.handle || person.id)}</small></span>
@@ -233,7 +248,7 @@ function feedSidebar(signedIn, posts) {
 }
 
 function observerBanner(user) {
-  if (user.personalProfile) return `<div class="observer-banner product-join-banner">You can comment in designated pilot conversations. <a data-link href="${personalPilotHref()}" class="text-link">Open a pilot conversation</a></div>`;
+  if (user.personalProfile) return `<div class="observer-banner product-join-banner"><span>Replies are open on selected posts.</span><a data-link href="${personalPilotHref()}" class="text-link">Join a pilot conversation</a></div>`;
   return `<div class="observer-banner product-join-banner">
     <span>This sample account has browsing access.</span>
     <a class="btn btn-primary btn-sm" data-link href="/verify">View verification details</a>
@@ -418,7 +433,8 @@ function attachHandlers(root, user) {
 
     if (action === "feed-mode") {
       withFeedActionFocus(root, btn, () => {
-        feedMode = btn.dataset.mode === "following" ? "following" : "all";
+        const mode = btn.dataset.mode;
+        feedMode = ["following", "people"].includes(mode) ? mode : "all";
         if (conversationRequest(window.location.search).requested) navigate("/feed");
         else renderRoute();
       }, null, conversationRequest(window.location.search).requested ? "/feed" : focusUrl());
@@ -436,7 +452,7 @@ function attachHandlers(root, user) {
     } else if (action === "repost") {
       const res = withFeedActionFocus(root, btn, () => toggleRepost(user, id));
       if (!res.ok) toast(res.error || "Unable to repost");
-      else toast(res.reposted ? "Reposted to your verified network" : "Repost removed");
+      else toast(res.reposted ? "Repost saved on this device" : "Repost removed");
     } else if (action === "reply") {
       withFeedActionFocus(root, btn, () => {
         replyTargets[btn.dataset.post] = { commentId: id, authorId: btn.dataset.author };

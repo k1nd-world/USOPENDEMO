@@ -79,7 +79,7 @@ function syncDraftStatus(root = composerView?.root) {
   const retry = root.querySelector("[data-draft-save-retry]");
   if (retry) { retry.hidden = !["partial", "unavailable", "load-unavailable", "clear-unavailable"].includes(draftStatus); retry.textContent = draftStatus === "clear-unavailable" ? "Retry clearing saved draft" : draftStatus === "load-unavailable" ? "Retry opening saved draft" : "Retry saving draft"; }
   const discard = root.querySelector("[data-draft-discard]");
-  if (discard) discard.disabled = !hasDraft();
+  if (discard) { discard.disabled = !hasDraft(); discard.hidden = !hasDraft(); }
   const read = root.querySelector("[data-photo-read-status]");
   if (read) { read.textContent = pendingPhoto ? PREPARING_PHOTO : ""; read.hidden = !pendingPhoto; }
 }
@@ -227,25 +227,23 @@ function fullComposer(user) {
         <img class="avatar" src="${user.avatarUrl}" alt="">
         <div class="col">
           <div class="row gap-8"><b>${escapeHtml(user.displayName)}</b>
-            <span class="seal">${sealSvg(13)} Verified</span>
+            ${["verified_adult", "verified_u18"].includes(user.verificationStatus) || user.role === "admin" ? `<span class="seal">${sealSvg(13)} Verified</span>` : ""}
 
           </div>
           <span class="muted" style="font-size:.82rem">Public sport feed</span>
         </div>
       </div>
       <div class="composer-meta-row"><label>Sport <select data-post-sport>${SPORTS.map((sp) => `<option value="${sp}" ${postSport === sp ? "selected" : ""}>${sp[0].toUpperCase()+sp.slice(1)}</option>`).join("")}</select></label></div>
-      <div class="composer-draft-state"><p data-draft-status role="status" aria-live="polite">${escapeHtml(saveStatusCopy())}</p>
-        <button class="btn btn-ghost btn-sm" type="button" data-draft-save-retry ${["partial", "unavailable"].includes(draftStatus) ? "" : "hidden"}>Retry saving draft</button>
-        <button class="btn btn-quiet btn-sm" type="button" data-draft-discard ${hasDraft() ? "" : "disabled"}>Discard draft</button></div>
-      <textarea data-post-input aria-label="Write your post" aria-invalid="${postDraftInvalid}" aria-describedby="post-mention-help${postDraftInvalid ? " post-action-error" : ""}" placeholder="Share something about the match, athlete or moment…">${escapeHtml(postDraft)}</textarea>
+      <textarea class="composer-primary-input" data-post-input aria-label="Write your post" aria-invalid="${postDraftInvalid}" aria-describedby="post-mention-help${postDraftInvalid ? " post-action-error" : ""}" placeholder="Share something about the match, athlete or moment…">${escapeHtml(postDraft)}</textarea>
       <p class="mention-help" id="post-mention-help">Type @ to tag someone.</p>
       <div class="composer-photos">
-        <span class="cp-label">${photoIcon()} Add a photo</span>
-        <details class="composer-samples"><summary>Choose a sample photo</summary><div class="cp-thumbs">
-          ${PHOTO_KEYS.map((k) => `<button type="button" class="cp-thumb ${postPhoto === k ? "sel" : ""}" data-photo="${k}" aria-pressed="${postPhoto === k}" aria-label="${PHOTO_LABELS[k]}"><img src="${DEMO_PHOTOS[k]}" alt="${PHOTO_ALTS[k]}"></button>`).join("")}
-        </div></details>
-        <label class="composer-upload">${photoIcon()} ${uploadedMedia || postPhoto ? "Replace with your own image" : "Upload your own image"}<input type="file" accept="${POST_PHOTO_ACCEPT}" data-photo-upload aria-label="Upload or replace photo" aria-invalid="${!!uploadError}" aria-describedby="post-photo-help${uploadError ? " post-upload-error" : ""}"></label>
-        <p class="composer-photo-help" id="post-photo-help">One photo per post. Large photos, including iPhone HEIC photos, are resized automatically. GIFs can be up to 1.5 MB.</p>
+        <div class="composer-attachment-row">
+          <label class="composer-upload">${photoIcon()} Add your photo<input type="file" accept="${POST_PHOTO_ACCEPT}" data-photo-upload aria-label="Upload or replace photo" aria-invalid="${!!uploadError}" aria-describedby="post-photo-help${uploadError ? " post-upload-error" : ""}"></label>
+          <details class="composer-samples"><summary>Sample photos</summary><div class="cp-thumbs">
+            ${PHOTO_KEYS.map((k) => `<button type="button" class="cp-thumb ${postPhoto === k ? "sel" : ""}" data-photo="${k}" aria-pressed="${postPhoto === k}" aria-label="${PHOTO_LABELS[k]}"><img src="${DEMO_PHOTOS[k]}" alt="${PHOTO_ALTS[k]}"></button>`).join("")}
+          </div></details>
+        </div>
+        <p class="composer-photo-help" id="post-photo-help">One photo. Large photos and iPhone HEIC resize automatically. GIFs: up to 1.5 MB.</p>
         <p class="composer-photo-read" data-photo-read-status role="status" aria-live="polite" ${pendingPhoto ? "" : "hidden"}>${pendingPhoto ? PREPARING_PHOTO : ""}</p>
         <p class="action-error" id="post-upload-error" data-upload-error role="alert" aria-atomic="true" ${uploadError ? "" : "hidden"}>${escapeHtml(uploadError)}</p>
         <div class="composer-upload-preview" data-upload-preview>${uploadPreviewHtml()}</div>
@@ -255,6 +253,9 @@ function fullComposer(user) {
         <button class="btn btn-teal" data-post-submit ${postError ? 'aria-describedby="post-action-error"' : ""}>Publish</button>
       </div>
       <p class="action-error" id="post-action-error" data-post-error role="alert" aria-atomic="true" ${postError ? "" : "hidden"}>${escapeHtml(postError)}</p>
+      <div class="composer-draft-state composer-draft-compact"><p data-draft-status role="status" aria-live="polite">${escapeHtml(saveStatusCopy())}</p>
+        <button class="btn btn-ghost btn-sm" type="button" data-draft-save-retry ${["partial", "unavailable"].includes(draftStatus) ? "" : "hidden"}>Retry saving draft</button>
+        <button class="btn btn-quiet btn-sm" type="button" data-draft-discard ${hasDraft() ? "" : "disabled hidden"}>Discard draft</button></div>
     </div>`;
 }
 
@@ -290,12 +291,12 @@ function observerState(signedIn) {
   return `
     <div class="locked-state">
       <h2>${signedIn ? "Verification required" : "Sign in to post"}</h2>
-      <p>${signedIn ? "This account can browse. Commenting and posting are limited to designated preview accounts." : "You can browse now. To start a post, sign in with a preview account that has posting access."}</p>
+      <p>${signedIn ? "This account can browse. Commenting and posting are limited to designated preview accounts." : "Sign in to an account with publishing access to start a post."}</p>
       <div class="row gap-12 wrap" style="margin-top:18px">
         <a class="btn btn-teal" data-link href="${signedIn ? "/verify" : "/sign-in"}">${signedIn ? "View verification" : "Sign in"}</a>
         <a class="btn btn-ghost" data-link href="/feed">Back to the feed</a>
       </div>
-      ${signedIn ? "" : '<p>Have a personal profile invitation? <a class="text-link" data-link href="/profile">Create your profile</a> to browse, follow, like and join designated pilot conversations.</p>'}
+      ${signedIn ? "" : '<p>Have an invitation? <a class="text-link" data-link href="/profile">Create your profile</a>. Publisher invitations also let you start posts.</p>'}
     </div>`;
 }
 

@@ -83,7 +83,7 @@ test("personal identity leads, Edit is primary and account actions are visible t
   assert.match(html, /<h1[^>]*>Fictional Player<\/h1>/); assert.match(html, /Weekend tennis/);
   assert.match(html, /class="btn btn-teal"[^>]*data-profile-edit-toggle/);
   assert.match(html, /class="btn btn-ghost"[^>]*href="\/user\/fictionalplayer"[^>]*data-public-profile-preview/);
-  assert.match(html, /<h2[^>]*>Your submissions and appeals<\/h2>/);
+  assert.match(html, /<h2[^>]*>Submissions and appeals<\/h2>/);
   assert.match(html, /Public bio/);
   assert.match(html, /aria-describedby="profile-public-preview-help"/);
   assert.match(html, /See your name, bio and contributions as other people see them/);
@@ -94,6 +94,7 @@ test("personal identity leads, Edit is primary and account actions are visible t
   assert.doesNotMatch(html, /status-pill|Can comment|Can publish posts|data-profile-participation|Recent contributions/);
   assert.match(html, /comment or reply in designated pilot conversations/);
   assert.match(html, /Starting new posts is not enabled/);
+  assert.match(html, /data-session-logout>Sign out/);
   assert.doesNotMatch(html, /data-profile-create-post|data-profile-owner-tools/);
 });
 
@@ -124,11 +125,19 @@ test("a publisher has one clear Create a post home and capability stated with it
   assert.match(html, /You can publish posts as @fictionalpublisher/);
   assert.match(html, /class="btn btn-teal"[^>]*href="\/create" data-profile-create-post>Create a post/);
   assert.equal((html.match(/href="\/create"/g) || []).length, 1);
-  assert.ok(html.indexOf("data-profile-publishing") < html.indexOf("data-profile-account-activity"));
+  assert.ok(html.indexOf("data-profile-account-activity") < html.indexOf("data-profile-publishing"));
   assert.equal((html.match(/data-profile-access/g) || []).length, 1);
   assert.doesNotMatch(html, /Starting new posts is not enabled|data-profile-owner-tools|data-profile-member-access/);
   assert.equal((html.match(/href="\/submissions"/g) || []).length, 1);
   assert.equal((html.match(/href="\/appeals"/g) || []).length, 1);
+});
+
+test("recent contributions link to their exact public post and reply", () => {
+  state.posts.push({id:"fictional-post", authorId:user.id, content:"A published post", createdAt:"2026-12-02"});
+  state.comments.push({id:"fictional-reply", postId:"fictional-post", authorId:user.id, content:"A published reply", createdAt:"2026-12-03"});
+  const html = render();
+  assert.match(html, /href="\/feed\?post=fictional-post">A published post/);
+  assert.match(html, /href="\/feed\?post=fictional-post&amp;reply=fictional-reply">A published reply/);
 });
 
 test("public participation shows meaningful nonzero counts, excluding fixtures and removed content", () => {

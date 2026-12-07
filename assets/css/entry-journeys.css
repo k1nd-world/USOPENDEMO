@@ -1,0 +1,193 @@
+/* Public entry forms: short introductions, readable fields and one clear action. */
+.public-experience-active .arena-join-wrap {
+  max-width: 880px;
+  margin-inline: auto;
+  padding: 12px 0 32px;
+}
+.public-experience-active .arena-join-wrap .arena-join-hero {
+  grid-template-columns: minmax(0, .9fr) minmax(0, 1.1fr);
+  align-items: start;
+  gap: 48px;
+  min-height: 0;
+  padding: 0;
+  border-radius: 0;
+  overflow: visible;
+  background: none;
+  color: var(--brand-black);
+}
+.arena-join-wrap .matchday-entry-intro { min-width: 0; padding-top: 20px; }
+.public-experience-active .arena-join-wrap .arena-live-pill {
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: none;
+  color: var(--brand-accent-ink);
+  font-size: .8125rem;
+  font-weight: 600;
+}
+.arena-join-wrap .arena-live-pill::before { display: none; }
+.public-experience-active .arena-join-wrap .arena-join-hero h1 {
+  margin: 12px 0;
+  color: var(--brand-black);
+  font-size: clamp(2rem, 3.4vw, 2.75rem);
+  font-weight: 700;
+  line-height: 1.1;
+  letter-spacing: -.035em;
+  overflow-wrap: anywhere;
+}
+.public-experience-active .arena-join-wrap .matchday-entry-intro > p {
+  max-width: 32ch;
+  margin: 0;
+  color: var(--muted);
+  font-size: 1rem;
+  line-height: 1.5;
+}
+.public-experience-active .arena-join-wrap .matchday-entry-intro .product-match-disclosure {
+  margin-top: 12px;
+  font-size: .8125rem;
+}
+.public-experience-active .arena-join-wrap .arena-join-card {
+  min-width: 0;
+  gap: 20px;
+  padding: 24px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: #fff;
+  box-shadow: none;
+}
+.arena-join-wrap .matchday-entry-field { display: grid; gap: 7px; min-width: 0; }
+.public-experience-active .arena-join-wrap .arena-join-card label {
+  gap: 8px;
+  color: var(--brand-black);
+  font-size: .875rem;
+  font-weight: 600;
+}
+.public-experience-active .arena-join-wrap .arena-join-card input {
+  min-width: 0;
+  min-height: 48px;
+  padding: 11px 12px;
+  border-radius: 8px;
+  font-family: var(--font-sans);
+  font-size: 1rem;
+  font-weight: 400;
+  line-height: 1.5;
+}
+.public-experience-active .arena-join-wrap .arena-join-card input[name="roomCode"] {
+  font-family: var(--font-sans);
+  font-size: 1rem;
+  font-weight: 600;
+  letter-spacing: .06em;
+}
+.public-experience-active .arena-join-wrap .arena-join-card p {
+  margin: 0;
+  color: var(--muted);
+  font-size: .875rem;
+  line-height: 1.5;
+}
+.public-experience-active .arena-join-wrap .arena-join-card .action-error p { color: inherit; }
+.arena-join-wrap .arena-join-card > .btn { min-height: 48px; }
+.arena-join-wrap .matchday-pass-guidance a,
+.arena-join-wrap .matchday-pass-details summary,
+.entry-sign-in .text-link { text-underline-offset: 3px; }
+.arena-join-wrap .matchday-pass-details { min-width: 0; border-top: 1px solid var(--line); }
+.arena-join-wrap .matchday-pass-details summary {
+  display: list-item;
+  min-height: 44px;
+  padding-block: 12px;
+  color: var(--brand-black);
+  font-size: .875rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+.arena-join-wrap .matchday-pass-details p { padding-bottom: 4px; }
+.arena-join-wrap .matchday-entry-notice {
+  padding: 12px;
+  border-left: 3px solid var(--brand-accent-ink);
+  background: var(--brand-accent-tint);
+}
+.arena-join-wrap [hidden], .entry-sign-in [hidden] { display: none !important; }
+
+.auth-shell.product-auth.entry-sign-in {
+  width: min(100%, 440px);
+  margin: 12px auto 32px;
+  gap: 20px;
+  padding: 0;
+}
+.entry-sign-in .auth-intro h1,
+.entry-sign-in-complete .auth-card h1 {
+  margin: 8px 0 12px;
+  font-size: 2.25rem;
+  font-weight: 700;
+  line-height: 1.1;
+  letter-spacing: -.035em;
+  overflow-wrap: anywhere;
+}
+.entry-sign-in .auth-intro p { margin: 0; font-size: 1rem; line-height: 1.5; }
+.entry-sign-in .auth-card {
+  display: grid;
+  gap: 20px;
+  min-width: 0;
+  padding: 24px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: #fff;
+  box-shadow: none;
+}
+.entry-sign-in .auth-card > * { margin: 0; }
+.entry-sign-in .auth-card label {
+  gap: 8px;
+  color: var(--brand-black);
+  font-size: .875rem;
+  font-weight: 600;
+}
+.entry-sign-in .auth-card :is(input, select) {
+  min-width: 0;
+  min-height: 48px;
+  padding: 11px 12px;
+  border-radius: 8px;
+  font-size: 1rem;
+  font-weight: 400;
+  line-height: 1.5;
+}
+.entry-sign-in .auth-card :is(button, .btn) { min-height: 48px; }
+.entry-sign-in .auth-card [data-auth-mode-toggle] {
+  width: 100%;
+  border: 0;
+  background: none;
+  color: var(--muted);
+  font-size: .875rem;
+  font-weight: 500;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  white-space: normal;
+}
+.entry-sign-in .auth-card [data-auth-mode-toggle]:hover { color: var(--brand-black); background: var(--bg); }
+.entry-sign-in [data-preview-auth-help] { margin: 0 0 16px; font-size: .875rem; line-height: 1.5; }
+.entry-sign-in .form-error { font-size: .875rem; line-height: 1.5; }
+.entry-sign-in .entry-auth-invitation {
+  margin: 0;
+  padding-top: 16px;
+  border-top: 1px solid var(--line);
+  font-size: .875rem;
+  line-height: 1.5;
+}
+.entry-sign-in .entry-auth-actions { display: flex; flex-wrap: wrap; gap: 12px; }
+.entry-sign-in .entry-auth-actions .btn { flex: 1 1 180px; text-align: center; white-space: normal; }
+
+@media (max-width: 720px) {
+  .public-experience-active .arena-join-wrap { max-width: 440px; padding-top: 0; }
+  .public-experience-active .arena-join-wrap .arena-join-hero { grid-template-columns: minmax(0, 1fr); gap: 20px; }
+  .arena-join-wrap .matchday-entry-intro { padding-top: 0; }
+  .public-experience-active .arena-join-wrap .arena-join-hero h1 { margin: 8px 0; font-size: 2rem; }
+  .public-experience-active .arena-join-wrap .matchday-entry-intro > p { max-width: none; }
+  .public-experience-active .arena-join-wrap .matchday-entry-intro .product-match-disclosure { margin-top: 8px; }
+  .public-experience-active .arena-join-wrap .arena-join-card { gap: 16px; padding: 20px; }
+  .auth-shell.product-auth.entry-sign-in { margin-top: 0; }
+  .entry-sign-in .auth-intro h1,
+  .entry-sign-in-complete .auth-card h1 { font-size: 2rem; }
+  .entry-sign-in .auth-card { padding: 20px; gap: 16px; }
+}
+@media (max-width: 360px) {
+  .public-experience-active .arena-join-wrap .arena-join-card,
+  .entry-sign-in .auth-card { padding: 16px; }
+}

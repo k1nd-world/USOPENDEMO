@@ -29,17 +29,17 @@ export function renderSignIn(outlet) {
     const user = useCurrentUser();
     const next = new URLSearchParams(window.location.search).get("next");
     const continueLabel = { conversation:"Return to conversation", "public-profile":"Return to profile", appeals:"View appeals", submissions:"View submissions", notifications:"View notifications" }[next] || "Continue to feed";
-    outlet.innerHTML = `<section class="auth-shell"><div class="auth-card card card-pad stack">
+    outlet.innerHTML = `<section class="auth-shell product-auth entry-sign-in entry-sign-in-complete"><div class="auth-card card card-pad stack">
       <span class="eyebrow">Your account</span><h1>Signed in as ${escapeHtml(user.displayName)}</h1>
       <p class="muted">Pick up where you left off.</p>
-      <div><a class="btn btn-teal" data-link href="/profile">${user.personalProfile ? "My profile" : "Create my profile"}</a>
-      <a class="btn btn-ghost" data-link href="${escapeHtml(signInDestination())}">${continueLabel}</a></div>
+      <div class="entry-auth-actions"><a class="btn btn-teal" data-link href="${escapeHtml(signInDestination())}">${continueLabel}</a>
+      <a class="btn btn-ghost" data-link href="/profile">${user.personalProfile ? "My profile" : "Create my profile"}</a></div>
     </div></section>`;
     return;
   }
-  outlet.innerHTML = `<section class="auth-shell product-auth">
+  outlet.innerHTML = `<section class="auth-shell product-auth entry-sign-in">
     <div class="auth-intro"><span class="eyebrow">Your account</span><h1>Sign in</h1>
-      <p>Use the public handle and password you chose for your personal profile.</p>
+      <p data-auth-intro-copy>Use your public handle and password.</p>
     </div>
     <form class="auth-card card card-pad stack" data-auth-form>
       <div id="preview-account-field" data-preview-account-field hidden>
@@ -54,9 +54,10 @@ export function renderSignIn(outlet) {
       <p class="form-error" data-auth-error role="alert" hidden></p>
       <button class="btn btn-quiet" type="button" data-auth-mode-toggle aria-expanded="false" aria-controls="preview-account-field">Use a supplied preview account</button>
     </form>
-    <p class="product-auth-note">Have an invitation code? <a data-link class="text-link" href="/profile">Create a profile</a>.</p>
+    <p class="product-auth-note entry-auth-invitation">Have an invitation code? <a data-link class="text-link" href="/profile">Create a profile</a>.</p>
   </section>`;
   const form = outlet.querySelector("[data-auth-form]");
+  const introCopy = outlet.querySelector("[data-auth-intro-copy]");
   const modeToggle = form.querySelector("[data-auth-mode-toggle]");
   const error = form.querySelector("[data-auth-error]");
   let previewMode = false;
@@ -79,6 +80,7 @@ export function renderSignIn(outlet) {
   };
   const chooseMode = (preview, focus = false) => {
     previewMode = preview;
+    if (introCopy) introCopy.textContent = preview ? "Use the account details supplied to you." : "Use your public handle and password.";
     form.querySelector("[data-preview-account-field]").hidden = !preview;
     form.querySelector("[data-handle-field]").hidden = preview;
     form.elements.userId.disabled = !preview;

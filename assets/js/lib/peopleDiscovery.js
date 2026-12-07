@@ -70,17 +70,19 @@ function discoveryResults(data, query) {
   };
 }
 
-export function peopleDiscoveryHtml(view, data, empty) {
+export function peopleDiscoveryHtml(view, data, empty, standalone = false) {
   const sections = discoveryResults(data, view.query);
   const open = view.open ?? empty;
-  return `<details class="people-discovery" data-people-discovery ${open ? "open" : ""}>
-    <summary>Find people to follow</summary>
+  const start = standalone
+    ? '<section class="people-discovery people-directory" data-people-discovery aria-labelledby="people-directory-title"><h2 id="people-directory-title">Find people to follow</h2>'
+    : `<details class="people-discovery" data-people-discovery ${open ? "open" : ""}><summary>Find people to follow</summary>`;
+  return `${start}
     ${empty && data.viewer ? "<p>Follow someone to see their posts in Following.</p>" : ""}
     <label for="following-people-search">Search by name or @handle</label>
     <input id="following-people-search" type="search" maxlength="80" autocomplete="off" spellcheck="false" data-people-search data-action="people-search" value="${escapeHtml(view.query)}">
     <p class="people-discovery-status" data-people-status role="status">${escapeHtml(sections.status)}</p>
     <div data-people-results>${sections.html}</div>
-  </details>`;
+  ${standalone ? "</section>" : "</details>"}`;
 }
 
 export function attachPeopleDiscovery(panel, view, data) {
@@ -89,12 +91,15 @@ export function attachPeopleDiscovery(panel, view, data) {
   if (!search) return;
   const status = panel.querySelector("[data-people-status]");
   const results = panel.querySelector("[data-people-results]");
+  const collapsible = "open" in panel;
   // Capture user toggles but leave automatic first-open behaviour intact.
-  const initialOpen = panel.open;
-  panel.addEventListener("toggle", () => { if (panel.open !== initialOpen || view.open !== null) view.open = panel.open; });
+  if (collapsible) {
+    const initialOpen = panel.open;
+    panel.addEventListener("toggle", () => { if (panel.open !== initialOpen || view.open !== null) view.open = panel.open; });
+  }
   function update() {
     if (view.query === search.value) return;
-    view.open = panel.open;
+    if (collapsible) view.open = panel.open;
     view.query = search.value;
     const sections = discoveryResults(data, view.query);
     status.textContent = sections.status;

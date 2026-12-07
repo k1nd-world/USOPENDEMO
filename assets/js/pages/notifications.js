@@ -2,12 +2,30 @@ import { getServerSession, serverRequest } from "../serverPlatform.js?v=4.24.1.b
 import { conversationHref } from "../lib/conversation.js";
 import { applyNotificationCount } from "../lib/notificationBadge.js";
 import { escapeHtml, timeAgo } from "../lib/util.js";
+import { closeNotifications } from "../lib/router.js";
 
 const MESSAGE = {
   mention:"mentioned you",
   comment:"commented on your post",
   reply:"replied to your comment",
 };
+
+function heading(authenticated) {
+  return `<div class="notifications-heading">
+    <div class="notifications-intro"><h1 id="notifications-title" tabindex="-1">Notifications</h1><p data-notifications-intro-text>${authenticated ? "Mentions and replies appear here." : "Sign in to see mentions and replies."}</p></div>
+    <button class="btn btn-ghost notifications-close" type="button" aria-label="Close notifications" title="Close notifications" data-notifications-close>
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg>
+    </button>
+    ${authenticated ? `<div class="notification-actions">
+      <button class="btn btn-ghost btn-sm" type="button" data-notifications-refresh>Refresh</button>
+      <button class="btn btn-ghost btn-sm" type="button" data-notifications-read-all disabled>Mark all as read</button>
+    </div>` : ""}
+  </div>`;
+}
+
+function attachClose(section) {
+  section.querySelector("[data-notifications-close]").addEventListener("click", closeNotifications);
+}
 
 function renderItem(item) {
   const label = Object.hasOwn(MESSAGE, item.kind) ? MESSAGE[item.kind] : "joined a conversation";
@@ -25,31 +43,29 @@ function renderItem(item) {
 export function renderNotifications(outlet) {
   const auth = getServerSession();
   if (!auth.authenticated) {
-    outlet.innerHTML = `<section class="product-access-card"><h1>Notifications</h1><p>Sign in to see mentions and replies.</p>
+    outlet.innerHTML = `<section class="product-access-card notifications-page" aria-labelledby="notifications-title">${heading(false)}
       <a class="btn btn-teal" data-link href="/sign-in?next=notifications">Sign in</a></section>`;
+    const section = outlet.querySelector(".notifications-page");
+    attachClose(section); section.querySelector("h1").focus({preventScroll:true});
     return;
   }
   outlet.innerHTML = `<section class="notifications-page" aria-labelledby="notifications-title">
-    <div class="notifications-heading">
-      <div><h1 id="notifications-title" tabindex="-1">Notifications</h1><p>Mentions and replies appear here.</p></div>
-      <div class="notification-actions">
-        <button class="btn btn-ghost btn-sm" type="button" data-notifications-refresh>Refresh</button>
-        <button class="btn btn-ghost btn-sm" type="button" data-notifications-read-all disabled>Mark all as read</button>
-      </div>
-    </div>
+    ${heading(true)}
     <p role="status" data-notifications-status></p>
     <p role="alert" class="action-error" data-notifications-error hidden></p>
     <div data-notifications-results aria-busy="true">
-      <p data-notifications-empty hidden>No notifications yet.</p>
+      <p data-notifications-empty hidden>Mentions and replies will appear here.</p>
       <ul class="notification-list" data-notifications-list aria-label="Recent notifications"></ul>
     </div>
     <button class="btn btn-ghost" type="button" data-notifications-more hidden>Load older notifications</button>
   </section>`;
 
   const section = outlet.querySelector(".notifications-page");
+  attachClose(section);
   const list = section.querySelector("[data-notifications-list]");
   const results = section.querySelector("[data-notifications-results]");
   const empty = section.querySelector("[data-notifications-empty]");
+  const intro = section.querySelector("[data-notifications-intro-text]");
   const status = section.querySelector("[data-notifications-status]");
   const error = section.querySelector("[data-notifications-error]");
   const refresh = section.querySelector("[data-notifications-refresh]");
@@ -77,6 +93,7 @@ export function renderNotifications(outlet) {
   function updateView() {
     list.innerHTML = items.map(renderItem).join("");
     empty.hidden = items.length > 0;
+    intro.hidden = items.length === 0;
     syncControls();
   }
 

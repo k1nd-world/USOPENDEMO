@@ -34,6 +34,7 @@ import { renderTournamentOperations } from "./pages/tournamentOperations.js?v=4.
 import { bootstrapServerPlatform, logoutServerSession } from "./serverPlatform.js?v=4.24.1.brand1";
 import { getAudiencePreset, isPresenterLocked, setPresenterLocked } from "./lib/demoMode.js?v=4.24.1.brand1";
 import { escapeHtml } from "./lib/util.js";
+import { toast } from "./lib/ui.js";
 import { refreshNotificationBadge, startNotificationBadge } from "./lib/notificationBadge.js";
 import {
   isPublicExperience, isModeratorSession,
@@ -100,7 +101,7 @@ function buildTopbar() {
           ${moderator ? '<a class="btn btn-quiet btn-sm workspace-enter" data-link href="/admin">Moderation workspace</a><a class="btn btn-quiet btn-sm workspace-exit" data-link href="/feed">Back to app</a>' : ""}
           ${authenticated && user.personalProfile ? notificationLink() : ""}
           ${authenticated
-            ? `<a class="session-identity" data-link href="/profile" aria-label="Profile for ${userLabel}"><img class="avatar avatar-xs" src="${userAvatar}" alt=""><span><b>${userLabel}</b></span></a><button id="session-logout" class="btn btn-quiet btn-sm" type="button">Sign out</button>`
+            ? `<a class="session-identity" data-link href="/profile" aria-label="Profile for ${userLabel}"><img class="avatar avatar-xs" src="${userAvatar}" alt=""><span><b>${userLabel}</b></span></a><button id="session-logout" class="btn btn-quiet btn-sm" type="button" data-session-logout>Sign out</button>`
             : '<a class="btn product-sign-in btn-sm" data-link href="/sign-in">Sign in</a>'}
         </div>
       </div>
@@ -115,13 +116,26 @@ function mountShell() {
   const root = document.getElementById("app");
   root.innerHTML = buildTopbar();
 
-  document.getElementById("session-logout")?.addEventListener("click", async () => {
-    try { await logoutServerSession(); navigate("/", true); }
-    catch (error) { window.alert(error.message || "Could not sign out"); }
-  });
   document.getElementById("exit-presenter")?.addEventListener("click", () => setPresenterLocked(false));
   void refreshNotificationBadge();
 }
+
+document.addEventListener("click", async (event) => {
+  const button = event.target.closest("button[data-session-logout]");
+  if (!button || button.disabled) return;
+  const error = button.parentElement.querySelector("[data-profile-logout-error]");
+  if (error) error.hidden = true;
+  button.disabled = true;
+  try {
+    await logoutServerSession();
+    navigate("/", true);
+  } catch (_error) {
+    const message = "We couldn’t sign you out. Try again.";
+    if (error) { error.textContent = message; error.hidden = false; }
+    else toast(message);
+    button.disabled = false;
+  }
+});
 
 // Re-render the shell chrome whenever the store changes (role, data, etc.).
 subscribe(() => {

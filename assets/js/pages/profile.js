@@ -12,6 +12,7 @@ import { hasUnsupportedEmoji, UNSUPPORTED_EMOJI_MESSAGE } from "../lib/unsupport
 import { PERSONAL_PILOT_ACCESS, PERSONAL_INVITATION_ACCESS, personalPilotHref } from "../lib/personalParticipation.js";
 import { getOwnerAccess } from "../lib/ownerAccess.js";
 import { mountProfilePhotoEditor } from "../lib/profilePhoto.js";
+import { conversationHref, visibleConversationComments } from "../lib/conversation.js";
 
 const photoEditors = new WeakMap();
 let profileNavigationVersion = 0;
@@ -89,8 +90,7 @@ function accessNote(user) {
 
 function accountActivity(user) {
   return `<section class="info-card profile-account-activity" aria-labelledby="profile-account-activity-title" data-profile-account-activity>
-    <h2 id="profile-account-activity-title">Your submissions and appeals</h2>
-    <p class="profile-section-help">Track requests you have made from this profile.</p>
+    <h2 id="profile-account-activity-title">Submissions and appeals</h2>
     <div class="profile-account-links">
       <a class="profile-account-link" data-link href="/submissions" data-profile-submissions><strong>My submissions</strong><span>Track posts, comments and replies you sent for review.</span></a>
       <a class="profile-account-link" data-link href="/appeals" data-profile-appeals><strong>Appeal decisions</strong><span>Ask for a review and check your appeals.</span></a>
@@ -103,7 +103,7 @@ function ownerTools(user) {
   if (!getOwnerAccess(user).eligible) return "";
   return `<section class="info-card profile-owner-card" aria-labelledby="profile-owner-title" data-profile-owner-tools>
     <div><span class="eyebrow">Site management</span><h2 id="profile-owner-title">Owner controls</h2>
-      <p>Manage invitations, profile photos, contributions awaiting review, reports and appeals across K1ND.WORLD.</p>
+      <p>Manage invitations, profile photos and the moderation queues.</p>
       <p class="profile-section-help">Unlock with your separate Owner password. You stay signed in with this personal profile.</p></div>
     <a class="btn btn-teal" data-link href="/owner" data-owner-controls-link>Open owner controls</a>
   </section>`;
@@ -145,21 +145,20 @@ export function renderProfile(outlet) {
   const m = userMetrics(user.id, s);
   const lastV = [...s.verificationEvents].reverse().find((v) => v.userId === user.id);
 
-  const myPosts = s.posts.filter((p) => p.authorId === user.id && p.moderationStatus !== "removed").map((p) => ({ type: "Post", text: p.content, at: p.createdAt }));
-  const myComments = s.comments.filter((c) => c.authorId === user.id && c.moderationStatus !== "removed").map((c) => ({ type: "Comment", text: c.content, at: c.createdAt }));
+  const myPosts = s.posts.filter((p) => p.authorId === user.id && p.moderationStatus !== "removed")
+    .map((p) => ({ type: "Post", text: p.content, at: p.createdAt, postId: p.id }));
+  const myComments = s.comments.filter((c) => c.authorId === user.id && c.moderationStatus !== "removed")
+    .map((c) => ({ type: c.parentId ? "Reply" : "Comment", text: c.content, at: c.createdAt, postId: c.postId, replyId: c.id }));
   const activity = [...myPosts, ...myComments].sort((a, b) => new Date(b.at) - new Date(a.at)).slice(0, 6);
 
   outlet.innerHTML = `
     <div class="profile-wrap member-profile-page" data-member-profile-id="${escapeHtml(user.id)}">
-      <div class="page-head"><span class="eyebrow">Your public profile</span></div>
-
       <section class="profile-header member-profile-card" aria-labelledby="member-profile-name" data-profile-summary>
         <img class="avatar avatar-lg" src="${escapeHtml(user.avatarUrl)}" alt="" data-profile-current-avatar>
         <div class="who">
           <h1 id="member-profile-name">${escapeHtml(user.displayName)}</h1>
           <span class="member-handle">@${escapeHtml(user.handle || user.id)}</span>
-          ${user.personalProfile ? '<span class="profile-bio-label">Public bio</span>' : ""}
-          ${user.bio ? `<p class="member-profile-bio">${escapeHtml(user.bio)}</p>` : user.personalProfile ? '<p class="member-profile-bio muted">Add a bio to introduce yourself to the community.</p>' : ""}
+          ${user.bio ? `<p class="member-profile-bio" aria-label="Public bio">${escapeHtml(user.bio)}</p>` : user.personalProfile ? '<p class="member-profile-bio muted" aria-label="Public bio">Add a short bio to introduce yourself.</p>' : ""}
           <p class="member-profile-meta">Member since ${fmtDate(user.createdAt)}</p>
           ${publicMode ? "" : `<div class="row gap-8 wrap">${statusPill(user.verificationStatus)}${authorBadges(user)}<span class="badge">${escapeHtml(user.role)}</span></div>`}
           ${publicMode ? "" : `<div class="profile-demo-note">🔒 Demo verification status — no real identity is stored.</div>`}
@@ -167,7 +166,7 @@ export function renderProfile(outlet) {
         <div class="member-profile-actions">
           ${user.personalProfile ? '<button class="btn btn-teal" type="button" data-profile-edit-toggle aria-expanded="false" aria-controls="profile-fields">Edit profile</button>' : ""}
           <a class="btn btn-ghost" data-link href="${profilePath(user)}" data-public-profile-preview aria-describedby="profile-public-preview-help">Preview public profile</a>
-          <p id="profile-public-preview-help" class="profile-public-preview-help">See your name, bio and contributions as other people see them.</p>
+          <span id="profile-public-preview-help" class="visually-hidden">See your name, bio and contributions as other people see them.</span>
           ${user.personalProfile ? '<p class="profile-public-preview-help" role="status" data-profile-photo-review-summary hidden></p>' : ""}
         </div>
       </section>
@@ -193,8 +192,8 @@ export function renderProfile(outlet) {
         </form>` : ""}
 
       ${ownerTools(user)}
-      ${participationHome(user)}
       ${accountActivity(user)}
+      ${participationHome(user)}
       ${!user.personalProfile ? `<details class="profile-invitation-secondary"><summary>Create a personal profile with an invitation</summary>${createProfileSection(false)}</details>` : ""}
 
       ${publicMode ? "" : `<div class="profile-grid">
@@ -223,14 +222,21 @@ export function renderProfile(outlet) {
         <h2>Recent contributions</h2>
         <div class="activity-list">
           ${activity.length
-            ? activity.map((a) => `
+            ? activity.map((a) => {
+              const visible = !a.replyId || visibleConversationComments(s, a.postId).some(comment => comment.id === a.replyId);
+              return `
               <div class="activity-item">
                 <div class="meta">${a.type} · ${timeAgo(a.at)} ago</div>
-                <div class="txt">${escapeHtml(a.text)}</div>
-              </div>`).join("")
+                <div class="txt">${visible ? `<a class="text-link" data-link href="${escapeHtml(conversationHref(a.postId, a))}">${escapeHtml(a.text)}</a>` : escapeHtml(a.text)}</div>
+              </div>`;
+            }).join("")
             : `<div class="activity-empty">${user.personalProfile ? "Join a pilot conversation to leave your first comment." : "No posts or comments yet. " + (canComment(user) ? "Join the conversation on the feed." : "Get verified to participate.")}</div>`}
         </div>
       </section>` : ""}
+      <div class="profile-session-actions">
+        <button class="btn btn-ghost" type="button" data-session-logout>Sign out</button>
+        <p class="form-error" role="alert" data-profile-logout-error hidden></p>
+      </div>
     </div>`;
 
   attachProfileEdit(outlet);

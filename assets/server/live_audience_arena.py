@@ -561,9 +561,14 @@ class LiveAudienceArena:
             }
         if view == "fan":
             participant = next((row for row in participant_rows if row["participant_id"] == participant_id), None)
+            # A withheld reaction is private feedback, not a public event about
+            # its sender. Filter before taking the stream window so other fans
+            # retain the latest delivered conversation without placeholders.
+            fan_messages = [row for row in visible_messages if row["deliveredToAthlete"] or (
+                participant is not None and row["participantId"] == participant_id)]
             return {
                 **common, "participant": participant,
-                "roomStream": visible_messages[-18:],
+                "roomStream": fan_messages[-18:],
                 "ownActivity": [row for row in visible_messages if row["participantId"] == participant_id][-8:],
             }
         return {
