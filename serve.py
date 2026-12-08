@@ -83,8 +83,9 @@ SIGNUP_JSON_LIMIT = ((MAX_AVATAR_INPUT_BYTES + 2) // 3) * 4 + 8 * 1024
 PHOTO_PREPARATION_SLOT = Lock()
 COOKIE_NAME = "k1nd_session"
 ARENA_COOKIE_NAME = "k1nd_arena_session"
-APP_MODULE_PREFIX = "/assets/december-2026-r23/js/"
+APP_MODULE_PREFIX = "/assets/december-2026-r24/js/"
 PREVIOUS_APP_MODULE_PREFIXES = (
+    "/assets/december-2026-r23/js/",
     "/assets/december-2026-r22/js/",
     "/assets/december-2026-r21/js/",
     "/assets/december-2026-r20/js/",

@@ -108,7 +108,7 @@ function resolve(path) {
   return { handler: notFound, params: {} };
 }
 
-let lastRenderedPath = null;
+let lastRenderedPage = null;
 export function render(focusHeading = false) {
   if (!outlet) return;
   const path = current();
@@ -121,8 +121,9 @@ export function render(focusHeading = false) {
   const title = heading?.textContent.replace(/\s+/g, " ").trim().replace(/\.$/, "") || (matchday ? "Matchday" : "");
   document.title = title ? `${title} · K1ND.WORLD` : "K1ND.WORLD — Feed, Matchday and community";
   if (onChange) onChange(path);
-  if (path !== lastRenderedPath) { window.scrollTo(0, 0); lastRenderedPath = path; }
   const linkedConversation = (path === "/" || path === "/feed") && new URLSearchParams(window.location.search).has("post");
+  const page = linkedConversation ? path + window.location.search : path;
+  if (page !== lastRenderedPage) { window.scrollTo(0, 0); lastRenderedPage = page; }
   if (!focusHeading || window.location.hash || linkedConversation) return;
   const target = heading || outlet;
   const version = navigationVersion;

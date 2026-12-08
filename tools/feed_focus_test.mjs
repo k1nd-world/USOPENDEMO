@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { beforeEach, mock, test } from "node:test";
 
-let state, following, outlet, frames, signedIn = true, focusCalls, scrollCalls, socialFailure;
+let state, following, outlet, frames, signedIn = true, focusCalls, scrollCalls, socialFailure, lookupResponse, lookups;
 const navigationListeners = new Set();
 const user = { id:"fictional-viewer" };
 const people = {
@@ -32,13 +32,17 @@ stub("../store.js?v=4.24.1.brand1", {
   addComment:() => ({ ok:true }), addReport:() => {}, logModerationEvent:() => {},
   getConversationEnvelope:() => ({ conversationHistory:[] }),
   appendServerFeedPosts:() => [],
+  hydrateServerPlatform:payload => { Object.assign(state, payload); remount(); },
 });
 stub("../serverPlatform.js?v=4.24.1.brand1", {
   updateSocialPreference:async (kind, id, active) => {
     if (socialFailure) throw new Error(socialFailure);
     return { social:{kind, id, active} };
   },
-  serverRequest:async () => ({}),
+  serverRequest:(path, options) => {
+    lookups.push({path, ...options});
+    return lookupResponse();
+  },
 });
 stub("../lib/ui.js", { heartIcon:() => "", commentIcon:() => "", flagIcon:() => "", authorBadges:() => "", toast:() => {} });
 stub("../lib/moderationFlow.js?v=4.24.1.brand1", { submitWithModeration:async () => {} });
@@ -83,7 +87,8 @@ class Root {
   constructor(html) {
     this.isConnected = true; this.html = html;
     const mode = [...html.matchAll(/data-mode="([^"]+)" aria-pressed="true"/g)][0]?.[1] || "all";
-    this.filters = ["all", "following", "people"].map(value => new Control({ action:"feed-mode", mode:value }));
+    this.filters = ["all", "following", "people"].filter(value => html.includes(`data-mode="${value}"`))
+      .map(value => new Control({ action:"feed-mode", mode:value }));
     this.activeFilter = this.filters.find(item => item.dataset.mode === mode);
     this.discovery = [...html.matchAll(/data-action="discover-follow" data-user="([^"]+)"[^>]* aria-pressed="(true|false)"/g)].map(([, id, pressed]) => {
       const control = new Control({action:"discover-follow", user:id});
@@ -93,14 +98,19 @@ class Root {
       control.closest = selector => selector === "[data-people-row]" ? {querySelector:() => error} : selector === "[data-action]" ? control : null;
       return control;
     });
-    this.posts = state.posts.filter(post => post.moderationStatus !== "removed" && (mode === "all" || (mode === "following" && following.has(post.authorId)))).map(post => new Post(post));
+    this.posts = state.posts.filter(post => html.includes(`id="post-${post.id}"`)).map(post => new Post(post));
     this.targets = [...this.posts, ...[...html.matchAll(/id="(comment-[^"]+)"/g)].map(match => new Target(match[1]))];
     if (html.includes('id="conversation-notice"')) this.targets.push(new Target("conversation-notice"));
+    if (html.includes('class="conversation-back"')) {
+      this.backLink = new Control({});
+      this.backLink.matches = selector => selector === ".conversation-back";
+    }
+    if (html.includes('data-action="conversation-retry"')) this.retry = new Control({action:"conversation-retry"});
   }
-  get controls() { return [...this.filters, ...this.discovery, ...this.posts.flatMap(post => post.controls)]; }
+  get controls() { return [...this.filters, ...this.discovery, ...this.posts.flatMap(post => post.controls), ...(this.backLink ? [this.backLink] : []), ...(this.retry ? [this.retry] : [])]; }
   contains(item) { return this.controls.includes(item); }
   querySelectorAll(selector) { return selector === ".post" ? this.posts : this.controls.filter(item => selector === "[data-comment-input]" ? item.dataset.input : item.dataset.action); }
-  querySelector(selector) { return selector.includes('aria-pressed="true"') ? this.activeFilter : null; }
+  querySelector(selector) { return selector === ".conversation-back" ? this.backLink : selector.includes('aria-pressed="true"') ? this.activeFilter : null; }
   addEventListener(type, listener) { if (type === "click") this.click = listener; }
   disconnect() { this.isConnected = false; [...this.controls, ...this.targets].forEach(item => { item.isConnected = false; }); if ([...this.controls, ...this.targets].includes(document.activeElement)) document.activeElement = document.body; }
 }
@@ -113,11 +123,15 @@ class Outlet {
 function control(action, postId = "p1") { return outlet.root.posts.find(post => post.id === "post-" + postId)?.controls.find(item => item.dataset.action === action); }
 function activate(button) { document.activeElement = button; outlet.root.click({ target:button }); }
 function flush() { const ready = frames; frames = []; ready.forEach(callback => callback()); }
+async function finishLookup() { await new Promise(resolve => setImmediate(resolve)); flush(); }
+function snapshot(overrides = {}) { return {...state, session:{user:signedIn ? user : null}, ...overrides}; }
 
 beforeEach(() => {
   state = { profiles:Object.values(people), posts:[{ id:"p1", authorId:"a", content:"First", createdAt:"2026-12-06T12:00:00Z" }, { id:"p2", authorId:"b", content:"Second", createdAt:"2026-12-06T11:00:00Z" }], likes:[], reposts:[], comments:[] };
   following = new Set(["a", "b"]); frames = []; focusCalls = []; scrollCalls = []; signedIn = true;
   socialFailure = "";
+  lookups = [];
+  lookupResponse = async () => snapshot();
   globalThis.window ||= {
     addEventListener:(type, listener) => { if (type === "k1nd:navigate") navigationListeners.add(listener); },
     dispatchEvent:event => navigationListeners.forEach(listener => listener(event)),
@@ -197,38 +211,49 @@ test("guest deep link opens and focuses an exact nested reply, without another f
   assert.equal(document.activeElement.id, "comment-c3");
   assert.match(outlet.root.html, /id="thread-p1" >/);
   assert.match(outlet.root.html, /next=conversation/);
+  assert.match(outlet.root.html, /reply=c3&amp;from=a&amp;tab=replies">Sign in to comment/);
+  assert.match(outlet.root.html, /id="comment-c3" tabindex="-1" data-linked-reply/);
   assert.match(outlet.root.html, /tab=replies#activity-reply-c3/);
   assert.match(outlet.root.html, /data-share-post="p1" data-share-kind="post"/);
   assert.match(outlet.root.html, /data-share-post="p1" data-share-reply="c1" data-share-kind="comment"/);
   assert.match(outlet.root.html, /data-share-post="p1" data-share-reply="c3" data-share-kind="reply"/);
+  assert.doesNotMatch(outlet.root.html, /id="post-p2"|data-action="feed-mode"|product-feed-aside|feed-samples|>Reply<\/button>/);
+  assert.equal(lookups.length, 0);
   assert.equal(scrollCalls.length, 1);
   remount(); flush();
   assert.equal(scrollCalls.length, 1);
 });
 
-test("missing/removed posts and missing replies get focused recovery instead of unrelated content", () => {
+test("missing/removed posts and missing replies get focused recovery instead of unrelated content", async () => {
   state.posts[0].moderationStatus = "removed";
   window.location.search = "?post=p1";
   remount(); flush();
   assert.equal(document.activeElement.id, "conversation-notice");
   assert.match(outlet.root.html, /Conversation unavailable/);
+  assert.match(outlet.root.html, /href="\/feed">Back to feed/);
   assert.doesNotMatch(outlet.root.html, /<div class="post-body">First/);
   window.location.search = "?post=p2&reply=absent";
-  remount(); flush();
+  remount();
+  assert.match(outlet.root.html, /Loading conversation/);
+  await finishLookup();
   assert.equal(document.activeElement.id, "conversation-notice");
   assert.match(outlet.root.html, /Reply unavailable/);
 });
 
-test("permalink bypasses Following, and explicit filter navigation clears it while retaining filter focus", () => {
+test("a focused post renders outside Following while Back to feed keeps the selected view", () => {
   activate(outlet.root.filters[1]); flush();
   following.clear();
   window.location.search = "?post=p1";
   remount(); flush();
   assert.equal(document.activeElement.id, "post-p1");
-  assert.match(outlet.root.html, /data-mode="all" aria-pressed="true"/);
-  activate(outlet.root.filters[1]); flush();
+  assert.match(outlet.root.html, /<h1 id="conversation-title">Conversation/);
+  assert.match(outlet.root.html, /No comments yet/);
+  assert.doesNotMatch(outlet.root.html, /data-mode="all"|id="post-p2"/);
+  window.location.search = "";
+  window.dispatchEvent({type:"k1nd:navigate", detail:{url:"/feed"}});
+  remount(); flush();
   assert.equal(window.location.search, "");
-  assert.equal(document.activeElement, outlet.root.filters[1]);
+  assert.match(outlet.root.html, /data-mode="following" aria-pressed="true"/);
 });
 
 test("returning to an identical permalink is a new explicit visit, but later user focus wins", () => {
@@ -241,7 +266,7 @@ test("returning to an identical permalink is a new explicit visit, but later use
   assert.equal(scrollCalls.length, 2);
   window.location.search = "?post=p2";
   remount();
-  document.activeElement = outlet.root.filters[1]; flush();
+  document.activeElement = outlet.root.backLink; flush();
   assert.equal(scrollCalls.length, 2);
 });
 
@@ -253,6 +278,67 @@ test("bootstrap remounts before the first frame keep the final deep-link focus r
   assert.equal(scrollCalls.length, 1);
   remount(); flush();
   assert.equal(scrollCalls.length, 1);
+});
+
+test("a late share lookup merges just its post and exact reply without updating the feed cursor", async () => {
+  const latePost = {id:"late", authorId:"a", content:"A post shared after the feed loaded", createdAt:"2026-12-06T12:00:00Z"};
+  const lateReply = {id:"late-reply", postId:"late", authorId:"b", content:"The requested reply", createdAt:"2026-12-06T12:01:00Z"};
+  let resolve;
+  lookupResponse = () => new Promise(accept => { resolve = accept; });
+  window.location.search = "?post=late&reply=late-reply&from=unknown";
+  remount(); remount(); flush();
+  assert.match(outlet.root.html, /Loading conversation/);
+  assert.match(outlet.root.html, /href="\/feed">Back to feed/);
+  assert.doesNotMatch(outlet.root.html, /id="post-p1"|Conversation unavailable/);
+  assert.equal(lookups.length, 1);
+  const originalPosts = state.posts;
+  resolve(snapshot({posts:[latePost, {...latePost, id:"unrelated"}], comments:[lateReply], feedCursor:"later"}));
+  await finishLookup();
+  assert.equal(document.activeElement.id, "comment-late-reply");
+  assert.deepEqual(state.posts, [...originalPosts, latePost]);
+  assert.equal(state.feedCursor, undefined);
+  assert.doesNotMatch(outlet.root.html, /id="post-p1"|Loading conversation/);
+});
+
+test("a lookup failure offers a retry and a late answer does not pull a visitor back from the feed", async () => {
+  lookupResponse = async () => { throw new Error("offline"); };
+  window.location.search = "?post=late";
+  remount(); await finishLookup();
+  assert.match(outlet.root.html, /Couldn’t load the conversation/);
+  assert.equal(document.activeElement.id, "conversation-notice");
+  let resolve;
+  lookupResponse = () => new Promise(accept => { resolve = accept; });
+  activate(outlet.root.retry);
+  assert.match(outlet.root.html, /Loading conversation/);
+  window.location.search = "";
+  window.dispatchEvent({type:"k1nd:navigate", detail:{url:"/feed"}});
+  remount(); flush();
+  assert.equal(lookups.at(-1).signal.aborted, true);
+  resolve(snapshot({posts:[{id:"late", authorId:"a", content:"Late"}]}));
+  await finishLookup();
+  assert.doesNotMatch(outlet.root.html, /id="post-late"/);
+  assert.match(outlet.root.html, /data-mode="all" aria-pressed="true"/);
+});
+
+test("return link keeps focus if a post arrives while the visitor is on that control", async () => {
+  let resolve;
+  lookupResponse = () => new Promise(accept => { resolve = accept; });
+  window.location.search = "?post=late";
+  remount(); outlet.root.backLink.focus();
+  resolve(snapshot({posts:[{id:"late", authorId:"a", content:"Found it"}]}));
+  await finishLookup();
+  assert.equal(document.activeElement, outlet.root.backLink);
+  assert.equal(scrollCalls.length, 0);
+});
+
+test("signed-in readers can reply to a nested contribution with the existing permission check", () => {
+  state.comments = [
+    { id:"c1", postId:"p1", authorId:"a", content:"Root" },
+    { id:"nested", postId:"p1", parentId:"c1", authorId:"b", content:"Nested" },
+  ];
+  window.location.search = "?post=p1&reply=nested";
+  remount(); flush();
+  assert.match(outlet.root.html, /data-action="reply" data-id="nested" data-post="p1" data-author="b">Reply/);
 });
 
 test("known tags link in feed posts, comments, nested replies and public profile activity", () => {

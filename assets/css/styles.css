@@ -435,26 +435,27 @@ pre.inspect {
 /* comments */
 .comments { border-top: 1px solid var(--line); margin-top: 8px; padding-top: 12px; }
 .comment { display: flex; gap: 10px; padding: 8px 0; }
-.comment .body { flex: 1; }
-.comment .c-top { display: flex; align-items: center; gap: 7px; }
+.comment .body { flex: 1; min-width: 0; }
+.comment .c-top { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 6px; }
 .comment .c-name { font-weight: 600; font-size: .9rem; }
-.comment .c-time { color: var(--muted-2); font-size: .76rem; }
-.comment .c-text { color: var(--ink-soft); font-size: .92rem; margin-top: 1px; }
-.comment .icon-btn { align-self: flex-start; }
+.comment .c-name, .comment .c-text { overflow-wrap: anywhere; }
+.comment .c-time { color: var(--muted); font-size: .78rem; white-space: nowrap; }
+.comment .c-text { color: var(--ink-soft); font-size: .94rem; line-height: 1.5; margin-top: 4px; }
+.comment .icon-btn { flex: none; align-self: flex-start; }
 
 .locked-note { padding: 11px 13px; display: flex; gap: 9px; align-items: center; font-size: .88rem; margin-top: 6px; }
 .locked-note a { color: var(--teal-deep); font-weight: 600; }
 
 .comment-composer { display: flex; gap: 10px; margin-top: 8px; padding-top: 6px; }
-.cc-input { flex: 1; }
+.cc-input { flex: 1; min-width: 0; }
 .cc-input textarea {
   width: 100%; box-sizing: border-box; resize: none; overflow: hidden;
   font-family: inherit; font-size: .92rem; line-height: 1.45;
   border: 1px solid var(--line-strong); border-radius: var(--r-md); padding: 9px 12px; min-height: 40px;
 }
 .cc-input textarea:focus-visible { outline: 2px solid var(--teal); outline-offset: 1px; border-color: var(--ink); }
-.cc-row { display: flex; align-items: center; justify-content: space-between; margin-top: 8px; }
-.cc-hint { font-size: .74rem; color: var(--muted-2); display: inline-flex; align-items: center; gap: 5px; }
+.cc-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 12px; margin-top: 8px; }
+.cc-hint { font-size: .78rem; color: var(--muted); }
 
 /* =========================================================================
    Create composer
@@ -1937,20 +1938,25 @@ h1,h2,h3,h4 { font-weight: 690; }
 .pulse-topics > span { display:flex; flex-direction:column; justify-content:center; border:1px solid var(--line); border-radius:11px; padding:9px 10px; background:#fff; }
 .pulse-topics b { font-size:.77rem; }
 .pulse-topics small { color:var(--muted); font-size:.65rem; margin-top:3px; text-transform:capitalize; }
-.comment-thread + .comment-thread { border-top:1px solid rgba(16,17,16,.65); }
-.reply-action { border:0; background:transparent; padding:4px 0 0; color:var(--teal-deep); font:650 .72rem var(--font-sans); cursor:pointer; }
-.comment-replies { margin-left:38px; padding-left:12px; border-left:2px solid var(--teal-tint); }
+.comment-thread + .comment-thread { border-top:1px solid var(--line); }
+.reply-action { min-width:44px; border:0; background:transparent; padding:4px 0 0; color:var(--teal-deep); font:650 .8rem var(--font-sans); cursor:pointer; }
+.reply-action:hover { text-decoration:underline; text-underline-offset:3px; }
+.comment-replies { margin-inline-start:36px; padding-inline-start:12px; border-inline-start:1px solid var(--line); }
+.comment-replies .comment-replies { margin-inline-start:0; padding-inline-start:8px; }
+.comment-replies .comment-replies .comment-replies { padding-inline-start:0; border-inline-start:0; }
 .reply-comment { padding:8px 0 !important; }
 .reply-comment .avatar { width:26px; height:26px; }
-.replying-banner { display:flex; justify-content:space-between; align-items:center; gap:10px; margin:10px 0 -2px 40px; border:1px solid var(--teal-line); background:var(--teal-tint); color:var(--teal-deep); border-radius:10px; padding:7px 10px; font-size:.74rem; }
-.replying-banner button { border:0; background:transparent; color:var(--teal-deep); cursor:pointer; font-size:1.05rem; line-height:1; }
+.replying-banner { display:flex; justify-content:space-between; align-items:center; gap:8px; margin-block:10px -2px; margin-inline-start:40px; border:1px solid var(--teal-line); background:var(--teal-tint); color:var(--teal-deep); border-radius:10px; padding-inline:10px 4px; font-size:.82rem; overflow-wrap:anywhere; }
+.replying-banner button { flex:none; min-width:44px; min-height:44px; border:0; background:transparent; color:var(--teal-deep); cursor:pointer; font-size:1.2rem; line-height:1; }
 .replying-banner em { display:inline-block; margin-left:7px; border-radius:999px; padding:2px 6px; background:#fff; border:1px solid var(--teal-line); font-size:.63rem; font-style:normal; font-weight:700; }
 @media (max-width:720px) {
   .community-pulse { grid-template-columns:1fr; }
   .pulse-title { padding:0 2px; }
   .pulse-topics { display:flex; overflow-x:auto; padding-bottom:3px; }
   .pulse-topics > span { min-width:150px; }
-  .comment-replies { margin-left:22px; padding-left:8px; }
+  .comment { gap:8px; }
+  .comment-replies { margin-inline-start:12px; padding-inline-start:8px; }
+  .replying-banner { margin-inline-start:0; }
 }
 
 /* v4.9 connected conversation intelligence and safety operations */

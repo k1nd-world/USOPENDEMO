@@ -4,7 +4,7 @@ import {
   useCurrentUser, getState, getProfile, canComment, canPublish, isServerAuthenticated,
   addComment, hasLiked, getLikeCount, commitSocialSnapshot,
   isFollowing, profilePath, toggleRepost, getConversationEnvelope,
-  appendServerFeedPosts,
+  appendServerFeedPosts, hydrateServerPlatform,
 } from "../store.js?v=4.24.1.brand1";
 import { timeAgo, escapeHtml } from "../lib/util.js";
 import { heartIcon, commentIcon, flagIcon, authorBadges, toast } from "../lib/ui.js";
@@ -33,6 +33,7 @@ let feedMode = "all";
 let discoveryView = {open:null, query:""};
 const openThreads = new Set();
 let linkedConversationShown;
+let conversationLookup;
 let conversationNavigationReady = false;
 let conversationFocusVersion = 0;
 let pendingActionFocus = null;
@@ -68,6 +69,8 @@ function watchConversationNavigation() {
   conversationNavigationReady = true;
   window.addEventListener("k1nd:navigate", (event) => {
     stopFeedUpdates();
+    conversationLookup?.controller.abort();
+    conversationLookup = null;
     linkedConversationShown = null;
     conversationFocusVersion++;
     if (pendingActionFocus?.url !== event.detail.url) {
@@ -123,12 +126,125 @@ function addNewCards(root, payload, viewer, mode, request) {
   return { count:newIds.size, focusTarget:anchor || firstAdded };
 }
 
-function backToProfile(request) {
+function conversationBackLink(request) {
   const profile = request.from && getProfile(request.from);
-  if (!profile) return "";
+  if (!profile) return '<a class="conversation-back" data-link href="/feed">Back to feed</a>';
   const activity = request.tab === "replies" && request.replyId ? "reply-" + request.replyId : request.postId ? "post-" + request.postId : "";
   const href = profilePath(profile) + "?tab=" + request.tab + (activity ? "#activity-" + encodeURIComponent(activity) : "");
-  return `<a class="text-link" data-link href="${escapeHtml(href)}">Back to ${escapeHtml(profile.displayName)}’s profile</a>`;
+  return `<a class="conversation-back" data-link href="${escapeHtml(href)}" aria-label="Back to profile for ${escapeHtml(profile.displayName)}">Back to profile</a>`;
+}
+
+function focusLinkedConversation(outlet, targetId) {
+  const url = focusUrl();
+  if (linkedConversationShown === url) return;
+  const target = document.getElementById(targetId);
+  if (!target || !outlet.contains(target)) return;
+  const version = conversationFocusVersion;
+  requestAnimationFrame(() => {
+    if (!target.isConnected || url !== focusUrl() || version !== conversationFocusVersion) return;
+    const active = document.activeElement;
+    linkedConversationShown = url;
+    if (active && active !== document.body && active !== document.documentElement) return;
+    target.scrollIntoView({ block: "start", behavior: "instant" });
+    target.focus({ preventScroll: true });
+  });
+}
+
+function lookUpConversation(request, viewerId) {
+  const url = focusUrl();
+  if (conversationLookup?.url === url && conversationLookup.viewerId === viewerId) return conversationLookup;
+  conversationLookup?.controller.abort();
+  const lookup = {url, viewerId, controller:new AbortController(), status:"loading"};
+  conversationLookup = lookup;
+  function current() {
+    return conversationLookup === lookup && focusUrl() === url
+      && (isServerAuthenticated() ? useCurrentUser().id : null) === viewerId;
+  }
+  void (async () => {
+    try {
+      // The existing snapshot includes the complete public feed. Synchronize
+      // only this conversation so opening a link does not advance the feed cursor.
+      const payload = await serverRequest("/api/platform/bootstrap", {signal:lookup.controller.signal});
+      if (!current()) return;
+      if (!payload.session || (payload.session.user?.id || null) !== viewerId
+          || !["profiles", "posts", "comments"].every(key => Array.isArray(payload[key]))) {
+        throw new Error("Conversation not confirmed.");
+      }
+      const state = getState();
+      const id = request.postId;
+      const post = payload.posts.find(item => item.id === id && item.moderationStatus !== "removed");
+      const posts = state.posts.filter(item => item.id !== id);
+      const comments = state.comments.filter(item => item.postId !== id);
+      const profiles = new Map(state.profiles.map(person => [person.id, person]));
+      if (post) {
+        posts.push(post);
+        comments.push(...visibleConversationComments(payload, id));
+      }
+      for (const profile of payload.profiles) {
+        if (!profiles.has(profile.id)) profiles.set(profile.id, profile);
+      }
+      lookup.status = "settled";
+      rememberConversationBackFocus(lookup);
+      hydrateServerPlatform({posts, comments, profiles:[...profiles.values()]});
+    } catch (_) {
+      if (!current()) return;
+      lookup.status = "error";
+      rememberConversationBackFocus(lookup);
+      renderRoute();
+    }
+  })();
+  return lookup;
+}
+
+function rememberConversationBackFocus(lookup) {
+  const active = document.activeElement;
+  lookup.restoreBackFocus = !!active?.matches?.(".conversation-back");
+  if (active && active !== document.body && active !== document.documentElement) linkedConversationShown = lookup.url;
+}
+
+function renderFocusedConversation(outlet, request, state, viewer, publicMode) {
+  const entry = state.posts.find(post => post.id === request.postId);
+  const post = entry && entry.moderationStatus !== "removed" ? entry : null;
+  const reply = post && request.replyId && visibleConversationComments(state, post.id).find(comment => comment.id === request.replyId);
+  const missingReply = post && request.replyRequested && !reply;
+  const needsLookup = request.postId && entry?.moderationStatus !== "removed"
+    && (!post || (missingReply && request.replyId));
+  const lookup = needsLookup ? lookUpConversation(request, viewer?.id || null) : conversationLookup;
+  const status = needsLookup && lookup?.status;
+  const newVisit = linkedConversationShown !== focusUrl();
+  if (newVisit && post) openThreads.add(post.id);
+  const notice = status === "loading" ? '<section class="info-card conversation-notice" id="conversation-notice" role="status"><p>Loading conversation…</p></section>'
+    : status === "error" ? `<section class="info-card conversation-notice" id="conversation-notice" tabindex="-1" role="status">
+      <h2>Couldn’t load the ${post ? "reply" : "conversation"}</h2><p>Check your connection and try again.</p>
+      <button type="button" class="btn btn-ghost" data-action="conversation-retry">Try again</button></section>`
+    : !post || missingReply ? `<section class="info-card conversation-notice" id="conversation-notice" tabindex="-1" role="status">
+      <h2>${post ? "Reply unavailable" : "Conversation unavailable"}</h2>
+      <p>${post ? "This reply may have been removed. You can still read the conversation below." : "This post may have been removed or the link may be incorrect."}</p>
+    </section>` : "";
+
+  outlet.innerHTML = `
+    <div class="feed-wrap ${publicMode ? "product-feed " : ""}conversation-view">
+      ${conversationShareStatusHtml}
+      <section class="product-timeline" aria-labelledby="conversation-title">
+        <header class="conversation-header">
+          ${conversationBackLink(request)}
+          <h1 id="conversation-title">Conversation</h1>
+        </header>
+        ${notice}
+        ${post ? renderPost(post, viewer, state, publicMode, request) : ""}
+      </section>
+    </div>`;
+  const root = outlet.querySelector(".feed-wrap");
+  attachHandlers(root, viewer);
+  if (lookup?.restoreBackFocus) {
+    lookup.restoreBackFocus = false;
+    root?.querySelector(".conversation-back")?.focus({preventScroll:true});
+  }
+  if (restoreFeedActionFocus(outlet, viewer)) {
+    linkedConversationShown = focusUrl();
+  } else if (status !== "loading") {
+    focusLinkedConversation(outlet, notice ? "conversation-notice" : reply ? `comment-${reply.id}` : `post-${post.id}`);
+  }
 }
 
 function matchingControl(scope, control, exact = true) {
@@ -186,34 +302,28 @@ export function renderFeed(outlet) {
     openThreads.clear();
     feedViewer = viewer?.id;
   }
+  const request = conversationRequest(window.location.search);
+  if (request.requested) {
+    renderFocusedConversation(outlet, request, s, viewer, publicMode);
+    return;
+  }
+  linkedConversationShown = null;
   const allPosts = [...s.posts].filter((p) => p.moderationStatus !== "removed")
     .sort((a, b) => (publicMode ? Number(Boolean(a.sampleDisplayAt)) - Number(Boolean(b.sampleDisplayAt)) : 0)
       || comparePostDates(a, b));
-  const request = conversationRequest(window.location.search);
-  const displayMode = request.requested ? "all" : feedMode;
+  const displayMode = feedMode;
   let posts = allPosts;
   if (displayMode === "following") {
     posts = allPosts.filter(post => visibleInFollowing(post, viewer));
   } else if (displayMode === "people") {
     posts = [];
   }
-  const updatesAvailable = publicMode && s.feedCursor !== undefined && !request.requested
+  const updatesAvailable = publicMode && s.feedCursor !== undefined
     && (displayMode === "all" || (displayMode === "following" && viewer));
   const communityPosts = publicMode ? posts.filter((post) => !post.sampleDisplayAt) : posts;
   const samplePosts = publicMode ? posts.filter((post) => post.sampleDisplayAt) : [];
   const renderCard = (post) => renderPost(post, viewer, s, publicMode, request);
   const discovery = displayMode === "all" ? null : {profiles:s.profiles, posts:allPosts, viewer, profilePath, isFollowing};
-  const linkedPost = request.postId && allPosts.find(post => post.id === request.postId);
-  const linkedReply = linkedPost && request.replyId && visibleConversationComments(s, linkedPost.id).find(comment => comment.id === request.replyId);
-  const newConversation = request.requested && linkedConversationShown !== focusUrl();
-  if (!request.requested) linkedConversationShown = null;
-  if (newConversation && linkedPost) openThreads.add(linkedPost.id);
-  const unavailable = request.requested && (!linkedPost || (request.replyRequested && !linkedReply));
-  const unavailableNotice = unavailable ? `<section class="info-card" id="conversation-notice" tabindex="-1" role="status">
-    <h2>${linkedPost ? "Reply unavailable" : "Conversation unavailable"}</h2>
-    <p>${linkedPost ? "This reply may have been removed. You can still read the conversation below." : "This post may have been removed or the link may be incorrect."}</p>
-    ${backToProfile(request)} <a class="text-link" data-link href="/feed">Browse the community feed</a>
-  </section>` : "";
 
   outlet.innerHTML = `
     <div class="feed-wrap ${publicMode ? "product-feed" : ""}">
@@ -223,16 +333,15 @@ export function renderFeed(outlet) {
           <h1 id="feed-title">The feed<span class="feed-period" aria-hidden="true">.</span></h1>
           ${viewer && canPublish(viewer) ? '<a class="btn btn-teal feed-create" data-link href="/create">New post</a>' : ""}
         </div>
-        ${publicMode && displayMode === "all" && !request.requested ? '<a class="feed-room-shortcut" data-link href="/arena"><strong>Matchday · Centre Court</strong><span class="room-enter">Room code needed</span></a>' : ""}
-        ${unavailableNotice}
+        ${publicMode && displayMode === "all" ? '<a class="feed-room-shortcut" data-link href="/arena"><strong>Matchday · Centre Court</strong><span class="room-enter">Room code needed</span></a>' : ""}
         <div class="feed-filter" role="group" aria-label="Feed filter">
           <button class="feed-filter-btn ${displayMode === "all" ? "active" : ""}" data-action="feed-mode" data-mode="all" aria-pressed="${displayMode === "all"}">Community</button>
           <button class="feed-filter-btn ${displayMode === "following" ? "active" : ""}" data-action="feed-mode" data-mode="following" aria-pressed="${displayMode === "following"}">Following</button>
           ${publicMode ? `<button class="feed-filter-btn ${displayMode === "people" ? "active" : ""}" data-action="feed-mode" data-mode="people" aria-pressed="${displayMode === "people"}">People</button>` : ""}
         </div>
         ${updatesAvailable ? feedUpdatesHtml() : ""}
-        ${signedIn && !canComment(user) && displayMode === "all" && !request.requested ? observerBanner(user) : ""}
-        ${displayMode === "all" ? feedWelcomeHtml({signedIn, readingConversation:request.requested}) : ""}
+        ${signedIn && !canComment(user) && displayMode === "all" ? observerBanner(user) : ""}
+        ${displayMode === "all" ? feedWelcomeHtml({signedIn, readingConversation:false}) : ""}
         ${displayMode === "following" && !viewer ? '<div class="activity-empty feed-empty"><b>See posts from people you follow</b><a class="btn btn-primary btn-sm" data-link href="/sign-in">Sign in to view Following</a></div>' : ""}
         ${discovery ? peopleDiscoveryHtml(discoveryView, discovery, !posts.length, displayMode === "people") : ""}
         <div class="feed">
@@ -261,27 +370,7 @@ export function renderFeed(outlet) {
     applyUpdates: payload => addNewCards(root, payload, viewer, displayMode, request),
   });
   if (discovery) attachPeopleDiscovery(root?.querySelector("[data-people-discovery]"), discoveryView, discovery);
-  const restoringActionFocus = restoreFeedActionFocus(outlet, viewer);
-
-  if (request.requested && restoringActionFocus) linkedConversationShown = focusUrl();
-  if (!restoringActionFocus && newConversation) {
-    const targetId = unavailable ? "conversation-notice" : linkedReply ? `comment-${linkedReply.id}` : `post-${linkedPost.id}`;
-    const target = document.getElementById(targetId);
-    if (target && outlet.contains(target)) {
-      const url = focusUrl(), version = conversationFocusVersion;
-      requestAnimationFrame(() => {
-        if (!target.isConnected || url !== focusUrl() || version !== conversationFocusVersion) return;
-        const active = document.activeElement;
-        if (active && active !== document.body && active !== document.documentElement) {
-          linkedConversationShown = url;
-          return;
-        }
-        target.scrollIntoView({ block: "start" });
-        target.focus({ preventScroll: true });
-        linkedConversationShown = url;
-      });
-    }
-  }
+  restoreFeedActionFocus(outlet, viewer);
 }
 
 function feedSidebar(signedIn, posts) {
@@ -329,10 +418,10 @@ function renderPost(p, viewer, s, publicMode, request) {
   const reposted = !!viewer && s.reposts.some((r) => r.userId === viewer.id && r.postId === p.id);
   const repostCount = s.reposts.filter((r) => r.postId === p.id).length;
   const comments = visibleConversationComments(s, p.id);
+  const focused = request.postId === p.id;
 
   return `
     <article class="post" id="post-${escapeHtml(p.id)}" tabindex="-1">
-      ${request.postId === p.id && request.from ? `<p class="conversation-return">${backToProfile(request)}</p>` : ""}
       <header class="post-head">
         <a class="avatar-link" data-link href="${profilePath(a)}" aria-label="View ${escapeHtml(a.displayName)}'s profile">
           <img class="avatar" src="${a.avatarUrl}" alt="">
@@ -369,8 +458,9 @@ function renderPost(p, viewer, s, publicMode, request) {
       <p class="form-error social-action-error" data-social-error role="alert" hidden></p>
 
       <div class="comments" id="thread-${p.id}" ${openThreads.has(p.id) ? "" : "hidden"}>
-        ${comments.filter((c) => !c.parentId).map((c) => renderComment(c, comments, viewer, publicMode, s.profiles)).join("")}
-        ${commentComposer(p, viewer, publicMode)}
+        ${focused ? `<h2 class="conversation-comments-heading">Comments</h2>${comments.length ? "" : '<p class="conversation-comments-empty">No comments yet.</p>'}` : ""}
+        ${comments.filter((c) => !c.parentId).map((c) => renderComment(c, comments, viewer, publicMode, s.profiles, focused ? request.replyId : null)).join("")}
+        ${commentComposer(p, viewer, publicMode, request)}
       </div>
     </article>`;
 }
@@ -406,11 +496,16 @@ function feedFollowButton(viewer, author, postId) {
     `data-action="follow" data-user="${escapeHtml(author.id)}" aria-pressed="${following}"`, "", postId);
 }
 
-function renderComment(c, comments, user, publicMode, profiles) {
+function replyAction(comment, viewer) {
+  if (!canComment(viewer, comment.postId, comment.id)) return "";
+  return `<button class="reply-action" data-action="reply" data-id="${escapeHtml(comment.id)}" data-post="${escapeHtml(comment.postId)}" data-author="${escapeHtml(comment.authorId)}">Reply</button>`;
+}
+
+function renderComment(c, comments, user, publicMode, profiles, linkedReplyId) {
   const a = getProfile(c.authorId) || { displayName: "Unknown", avatarUrl: "" };
   const replies = comments.filter(reply => reply.parentId === c.id);
   return `
-    <div class="comment-thread" id="comment-${escapeHtml(c.id)}" tabindex="-1">
+    <div class="comment-thread" id="comment-${escapeHtml(c.id)}" tabindex="-1"${c.id === linkedReplyId ? " data-linked-reply" : ""}>
       <div class="comment">
         <a class="avatar-link" data-link href="${profilePath(a)}" aria-label="View ${escapeHtml(a.displayName)}'s profile">
           <img class="avatar avatar-sm" src="${a.avatarUrl}" alt="">
@@ -423,39 +518,39 @@ function renderComment(c, comments, user, publicMode, profiles) {
           </div>
           <div class="c-text">${renderMentions(c.content, profiles, profilePath)}</div>
           <div class="conversation-share-comment-actions">
-            ${canComment(user, c.postId, c.id) ? `<button class="reply-action" data-action="reply" data-id="${c.id}" data-post="${c.postId}" data-author="${c.authorId}">Reply</button>` : ""}
+            ${replyAction(c, user)}
             ${conversationShareButton(c.postId, c.id, "comment")}
           </div>
         </div>
         ${publicMode ? "" : `<button class="trust-icon-btn" data-action="trust" data-type="comment" data-id="${c.id}" title="Open K1ND.WORLD Trust Trail">🛡</button>`}
         ${reportControl(user, "comment", c.id)}
       </div>
-      ${replies.length ? `<div class="comment-replies">${replies.map((r) => renderReply(r, user, publicMode, comments, profiles)).join("")}</div>` : ""}
+      ${replies.length ? `<div class="comment-replies">${replies.map((r) => renderReply(r, user, publicMode, comments, profiles, linkedReplyId)).join("")}</div>` : ""}
     </div>`;
 }
 
-function renderReply(c, user, publicMode, comments, profiles) {
+function renderReply(c, user, publicMode, comments, profiles, linkedReplyId) {
   const a = getProfile(c.authorId) || { displayName: "Unknown", avatarUrl: "" };
   const replies = comments.filter(reply => reply.parentId === c.id);
-  return `<div class="comment-reply-branch"><div class="comment reply-comment" id="comment-${escapeHtml(c.id)}" tabindex="-1">
+  return `<div class="comment-reply-branch"><div class="comment reply-comment" id="comment-${escapeHtml(c.id)}" tabindex="-1"${c.id === linkedReplyId ? " data-linked-reply" : ""}>
     <a class="avatar-link" data-link href="${profilePath(a)}"><img class="avatar avatar-sm" src="${a.avatarUrl}" alt=""></a>
     <div class="body"><div class="c-top"><a class="c-name user-link" data-link href="${profilePath(a)}">${escapeHtml(a.displayName)}</a>${authorBadges(a, { hideRole: publicMode })}<span class="c-time">· ${timeAgo(c.sampleDisplayAt || c.createdAt)} ago</span></div><div class="c-text">${renderMentions(c.content, profiles, profilePath)}</div>
-      <div class="conversation-share-comment-actions">${conversationShareButton(c.postId, c.id)}</div>
+      <div class="conversation-share-comment-actions">${replyAction(c, user)}${conversationShareButton(c.postId, c.id)}</div>
     </div>
     ${publicMode ? "" : `<button class="trust-icon-btn" data-action="trust" data-type="comment" data-id="${c.id}" title="Open K1ND.WORLD Trust Trail">🛡</button>`}
     ${reportControl(user, "comment", c.id)}
-  </div>${replies.length ? `<div class="comment-replies">${replies.map(reply => renderReply(reply, user, publicMode, comments, profiles)).join("")}</div>` : ""}</div>`;
+  </div>${replies.length ? `<div class="comment-replies">${replies.map(reply => renderReply(reply, user, publicMode, comments, profiles, linkedReplyId)).join("")}</div>` : ""}</div>`;
 }
 
 function repeatIcon() {
   return `<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M7 7h10l-2.5-2.5M17 17H7l2.5 2.5M19 7v4M5 17v-4" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
 }
 
-function commentComposer(p, user, publicMode) {
+function commentComposer(p, user, publicMode, request) {
   if (!canComment(user, p.id)) {
     if (user?.personalProfile) return `<div class="locked-note">Personal profiles can comment in designated pilot conversations. <a data-link href="${personalPilotHref()}">Find a pilot conversation</a></div>`;
-    const signIn = `/sign-in?next=conversation&post=${encodeURIComponent(p.id)}`;
-    return `<div class="locked-note"><a data-link href="${user ? "/verify" : signIn}">${user ? "View verification details" : "Sign in to comment"}</a></div>`;
+    const signIn = conversationSignInHref(request.postId === p.id ? window.location.search : `?post=${encodeURIComponent(p.id)}`);
+    return `<div class="locked-note"><a data-link href="${user ? "/verify" : escapeHtml(signIn)}">${user ? "View verification details" : "Sign in to comment"}</a></div>`;
   }
   const draft = escapeHtml(commentDrafts[p.id] || "");
   const replyTo = replyTargets[p.id] ? getProfile(replyTargets[p.id].authorId) : null;
@@ -470,11 +565,11 @@ function commentComposer(p, user, publicMode) {
     <div class="comment-composer">
       <img class="avatar avatar-sm" src="${user.avatarUrl}" alt="">
       <div class="cc-input">
-        <textarea data-comment-input data-id="${p.id}" rows="1" aria-label="Write a comment" placeholder="Add a comment…">${draft}</textarea>
+        <textarea data-comment-input data-id="${p.id}" rows="1" aria-label="${replyTo ? "Write a reply" : "Write a comment"}" placeholder="${replyTo ? "Write your reply…" : "Add a comment…"}">${draft}</textarea>
         <p class="form-error" role="alert" data-comment-error data-id="${p.id}" hidden></p>
         <div class="cc-row">
           <span class="cc-hint">${publicMode ? "Checked before it appears" : `🛡 ${escapeHtml(contextLabel)}`}</span>
-          <button class="btn btn-teal btn-sm" data-action="comment" data-id="${p.id}">Comment</button>
+          <button class="btn btn-teal btn-sm" data-action="comment" data-id="${p.id}">${replyTo ? "Reply" : "Comment"}</button>
         </div>
       </div>
     </div>`;
@@ -509,6 +604,12 @@ function attachHandlers(root, user) {
     const { action, id, type } = btn.dataset;
     if (action === "view-photo") { openPostPhoto(btn); return; }
     if (action === "share-conversation") { shareConversation(btn); return; }
+    if (action === "conversation-retry") {
+      conversationLookup = null;
+      linkedConversationShown = null;
+      renderRoute();
+      return;
+    }
 
     if (!["feed-mode", "thread"].includes(action) && (!user || !isServerAuthenticated() || useCurrentUser().id !== user.id)) return;
 
@@ -516,9 +617,8 @@ function attachHandlers(root, user) {
       withFeedActionFocus(root, btn, () => {
         const mode = btn.dataset.mode;
         feedMode = ["following", "people"].includes(mode) ? mode : "all";
-        if (conversationRequest(window.location.search).requested) navigate("/feed");
-        else renderRoute();
-      }, null, conversationRequest(window.location.search).requested ? "/feed" : focusUrl());
+        renderRoute();
+      });
     } else if (action === "thread") {
       const thread = document.getElementById(btn.getAttribute("aria-controls"));
       if (!thread) return;

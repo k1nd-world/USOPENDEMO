@@ -748,7 +748,67 @@ body.public-experience-active {
 .submission-card .btn { min-height: 44px; display: inline-flex; align-items: center; }
 .submission-legacy { margin-top: 16px; }
 .post[id], .profile-reply-card[id], .comment-thread[id], .reply-comment[id] { scroll-margin-top: 90px; }
-.conversation-return { margin-bottom: 12px; }
+.conversation-view.feed-wrap {
+  --conversation-header-top: 69px;
+  display: block;
+  max-width: 710px;
+}
+.conversation-view .conversation-header {
+  position: sticky;
+  z-index: 5;
+  inset-block-start: var(--conversation-header-top);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0 12px;
+  margin-bottom: 14px;
+  padding-block: 4px;
+  border-bottom: 1px solid var(--line);
+  background: var(--bg);
+}
+.conversation-header h1 { margin: 0; font-size: clamp(1.6rem, 4.5vw, 2.25rem); line-height: 1.08; font-weight: 780; }
+.conversation-back {
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  min-height: 44px;
+  color: var(--ink);
+  font-size: .875rem;
+  font-weight: 650;
+  text-decoration: none;
+  text-underline-offset: 3px;
+}
+.conversation-back::before {
+  width: 7px;
+  height: 7px;
+  margin-inline-start: 2px;
+  border: solid var(--brand-accent-ink);
+  border-width: 0 0 2px 2px;
+  transform: rotate(45deg);
+  content: "";
+}
+.conversation-back:hover { text-decoration: underline; }
+.conversation-view :is(.post[id], .comment-thread[id], .reply-comment[id], .conversation-notice) {
+  scroll-margin-top: calc(var(--conversation-header-top) + 64px);
+}
+.conversation-notice { margin-block: 0 14px; }
+.conversation-notice h2, .conversation-view .comments > h2 { margin: 0 0 7px; font-size: 1.16rem; font-weight: 720; }
+.conversation-notice p { margin: 0; }
+.conversation-notice button { min-height: 44px; margin-top: 10px; }
+.conversation-comments-empty { margin: 0 0 10px; color: var(--muted); }
+.conversation-view .locked-note { flex-wrap: wrap; gap: 0 8px; padding-block: 4px; }
+.conversation-view .locked-note a { display: inline-flex; align-items: center; min-height: 44px; }
+.conversation-view :is(.reply-comment[data-linked-reply], .comment-thread[data-linked-reply] > .comment) {
+  border-radius: 6px;
+  background: #fff8e5;
+  box-shadow: inset 3px 0 var(--brand-accent);
+  padding-inline: 8px;
+}
+@media (max-width: 720px) {
+  .conversation-view.feed-wrap { --conversation-header-top: 61px; }
+  .conversation-view .conversation-header { margin-bottom: 10px; }
+}
 .appeals-wrap [data-retry-appeal] { min-height: 44px; }
 .action-error:not(:empty) {
   margin: 8px 0 0;
