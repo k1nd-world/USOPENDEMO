@@ -73,6 +73,53 @@ test("held wording can actually be sent to review and stays unpublished", async 
   assert.deepEqual([published, reviewed], [[], [text]]);
 });
 
+test("owner posts publish a clean signed decision and ask for edits on flagged wording", async () => {
+  server = ({clientDecision}) => ({...clientDecision, authorReviewMode:"revise"});
+  const clean = "The return position made a difference in that set.";
+  await submit(clean);
+  assert.deepEqual(published, [clean]);
+  assert.equal(dialog, undefined);
+
+  await submit("I think the umpire took a bribe on the North Bay tie-break.");
+  assert.equal(dialog.title, "Edit your post");
+  assert.match(dialog.bodyHtml.split("<details>")[0], /allegation/);
+  assert.equal(button("Send for review"), undefined);
+  assert.deepEqual(published, [clean]);
+  assert.deepEqual(reviewed, []);
+});
+
+test("owner photo technical holds offer removal and a fresh check without submitting the original", async () => {
+  let removed = 0;
+  server = ({clientDecision}) => ({...clientDecision, category:"server_media_evidence", authorReviewMode:"revise",
+    mediaDecision:{outcome:"review", verified:true, scanAvailable:false}});
+  await submit("A view from the court.", "post", {
+    imageUrl:"data:image/png;base64,fictional", imageAnalysis:{outcome:"review", category:"server_media_evidence"},
+    onRemovePhoto:() => { removed++; },
+  });
+  assert.equal(dialog.title, "Image check unavailable");
+  assert.match(dialog.bodyHtml.split("<details>")[0], /draft and photo are still here/);
+  assert.equal(button("Send for review"), undefined);
+  assert.equal(removed, 0);
+  button("Remove photo").onClick();
+  assert.equal(removed, 1);
+  assert.deepEqual(published, []);
+  assert.deepEqual(reviewed, []);
+});
+
+test("the owner's photo workflow cannot publish a hard block, and comments still support review", async () => {
+  server = ({clientDecision}) => ({...clientDecision, outcome:"block", category:"media_safety", authorReviewMode:"revise",
+    mediaDecision:{outcome:"block", verified:true, scanAvailable:false}});
+  await submit("A view from the court.", "post", {imageAnalysis:{outcome:"block", category:"media_safety"}});
+  assert.equal(dialog.title, "Post blocked");
+  assert.equal(button("Remove photo"), undefined);
+  assert.deepEqual(published, []);
+
+  server = ({clientDecision}) => ({...clientDecision, authorReviewMode:"revise"});
+  await submit("I think the umpire took a bribe on the North Bay tie-break.", "comment", {postId:"fictional-post"});
+  assert.equal(dialog.title, "Comment needs review");
+  assert.ok(button("Send for review"));
+});
+
 test("the post review dialog stays open until delivery is confirmed", async () => {
   const text = "I think the umpire took a bribe on the North Bay tie-break.";
   const attempts = [];

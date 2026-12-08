@@ -54,7 +54,7 @@ function auditTextForBlockedAttempt(text, category) {
 export async function submitWithModeration({
   user, contentType, text, postId, parentId, sport, imageUrl, imageAlt, photoKey, imageAnalysis, guardIncident,
   moderationContext,
-  onPublish, onEditRequest, onReviewSubmitted, onActionError,
+  onPublish, onEditRequest, onReviewSubmitted, onActionError, onRemovePhoto,
 }) {
   const trimmed = (text || "").trim();
   if (!trimmed) return;
@@ -183,7 +183,12 @@ export async function submitWithModeration({
     actionError("The safety check is unavailable. Your draft is still here. Try Publish again in a moment.", "check");
   }
 
-  const mediaUnavailable = ["media_service_unavailable", "media_evidence_unavailable"].includes(imageAnalysis?.category);
+  const reviseBeforePublishing = contentType === "post" && enforcement?.authorReviewMode === "revise";
+  const hostedPhotoCheckUnavailable = reviseBeforePublishing && enforcement?.mediaDecision?.outcome === "review"
+    && enforcement.mediaDecision.scanAvailable === false && result.outcome !== "block";
+  const unavailableImageCategory = hostedPhotoCheckUnavailable ? "media_evidence_unavailable"
+    : ["media_service_unavailable", "media_evidence_unavailable"].includes(imageAnalysis?.category) ? imageAnalysis.category : null;
+  const mediaUnavailable = !!unavailableImageCategory;
   if (mediaUnavailable && result.category !== "server_enforcement_unavailable") {
     actionError("We couldn’t check the image. Your draft and photo are still here. Try Publish again in a moment.", "check");
   }
@@ -342,7 +347,7 @@ export async function submitWithModeration({
         ${reasons.rationale && reasons.status !== "server_required" ? `<span>${escapeHtml(reasons.rationale)}</span>` : ""}
       </div>` : "";
 
-  const canSendForReview = !technicalFailure && ["post", "comment"].includes(contentType) && (
+  const canSendForReview = !technicalFailure && !reviseBeforePublishing && ["post", "comment"].includes(contentType) && (
     enforcement?.receiptId && enforcement.signature && ["warning", "review"].includes(enforcement.outcome)
   );
   // Keep the exact signed identity and conversation metadata for every retry.
@@ -389,13 +394,17 @@ export async function submitWithModeration({
   };
 
   const presentation = mediaUnavailable && !publicationUnconfirmed && result.category !== "server_enforcement_unavailable"
-    ? { ...result, category:imageAnalysis.category } : publicResult();
-  const message = publicModerationMessage(presentation, { item, canSendForReview, hasSuggestedDraft:availableRewrites.length > 0 });
+    ? { ...result, category:unavailableImageCategory } : publicResult();
+  const canRemovePhoto = reviseBeforePublishing && mediaUnavailable && !publicationUnconfirmed
+    && result.category !== "server_enforcement_unavailable" && !!onRemovePhoto;
+  const message = publicModerationMessage(presentation, {
+    item, canSendForReview, reviseBeforePublishing, canRemovePhoto, hasSuggestedDraft:availableRewrites.length > 0,
+  });
   openModal({
     returnFocus,
     tone: isReview ? "review" : "warn",
     title: publicationUnconfirmed ? "Publication unconfirmed" : result.category === "server_enforcement_unavailable" ? "Safety check unavailable"
-      : mediaUnavailable ? "Image check unavailable" : isReview ? `${itemTitle} needs review` : `Edit your ${item}`,
+      : mediaUnavailable ? "Image check unavailable" : isReview && !reviseBeforePublishing ? `${itemTitle} needs review` : `Edit your ${item}`,
     bodyHtml: `
       <p>${escapeHtml(message.reason)}</p>
       <p class="muted">${escapeHtml(message.nextAction)}</p>
@@ -412,6 +421,7 @@ export async function submitWithModeration({
       ${serverProof}${draftDetails}</details>`,
     buttons: [
       editButton,
+      ...(canRemovePhoto ? [{ label:"Remove photo", class:"btn-ghost", onClick:onRemovePhoto }] : []),
       ...availableRewrites.map((option) => ({
         label: availableRewrites.length > 1 ? `Publish ${option.label.toLowerCase()} draft` : "Publish suggested draft", class:"btn-ghost",
         onClick: async () => {

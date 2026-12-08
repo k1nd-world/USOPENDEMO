@@ -1,4 +1,6 @@
 """Check the owner workspace using fictional accounts and an isolated HTTP server."""
+import base64
+import hashlib
 import os
 from pathlib import Path
 import runpy
@@ -9,11 +11,11 @@ from unittest.mock import patch
 
 from owner_access_test import owner_verifier
 from personal_profile_test import InviteForm, signup_photo
-from server_contract_test import Client
+from server_contract_test import Client, enforcement
 
 
 class OwnerControlsHTTPTest(unittest.TestCase):
-    def test_owner_workspace_requires_a_separate_session_unlock(self):
+    def test_owner_workspace_unlock_and_posting_are_separate(self):
         moderator_password = "fixture moderator password only"
         publisher_password = "fixture publisher password only"
         owner_password = "fixture Owner unlock password only"
@@ -95,6 +97,82 @@ class OwnerControlsHTTPTest(unittest.TestCase):
         self.assertFalse(locked["ownerAccess"]["unlocked"])
         self.assertEqual(owner.call(invite_path)[0], 403)
         self.assertTrue(owner.call("/api/auth/session")[1]["authenticated"])
+        self.check_owner_post_moderation(app, owner, hq, staff, guest)
+
+    def check_owner_post_moderation(self, app, owner, hq, staff, guest):
+        review_path = "/api/submissions"
+        publish_path = "/api/publications/commit"
+
+        def checked(client, text, *, client_outcome="clean", content_type="post", media=None, metadata=None):
+            metadata = {"sport": "tennis"} if metadata is None else metadata
+            status, receipt = client.call("/api/moderation/enforce", enforcement(
+                text, content_type=content_type, client=client_outcome, forged_user="member_n1m",
+                context=metadata, **({"mediaSha256": media} if media else {})))
+            self.assertEqual(status, 200, receipt)
+            return receipt, {"text": text, "contentType": content_type, "receiptId": receipt["receiptId"],
+                             "signature": receipt["signature"], "metadata": metadata}
+
+        clean, post = checked(owner, "The placement on that rally was excellent.")
+        self.assertEqual((clean["outcome"], clean["authorReviewMode"], clean["mediaDecision"]["scanAvailable"]),
+                         ("clean", "revise", None))
+        status, published = owner.call(publish_path, post)
+        self.assertEqual((status, published["content"]["authorId"]), (201, "member_n1m"))
+        live = guest.call("/api/platform/bootstrap")[1]["posts"]
+        self.assertTrue(any(item["id"] == published["content"]["id"] for item in live))
+
+        held_text = "A fictional court-side observation."
+        held, draft = checked(owner, held_text, client_outcome="review")
+        self.assertEqual((held["outcome"], held["authorReviewMode"]), ("review", "revise"))
+        denied, refused = owner.call(review_path, draft)
+        self.assertEqual((denied, refused["code"]), (403, "owner_post_revision_required"))
+        self.assertEqual(owner.call(publish_path, draft)[0], 400)
+        self.assertEqual(owner.call(review_path)[1]["submissions"], [])
+        self.assertEqual(app["EVIDENCE"].get_decision(held["receiptId"])["status"], "enforced")
+
+        # An older client retrying the exact already-queued owner post gets
+        # its original receipt and can still track the resolution.
+        owner_identity = app["PLATFORM"].get_user("member_n1m")
+        legacy, created = app["SUBMISSIONS"].submit(owner_identity, draft, app["SAFETY"].classify)
+        self.assertTrue(created)
+        self.assertEqual(owner.call(review_path, draft), (200, {"ok": True, "durable": True, "submission": legacy}))
+        self.assertEqual(owner.call(review_path, {**draft, "metadata": {"sport": "rugby"}})[0], 400)
+        resolution = {"submissionId": legacy["id"], "decision": "approved",
+                      "reason": "Reviewed the fictional observation in its original sporting context."}
+        self.assertEqual(staff.call(review_path + "/resolve", resolution)[0], 200)
+        self.assertEqual(owner.call(review_path, draft)[1]["submission"]["status"], "approved")
+
+        blocked, threat = checked(owner, "I will fucking hurt you.")
+        self.assertEqual((blocked["outcome"], blocked["authorReviewMode"]), ("block", "revise"))
+        self.assertEqual(owner.call(publish_path, threat)[0], 400)
+
+        upload = signup_photo()
+        raw = base64.b64decode(upload["data"])
+        digest = hashlib.sha256(raw).hexdigest()
+        evidence = {"sha256": digest, "bytes": len(raw), "ocrTextHash": hashlib.sha256(b"").hexdigest(),
+                    "ocrStatus": "active", "visualProvider": "fixture scanner"}
+        app["EVIDENCE"].record_media({**evidence, "visualStatus": "unavailable", "serverOutcome": "review",
+                                      "serverReason": "The fixture visual scan was unavailable."})
+        attachment = {"sport": "tennis", "imageUrl": f"data:{upload['type']};base64,{upload['data']}"}
+        unscanned, photo_draft = checked(owner, "View from the stands.", media=digest, metadata=attachment)
+        self.assertEqual((unscanned["outcome"], unscanned["mediaDecision"]["verified"],
+                          unscanned["mediaDecision"]["scanAvailable"]), ("review", True, False))
+        self.assertEqual(owner.call(publish_path, photo_draft)[0], 400)
+        self.assertEqual(owner.call(review_path, photo_draft)[0], 403)
+        app["EVIDENCE"].record_media({**evidence, "visualStatus": "active", "serverOutcome": "clean",
+                                      "serverReason": "Both fixture checks completed."})
+        self.assertEqual(owner.call(publish_path, photo_draft)[0], 400)
+        checked_photo, ready_photo = checked(owner, "View from the stands.", media=digest, metadata=attachment)
+        self.assertEqual((checked_photo["outcome"], checked_photo["mediaDecision"]["scanAvailable"]), ("clean", True))
+        self.assertEqual(owner.call(publish_path, ready_photo)[0], 201)
+
+        other, other_draft = checked(hq, held_text, client_outcome="review")
+        self.assertEqual(other["authenticatedUserId"], "member_fixturehq")
+        self.assertNotIn("authorReviewMode", other)
+        self.assertEqual(hq.call(review_path, other_draft)[0], 201)
+        reply, comment = checked(owner, "A fictional comment on the rally.", client_outcome="review", content_type="comment",
+                                 metadata={"postId": "p1", "parentId": None})
+        self.assertNotIn("authorReviewMode", reply)
+        self.assertEqual(owner.call(review_path, comment)[0], 201)
 
 
 if __name__ == "__main__":

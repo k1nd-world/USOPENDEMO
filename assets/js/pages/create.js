@@ -379,13 +379,23 @@ function attachComposer(root, user) {
       setUploadError(root); showSelectedPhoto(); edited();
     });
   });
+  function removeSelectedPhoto() {
+    const target = activeRoot();
+    const input = target.querySelector("[data-photo-upload]");
+    stopPreparingPhoto();
+    postPhoto = null;
+    uploadedMedia = null;
+    input.value = "";
+    setUploadError(target);
+    setPostError(target);
+    showSelectedPhoto(target);
+    void persistDraft(target);
+    return input;
+  }
   uploadPreview?.addEventListener("click", event => {
     if (!sameOwner()) return;
     if (event.target.closest("[data-photo-remove]")) {
-      stopPreparingPhoto(); postPhoto = null; uploadedMedia = null;
-      uploadInput.value = "";
-      setUploadError(root); showSelectedPhoto(); edited();
-      uploadInput.focus({preventScroll:true});
+      removeSelectedPhoto().focus({preventScroll:true});
     } else if (event.target.closest("[data-photo-replace]")) {
       uploadInput.value = "";
       uploadInput.click();
@@ -483,6 +493,7 @@ function attachComposer(root, user) {
           return completion;
         },
         onEditRequest:() => { if (sameOwner() && ta?.isConnected) ta.focus({preventScroll:true}); },
+        onRemovePhoto:preparedPhoto ? () => { if (sameDraft()) removeSelectedPhoto(); } : undefined,
         onReviewSubmitted:submission => {
           completion = completed(selectedRevision, `/submissions?sent=${encodeURIComponent(submission.id)}`, "Post sent for review.");
           return completion;

@@ -90,7 +90,9 @@ export function moderationReason(result = {}) {
       : "This message did not pass the safety check.";
 }
 
-export function publicModerationMessage(result = {}, { item = "post", canSendForReview = false, hasSuggestedDraft = false } = {}) {
+export function publicModerationMessage(result = {}, {
+  item = "post", canSendForReview = false, hasSuggestedDraft = false, reviseBeforePublishing = false, canRemovePhoto = false,
+} = {}) {
   const reviewPrivacy = canSendForReview ? " After delivery is confirmed, only you and the moderation team can see it until approval. Track the decision in My submissions." : "";
   if (result.category === "unsupported_emoji") return {
     reason:"This emoji is not supported.", nextAction:"Remove the monkey emoji and try again. Your draft is still here.",
@@ -103,12 +105,25 @@ export function publicModerationMessage(result = {}, { item = "post", canSendFor
     reason: moderationReason(result),
     nextAction: result.category === "server_enforcement_unavailable"
       ? "Your draft is still here. Return to your draft and try Publish again in a moment."
+      : canRemovePhoto ? "Your draft and photo are still here. Try Publish again later, or remove the photo and publish your text."
       : "Your draft and photo are still here. Return to your draft and try Publish again in a moment.",
   };
   if (result.outcome === "block") return {
     reason: moderationReason(result),
     nextAction: `${moderationGuidance(result)} This original was not published. Edit your ${item}${hasSuggestedDraft ? ", use a suggested draft" : ""} or appeal the decision.`,
   };
+  if (reviseBeforePublishing) {
+    const image = imageCategories.has(result.category);
+    const needsSpecificReason = reasons.has(result.category) && !["contextual_targeting", "repeat_behaviour"].includes(result.category)
+      || hateCategories.has(result.category);
+    return {
+      reason: image ? "The automated safety check flagged the image or text in it."
+        : needsSpecificReason ? moderationReason(result) : "The automated safety check flagged this post.",
+      nextAction: image ? "Your draft is still here. Remove or replace the image, then try Publish again."
+        : hasSuggestedDraft ? "Your draft is still here. Edit the post or use a suggested draft to run a fresh check."
+          : "Your draft is still here. Edit the post, then try Publish again.",
+    };
+  }
   if (result.outcome === "review") return {
     reason: moderationReason(result),
     nextAction: canSendForReview

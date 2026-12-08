@@ -27,6 +27,10 @@ SUBMISSIONS = """SELECT *, 'post' AS content_type FROM post_submissions
                  UNION ALL SELECT *, 'comment' AS content_type FROM comment_submissions"""
 
 
+class OwnerPostRevisionRequired(PermissionError):
+    """This owner's new posts use automated checks without a review queue."""
+
+
 class SubmissionStore:
     def __init__(self, platform, evidence):
         self.platform = platform
@@ -124,7 +128,7 @@ class SubmissionStore:
             raise ValueError("Choose a valid parent comment for this reply.")
         return {"postId": post_id, "parentId": parent_id}
 
-    def submit(self, user, payload, classify):
+    def submit(self, user, payload, classify, *, allow_post_review=True):
         content_type = payload.get("contentType", "post")
         if content_type not in ("post", "comment"):
             raise ValueError("Only posts and comments can be sent for review.")
@@ -147,6 +151,8 @@ class SubmissionStore:
                     or not hmac.compare_digest(receipt["content_hash"], hashlib.sha256(text.encode("utf-8")).hexdigest())):
                 raise ValueError("The submission does not match a reviewable moderation receipt.")
             existing = db.execute(f"SELECT * FROM {table} WHERE receipt_id=?", (receipt["receipt_id"],)).fetchone()
+            if content_type == "post" and existing is None and not allow_post_review:
+                raise OwnerPostRevisionRequired("Your posts go live when they pass the automated checks. Edit the post or try the check again.")
             if content_type == "post":
                 metadata = self._post_metadata(payload.get("metadata") or {}, receipt, db, classify)
             else:

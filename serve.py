@@ -38,7 +38,7 @@ from post_link_removal import PostLinkRemoval
 from profile_avatar import (AVATAR_INPUT_TYPES, MAX_AVATAR_INPUT_BYTES, AvatarDecoderUnavailable,
                             AvatarReviewChanged, normalize_avatar, normalize_signup_avatar)
 from social_store import SocialStore
-from submission_store import SubmissionStore
+from submission_store import OwnerPostRevisionRequired, SubmissionStore
 from pilot_operations import PilotOperations
 from model_ensemble import ModelEnsemble
 from policy_engine import PolicyEngine, RANK, strongest_outcome
@@ -83,8 +83,9 @@ SIGNUP_JSON_LIMIT = ((MAX_AVATAR_INPUT_BYTES + 2) // 3) * 4 + 8 * 1024
 PHOTO_PREPARATION_SLOT = Lock()
 COOKIE_NAME = "k1nd_session"
 ARENA_COOKIE_NAME = "k1nd_arena_session"
-APP_MODULE_PREFIX = "/assets/december-2026-r24/js/"
+APP_MODULE_PREFIX = "/assets/december-2026-r25/js/"
 PREVIOUS_APP_MODULE_PREFIXES = (
+    "/assets/december-2026-r24/js/",
     "/assets/december-2026-r23/js/",
     "/assets/december-2026-r22/js/",
     "/assets/december-2026-r21/js/",
@@ -530,6 +531,11 @@ class SPAHandler(SimpleHTTPRequestHandler):
         PLATFORM.revoke_session(self.raw_session_token())
         return self.send_json(200, {"ok": True, "authenticated": False, "social": SOCIAL.snapshot()}, {"Set-Cookie": self.session_cookie(COOKIE_NAME, "", 0)})
 
+    @staticmethod
+    def owner_post_requires_revision(session, content_type):
+        return (content_type == "post" and session["user"].get("personalProfile") is True
+                and OWNER_ACCESS.status(session)["eligible"])
+
     def handle_enforce(self):
         session = self.require_session(csrf=True)
         payload = self.read_json()
@@ -601,18 +607,23 @@ class SPAHandler(SimpleHTTPRequestHandler):
         event_command = EVENT.after_decision(receipt, context, operations, text)
         ensemble = ENSEMBLE.explain(client_outcome, server, context_decision, media_outcome, final)
         safety_intelligence = SAFETY.explain(text, server, context_decision, context, client_outcome, media_outcome, final)
-        return self.send_json(200, {
+        response = {
             "ok": True, "outcome": final, "category": source[1], "reason": source[2],
             "receiptId": receipt["receiptId"], "signature": receipt["signature"], "createdAt": receipt["createdAt"],
             "policyVersion": server.get("policyVersion", SAFETY.version), "serverDecision": server, "contextDecision": context_decision,
-            "mediaDecision": {"outcome": media_outcome, "reason": media_reason, "verified": bool(media)},
+            "mediaDecision": {"outcome": media_outcome, "reason": media_reason, "verified": bool(media),
+                              "scanAvailable": (media["ocr_status"] == "active" and media["visual_status"] == "active")
+                              if media else None},
             "caseId": case_id, "authenticatedUserId": user["id"],
             "ensembleDecision": ensemble, "operationalIntelligence": operations,
             "eventCommand": event_command,
             "safetyIntelligence": safety_intelligence,
             "tamperDetected": invalid_client or str(payload.get("userId") or user["id"]) != user["id"] or RANK[server["outcome"]] > RANK[client_outcome],
             "durable": True,
-        })
+        }
+        if self.owner_post_requires_revision(session, content_type):
+            response["authorReviewMode"] = "revise"
+        return self.send_json(200, response)
 
     def handle_safety_inspect(self):
         self.require_admin(csrf=True)
@@ -792,7 +803,12 @@ class SPAHandler(SimpleHTTPRequestHandler):
         payload = self.read_json(limit=POST_JSON_LIMIT)
         if not isinstance(payload, dict):
             raise ValueError("Provide the submission and its moderation receipt.")
-        submission, created = SUBMISSIONS.submit(session["user"], payload, SAFETY.classify)
+        allow_post_review = not self.owner_post_requires_revision(session, payload.get("contentType", "post"))
+        try:
+            submission, created = SUBMISSIONS.submit(session["user"], payload, SAFETY.classify,
+                                                     allow_post_review=allow_post_review)
+        except OwnerPostRevisionRequired as error:
+            return self.send_json(403, {"ok": False, "code": "owner_post_revision_required", "error": str(error)})
         return self.send_json(201 if created else 200, {"ok": True, "durable": True, "submission": submission})
 
     def handle_submission_resolution(self):
