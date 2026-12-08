@@ -11,6 +11,7 @@ import { isPublicExperience } from "../lib/publicExperience.js?v=4.24.1.brand1";
 import { conversationHref, visibleConversationComments } from "../lib/conversation.js";
 import { postDateHtml, profileSocialSignIn, showSocialError } from "../lib/socialPresentation.js";
 import { renderMentions } from "../lib/mentions.js";
+import { openPostPhoto, postPhotoHtml } from "../lib/postPhoto.js";
 import { updateSocialPreference } from "../serverPlatform.js?v=4.24.1.brand1";
 
 const activeTabs = new Map();
@@ -149,7 +150,7 @@ function renderPosts(posts, viewer, state, profile) {
     return `<article class="post profile-post" id="activity-post-${escapeHtml(post.id)}" tabindex="-1">
       <div class="post-time post-metadata">${postDateHtml(post.sampleDisplayAt || post.createdAt)}<a data-link href="${escapeHtml(href)}" aria-label="View this post and conversation">${escapeHtml(post.sport || "sport")}${post.sampleDisplayAt ? " · Sample post" : ""}</a></div>
       <div class="post-body">${renderMentions(post.content, state.profiles, profilePath)}</div>
-      ${post.imageUrl ? `<div class="post-image"><img src="${escapeHtml(post.imageUrl)}" alt="${escapeHtml(post.imageAlt || "Post image")}" loading="lazy"></div>` : ""}
+      ${postPhotoHtml(post)}
       <div class="post-actions">
         ${signedIn ? `<button type="button" class="act ${liked ? "act-on" : ""}" data-profile-like="${escapeHtml(post.id)}" aria-pressed="${liked}" aria-label="Like post, ${likeCount} likes">${heartIcon(liked)} <span>${likeCount}</span></button>`
           : `<a class="act" data-link href="${escapeHtml(profileSocialSignIn(profilePath(profile), "posts", post.id))}" aria-label="Sign in to like post, ${likeCount} likes">${heartIcon(false)} <span>${likeCount}</span></a>`}
@@ -218,6 +219,9 @@ function emptyState(title, text) {
 function attachProfileHandlers(root, profile, viewer) {
   if (!root) return;
   root.addEventListener("click", (event) => {
+    const photo = event.target.closest('[data-action="view-photo"]');
+    if (photo) { openPostPhoto(photo); return; }
+
     const follow = event.target.closest("[data-follow-user]");
     if (follow) {
       updateProfileSocial(root, follow, viewer, "follow", follow.dataset.followUser);

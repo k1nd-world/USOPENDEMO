@@ -19,6 +19,7 @@ import { isPersonalPilotConversation, personalPilotHref } from "../lib/personalP
 import { postDateHtml, showSocialError } from "../lib/socialPresentation.js";
 import { attachMentionSuggestions, renderMentions } from "../lib/mentions.js";
 import { attachPeopleDiscovery, peopleDiscoveryHtml } from "../lib/peopleDiscovery.js";
+import { openPostPhoto, postPhotoHtml } from "../lib/postPhoto.js";
 import { updateSocialPreference } from "../serverPlatform.js?v=4.24.1.brand1";
 
 // In-progress comment text, preserved across store-driven re-renders.
@@ -284,7 +285,7 @@ function renderPost(p, viewer, s, publicMode, request) {
       </header>
 
       <div class="post-body">${renderMentions(p.content, s.profiles, profilePath)}</div>
-      ${p.imageUrl ? `<div class="post-image"><img src="${escapeHtml(p.imageUrl)}" alt="${escapeHtml(p.imageAlt || "Post image")}" loading="lazy"></div>` : ""}
+      ${postPhotoHtml(p)}
 
       <div class="post-actions">
         ${memberControl(viewer, "Like post", `act ${liked ? "act-on" : ""}`,
@@ -428,6 +429,7 @@ function attachHandlers(root, user) {
     const btn = e.target.closest("[data-action]");
     if (!btn) return;
     const { action, id, type } = btn.dataset;
+    if (action === "view-photo") { openPostPhoto(btn); return; }
 
     if (!["feed-mode", "thread"].includes(action) && (!user || !isServerAuthenticated() || useCurrentUser().id !== user.id)) return;
 

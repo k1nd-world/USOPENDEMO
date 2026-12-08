@@ -81,6 +81,7 @@ export function renderOwnerControls(outlet, mountWorkflows) {
     if (!open) { unmount(); return; }
     if (!mounted) {
       workflows.innerHTML = `<section class="adm-section" data-profile-invitations></section>
+        <section class="adm-section" data-account-recovery-issue></section>
         <section class="adm-section" data-avatar-review></section>
         <section class="adm-section" data-post-submissions-review></section>
         <section class="adm-section" data-server-reports></section>

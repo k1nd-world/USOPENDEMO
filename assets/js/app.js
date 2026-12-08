@@ -28,6 +28,7 @@ import { renderHateStressTest } from "./pages/hateStressTest.js?v=4.24.1.brand1"
 import { renderMediaLab } from "./pages/mediaLab.js?v=4.24.1.brand1";
 import { renderAppeals } from "./pages/appeals.js?v=4.24.1.journeys1";
 import { renderSignIn } from "./pages/signIn.js?v=4.24.1.brand1";
+import { renderRecoverAccount } from "./pages/recoverAccount.js";
 import { renderLiveMatchRoom } from "./pages/liveMatchRoom.js?v=4.24.1.brand1";
 import { renderAudienceArena, renderArenaAthlete, renderArenaControl, closeMatchdayView } from "./pages/audienceArena.js?v=4.24.1.brand1";
 import { renderTournamentOperations } from "./pages/tournamentOperations.js?v=4.24.1.brand1";
@@ -58,7 +59,7 @@ const WORKSPACE_NAV = [
 function navCurrent(path) {
   if (path === "/") return "/feed";
   if (path === "/match-room") return "/arena";
-  if (path === "/verify" || path === "/appeals" || path === "/submissions" || path === "/owner" || path.startsWith("/user/")) return "/profile";
+  if (path === "/verify" || path === "/appeals" || path === "/submissions" || path === "/owner" || path === "/recover-account" || path.startsWith("/user/")) return "/profile";
   return path;
 }
 
@@ -192,6 +193,7 @@ registerRoute("/demo-lab", presenterOnly(renderDemoLab));
 registerRoute("/media-lab", presenterOnly(renderMediaLab));
 registerRoute("/hate-stress-test", presenterOnly(renderHateStressTest));
 registerRoute("/sign-in", renderSignIn);
+registerRoute("/recover-account", renderRecoverAccount);
 setNotFound((outlet) => {
   outlet.innerHTML = `
     <div class="card card-pad stack">

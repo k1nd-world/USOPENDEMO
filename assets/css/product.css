@@ -359,13 +359,33 @@ body.public-experience-active {
 .product-feed .post-author { font-size: 1.025rem; font-weight: 720; }
 .product-feed .post-time { font-size: .8rem; }
 .product-feed .post-body { margin: 14px 0; line-height: 1.57; font-size: 1.05rem; color: #181c18; }
-.product-feed .post-image { margin: 5px 0 12px; overflow: hidden; border-radius: 7px; }
-.product-feed .post-image img { width: 100%; height: auto; max-height: 340px; object-fit: cover; }
-.product-feed .post-image img[src^="data:image/"],
-.public-experience-active .profile-post .post-image img[src^="data:image/"] {
-  max-height: min(60vh, 540px);
+.product-feed .post-image,
+.public-experience-active .profile-post .post-image { margin: 5px 0 12px; overflow: hidden; border-radius: 7px; }
+.post-photo-open {
+  position: relative;
+  display: block;
+  width: 100%;
+  padding: 0;
+  border: 0;
+  background: #111412;
+  cursor: zoom-in;
+}
+.post-photo-open:focus-visible { outline-offset: -4px; }
+.post-photo-open .post-photo-expand {
+  position: absolute;
+  inset: auto 8px 8px auto;
+  padding: 5px 9px;
+  border-radius: 5px;
+  color: #fff;
+  background: #131713;
+  font: 600 .75rem/1.25 var(--font-sans);
+}
+.post-image .post-photo-open img {
+  width: 100%;
+  height: auto;
+  aspect-ratio: auto;
+  max-height: min(70vh, 620px);
   object-fit: contain;
-  background: #0a0a0a;
 }
 .product-feed .post-actions { gap: 8px; border-top: 1px solid #e1e2db; padding-top: 8px; }
 .product-feed .act { min-height: 40px; min-width: 48px; }
@@ -398,6 +418,7 @@ body.public-experience-active {
 .public-experience-active .profile-edit-form[hidden] { display: none; }
 @media (max-width: 720px) {
   .product-feed .feed-page-head { align-items: center; margin-bottom: 14px; }
+  .product-feed .feed-filter-btn { min-width: 0; padding-inline: clamp(6px, 2.6vw, 12px); font-size: clamp(.85rem, 3.8vw, .98rem); }
   .feed-room-shortcut {
     display: flex;
     align-items: center;
@@ -414,6 +435,10 @@ body.public-experience-active {
   .room-enter { color: #fff1c5; text-align: right; font-size: .75rem; font-weight: 650; }
   .product-feed .product-match-card { display: none; }
   .product-feed .post { padding: 15px; }
+  .product-feed .post .post-image,
+  .public-experience-active .profile-post .post-image { margin-inline: -15px; border-inline: 0; border-radius: 0; }
+  .public-experience-active .profile-post .post-image { margin-inline: -16px; }
+  .post-image .post-photo-open img { max-height: min(74svh, 620px); }
   .product-feed .post-head { flex-wrap: wrap; }
   .product-feed .post-author-block { min-width: 0; flex: 1; }
   .product-feed .post-author-row { gap: 5px; }
@@ -626,6 +651,22 @@ body.public-experience-active {
 }
 .modal-dialog .modal-actions:empty { display: none; }
 .modal-dialog .modal-actions .btn { min-height: 44px; white-space: normal; }
+.modal-overlay-bounded .modal-dialog:has(.post-photo-expanded) {
+  max-width: 1080px;
+  border-radius: 12px;
+  background: #111412;
+  color: white;
+}
+.modal-dialog:has(.post-photo-expanded) .modal-head { border-color: #353935; }
+.modal-dialog:has(.post-photo-expanded) .modal-title { color: inherit; }
+.modal-dialog:has(.post-photo-expanded) .modal-body { display: grid; place-items: center; padding: 0; }
+.post-photo-expanded {
+  display: block;
+  max-width: 100%;
+  max-height: calc(100vh - 110px);
+  max-height: calc(100dvh - 110px - env(safe-area-inset-top) - env(safe-area-inset-bottom));
+  object-fit: contain;
+}
 .modal-dialog [data-post-review-error]:empty { margin: 0; }
 
 .submissions-wrap { max-width: 760px; margin: 28px auto 40px; }
@@ -803,6 +844,7 @@ body.public-experience-active {
 .social-action-error { margin: 4px 0 0; }
 .social-action-error[hidden] { display: none; }
 @media (max-width: 540px) {
+  .post-date-full { position: static; display: block; margin-top: 4px; max-width: 100%; }
   .report-dialog-context figure { grid-template-columns: 64px minmax(0, 1fr); gap: 9px; }
   .report-dialog-context img { width: 64px; height: 64px; }
 }

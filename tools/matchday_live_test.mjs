@@ -90,6 +90,12 @@ class Outlet {
     if (Object.values(this.nodes).includes(document.activeElement)) document.activeElement={};
     this.nodes={}; this._html=value;
     if (value.includes("data-matchday-retry")) this.nodes.pageRetry=new Node(this,"pageRetry");
+    if (value.includes("data-matchday-scores>")) {
+      for (const name of ["scoresPanel","scoresDisclosure","scoresSummary","scoresLabel","scoresFrame"]) this.nodes[name]=new Node(this,name);
+      this.nodes.scoresDisclosure.open=false;
+      this.nodes.scoresDisclosure.children.summary=this.nodes.scoresSummary;
+    }
+    if (value.includes("data-matchday-scores-jump")) this.nodes.scoresJump=new Node(this,"scoresJump");
     if (value.includes("data-arena-join>")) {
       for (const name of ["joinForm","submit","name","roomCode","joinError","joinErrorCopy","joinRetry"]) this.nodes[name]=new Node(this,name);
       this.nodes.name.value=value.match(/name="displayName" value="([^"]*)"/)?.[1] || "";
@@ -122,6 +128,9 @@ class Outlet {
       '[data-arena-join]':"joinForm", '[data-arena-join-error]':"joinError",
       '[data-join-error-copy]':"joinErrorCopy", '[data-join-retry]':"joinRetry",
       '[name="displayName"]':"name", '[name="roomCode"]':"roomCode",
+      '[data-matchday-scores-panel]':"scoresPanel", '[data-matchday-scores]':"scoresDisclosure",
+      '[data-matchday-scores-label]':"scoresLabel", '[data-matchday-scores-frame]':"scoresFrame",
+      '[data-matchday-scores-jump]':"scoresJump",
     }[selector];
     const action=selector.match(/^\[data-fan-error="(\w+)"\]$/)?.[1];
     return this.nodes[key || (action && `${action}Error`)] || null;
@@ -159,15 +168,46 @@ beforeEach(t => {
   rewriteSuggestion="A safer reaction.";
 });
 
+test("guests can jump to real scores before joining and only load Sportmicro after opening", async () => {
+  joined=false;
+  await renderAudienceArena(outlet);
+  const { scoresPanel, scoresDisclosure, scoresSummary, scoresLabel, scoresFrame, scoresJump, roomCode }=outlet.nodes;
+  assert.match(outlet.innerHTML,/See live tennis scores<\/button>[\s\S]*<form class="arena-join-card"/);
+  assert.match(outlet.innerHTML,/href="https:\/\/sportmicro\.com\/embed\/livescore\?sport=tennis" target="_blank" rel="noopener noreferrer">Open scoreboard on Sportmicro/);
+  assert.doesNotMatch(outlet.innerHTML,/<iframe/);
+  roomCode.value="UNSENT";
+  await scoresJump.click();
+  assert.equal(scoresDisclosure.open,true);
+  assert.equal(document.activeElement,scoresSummary);
+  assert.deepEqual(scoresPanel.scrollRequest,{block:"start"});
+  assert.equal(roomCode.value,"UNSENT");
+  await scoresDisclosure.fire("toggle");
+  assert.match(scoresFrame.innerHTML,/<iframe src="https:\/\/sportmicro\.com\/embed\/livescore\?sport=tennis" title="Live tennis scores by Sportmicro" loading="lazy" sandbox="allow-scripts allow-same-origin" referrerpolicy="no-referrer">/);
+  assert.equal(scoresLabel.textContent,"Hide scoreboard");
+  scoresDisclosure.open=false;
+  await scoresDisclosure.fire("toggle");
+  assert.equal(scoresFrame.innerHTML,"");
+  assert.equal(scoresLabel.textContent,"Show scoreboard");
+  assert.equal(document.activeElement,scoresSummary);
+});
+
 test("SSE updates score, stream and room status without replacing the focused composer", async () => {
   await renderAudienceArena(outlet);
   const input=outlet.nodes.input, form=outlet.nodes.form;
+  const { scoresDisclosure, scoresFrame }=outlet.nodes;
+  assert.match(outlet.innerHTML,/Sample score[\s\S]*<h2 id="matchday-live-scores-title">Live tennis scores/);
+  assert.doesNotMatch(outlet.innerHTML,/<iframe/);
+  scoresDisclosure.open=true;
+  await scoresDisclosure.fire("toggle");
+  const liveScoreboard=scoresFrame.innerHTML;
   input.value="A reaction still being composed."; input.selectionStart=2; input.selectionEnd=10; input.selectionDirection="backward"; input.focus();
   await input.fire("input");
   const top=input.getBoundingClientRect().top;
   sources[0].emit(snapshot(2,1));
   sources[0].emit(snapshot(3,2));
   assert.equal(outlet.mounts,1);
+  assert.equal(outlet.nodes.scoresFrame,scoresFrame);
+  assert.equal(scoresFrame.innerHTML,liveScoreboard);
   assert.equal(outlet.nodes.input,input); assert.equal(outlet.nodes.form,form);
   assert.equal(document.activeElement,input);
   assert.equal(input.value,"A reaction still being composed.");

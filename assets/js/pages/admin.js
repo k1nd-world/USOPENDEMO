@@ -29,6 +29,7 @@ import { getModerationCases, getEvaluationSummary, updateModerationCase, serverR
 import { getAppealReviewQueue, getReportReviewQueue, decideMemberAppeal, resolveMemberReport } from "../lib/memberSafety.js";
 import { mountInvitationAdmin } from "../lib/invitationAdmin.js";
 import { mountSubmissionReview } from "../lib/submissionReview.js";
+import { mountRecoveryIssuer } from "../lib/recoveryIssuer.js";
 
 export function renderAdmin(outlet) {
   const user = useCurrentUser();
@@ -55,7 +56,8 @@ export function mountMemberReviewTools(outlet, hasAccess) {
   hydrateAppealQueue(outlet, canReview);
   hydrateReportInbox(outlet, canReview);
   const invitationCleanup = mountInvitationAdmin(outlet.querySelector("[data-profile-invitations]"), canReview);
-  return () => { submissionCleanup(); invitationCleanup(); };
+  const recoveryCleanup = mountRecoveryIssuer(outlet.querySelector("[data-account-recovery-issue]"), canReview);
+  return () => { submissionCleanup(); invitationCleanup(); recoveryCleanup(); };
 }
 
 async function hydrateAppealQueue(outlet, canReview) {
@@ -217,6 +219,7 @@ function paint(outlet) {
       </div>
 
       <div class="adm-section" data-profile-invitations><h3>Loading profile invitations…</h3></div>
+      <div class="adm-section" data-account-recovery-issue></div>
       <div class="adm-section appeals-admin-section" data-server-appeals><h3>Loading member appeals…</h3></div>
       <div class="adm-section appeals-admin-section">
         <div class="adm-head"><div><h3>On this device: older appeal history</h3><p class="adm-intro">These records are preserved from the preview. Use the server queue above for genuine member decisions. This history is read-only.</p></div></div>

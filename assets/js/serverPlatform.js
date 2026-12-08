@@ -33,6 +33,9 @@ export async function serverRequest(path, options = {}) {
   if (!response.ok || !payload.ok) {
     const error = new Error(payload.error || `Server request failed (${response.status})`);
     error.code = payload.code;
+    error.status = response.status;
+    const retryAfter = Number(payload.retryAfter);
+    if (Number.isFinite(retryAfter) && retryAfter > 0) error.retryAfter = retryAfter;
     throw error;
   }
   return payload;
@@ -103,12 +106,25 @@ export async function savePersonalProfile(profile) {
   return payload.user;
 }
 
-export async function logoutServerSession() {
-  const payload = await serverRequest("/api/auth/logout", { method:"POST", headers:{ "Content-Type":"application/json" }, body:"{}" });
+function clearClientSession(social = null) {
   session = { authenticated:false, user:null, csrfToken:null, expiresAt:null };
   setOwnerAccess(null, null);
   clearMemberSafetyCache();
-  hydrateServerIdentity(null, payload.social);
+  hydrateServerIdentity(null, social);
+}
+
+// Password recovery revokes target sessions on the server. Clear only a matching
+// current personal identity; an issuer recovering someone else stays signed in.
+export function clearRecoveredSession(handle) {
+  const normalized = value => String(value || "").trim().replace(/^@/, "").toLowerCase();
+  if (!session.authenticated || !session.user?.personalProfile || useCurrentUser()?.id !== session.user.id || normalized(session.user.handle) !== normalized(handle)) return false;
+  clearClientSession();
+  return true;
+}
+
+export async function logoutServerSession() {
+  const payload = await serverRequest("/api/auth/logout", { method:"POST", headers:{ "Content-Type":"application/json" }, body:"{}" });
+  clearClientSession(payload.social);
   return payload;
 }
 

@@ -146,10 +146,14 @@ class OwnerAccess:
     def status(self, session):
         with self._mutex, self.platform.connect() as db:
             db.execute("BEGIN IMMEDIATE")
-            owner, _, version = self._config()
-            now = datetime.now(timezone.utc)
-            self._invalidate_rotated(db, owner, version, now)
-            return self._status(self._principal(db, session, owner, now), version, now)
+            return self.status_in_transaction(db, session)
+
+    def status_in_transaction(self, db, session):
+        """Recheck a grant using the caller's existing write transaction."""
+        owner, _, version = self._config()
+        now = datetime.now(timezone.utc)
+        self._invalidate_rotated(db, owner, version, now)
+        return self._status(self._principal(db, session, owner, now), version, now)
 
     def unlock(self, session, credential, remote_address="local"):
         address = str(remote_address or "local")[:120]

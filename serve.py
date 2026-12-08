@@ -30,6 +30,7 @@ from member_notifications import MemberNotifications
 from member_safety import MemberSafetyStore
 from moderator_access import staff_password_required
 from owner_access import OwnerAccess
+from account_recovery import AccountRecovery, RecoveryInvalid, RecoveryPasswordInvalid, RecoveryRateLimited
 from pilot_participation import pilot_participation_config
 from photo_resize import HEIC_TYPES, MAX_HEIC_BYTES, PhotoResizeError, prepare_heic_photo
 from post_attachment import MAX_IMAGE_BYTES, POST_JSON_LIMIT, validate_image_bytes, validate_post_attachment
@@ -57,6 +58,7 @@ POLICY = PolicyEngine()
 EVIDENCE = EvidenceStore(ROOT)
 PLATFORM = PlatformStore(ROOT, EVIDENCE)
 OWNER_ACCESS = OwnerAccess(PLATFORM)
+ACCOUNT_RECOVERY = AccountRecovery(PLATFORM, OWNER_ACCESS)
 POST_LINK_REMOVAL = PostLinkRemoval(PLATFORM)
 SOCIAL = SocialStore(PLATFORM)
 NOTIFICATIONS = MemberNotifications(PLATFORM)
@@ -80,8 +82,9 @@ JSON_LIMIT = 512 * 1024
 PHOTO_PREPARATION_SLOT = Lock()
 COOKIE_NAME = "k1nd_session"
 ARENA_COOKIE_NAME = "k1nd_arena_session"
-APP_MODULE_PREFIX = "/assets/december-2026-r19/js/"
+APP_MODULE_PREFIX = "/assets/december-2026-r20/js/"
 PREVIOUS_APP_MODULE_PREFIXES = (
+    "/assets/december-2026-r19/js/",
     "/assets/december-2026-r18/js/",
     "/assets/december-2026-r17/js/",
     "/assets/december-2026-r16/js/",
@@ -176,7 +179,7 @@ class SPAHandler(SimpleHTTPRequestHandler):
         self.send_header("Cross-Origin-Resource-Policy", "same-origin")
         if self.request_is_secure():
             self.send_header("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
-        self.send_header("Content-Security-Policy", "default-src 'self'; script-src 'self' 'sha256-+FnytL2r4TlnINXWHTWsdSj/0XlBam2HTytdRue4KG4=' 'sha256-x3rBvXO01U9y5q6RHpKbuPHMwdbIAbcGn5qcuzRrfag=' 'sha256-zGzSSahtfsR0mf/5YDXN2WsdeifyZ3C0z4MZv1Ko7N4='; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'")
+        self.send_header("Content-Security-Policy", "default-src 'self'; script-src 'self' 'sha256-+FnytL2r4TlnINXWHTWsdSj/0XlBam2HTytdRue4KG4=' 'sha256-x3rBvXO01U9y5q6RHpKbuPHMwdbIAbcGn5qcuzRrfag=' 'sha256-zGzSSahtfsR0mf/5YDXN2WsdeifyZ3C0z4MZv1Ko7N4='; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; frame-src https://sportmicro.com; base-uri 'none'; frame-ancestors 'none'")
         super().end_headers()
 
     def send_json(self, status, payload, headers=None):
@@ -276,6 +279,17 @@ class SPAHandler(SimpleHTTPRequestHandler):
             if clean == "/api/profile/create": return self.handle_profile_create()
             if clean == "/api/profile/save": return self.handle_profile_save()
             if clean == "/api/profile/password": return self.handle_profile_password()
+            if clean == "/api/account-recovery/issue":
+                self.close_connection = True
+                session = self.require_session(csrf=True)
+                result = ACCOUNT_RECOVERY.issue(session, self.read_json(limit=1024), self.request_client_address())
+                return self.send_json(201, {"ok": True, **result})
+            if clean == "/api/account-recovery/reset":
+                self.close_connection = True
+                if self.headers.get("X-K1ND-Recovery-Form") != "account-recovery":
+                    raise Forbidden("Open the account recovery form on this site to reset your password.")
+                result = ACCOUNT_RECOVERY.reset(self.read_json(limit=2048), self.request_client_address())
+                return self.send_json(200, {"ok": True, **result})
             if clean == "/api/profile/avatar": return self.handle_avatar_upload()
             if clean == "/api/profile/avatar/prepare-heic": return self.handle_prepare_heic(avatar=True)
             if clean == "/api/profile/avatars/review": return self.handle_avatar_review()
@@ -355,6 +369,12 @@ class SPAHandler(SimpleHTTPRequestHandler):
             return self.send_json(403, {"ok": False, "error": str(error)})
         except ArenaRateLimited as error:
             return self.send_json(429, {"ok": False, "error": str(error), "retryAfter": error.retry_after}, {"Retry-After": str(error.retry_after)})
+        except RecoveryRateLimited as error:
+            return self.send_json(429, {"ok": False, "error": str(error), "code": "recovery_rate_limited", "retryAfter": error.retry_after}, {"Retry-After": str(error.retry_after)})
+        except RecoveryInvalid as error:
+            return self.send_json(400, {"ok": False, "error": str(error), "code": "recovery_invalid"})
+        except RecoveryPasswordInvalid as error:
+            return self.send_json(400, {"ok": False, "error": str(error), "code": "recovery_password_invalid"})
         except UnsupportedPublicEmoji as error:
             return self.send_json(400, {"ok": False, "error": str(error), "code": "unsupported_emoji"})
         except (ValueError, json.JSONDecodeError) as error:

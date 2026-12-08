@@ -6,6 +6,7 @@ import { toast } from "../lib/ui.js";
 import { conversationHref, conversationRequest } from "../lib/conversation.js";
 import { returnToSocialProfile } from "../lib/socialPresentation.js";
 import { staffPasswordRequired } from "../lib/staffAccess.js";
+import { recoveryHref } from "../lib/recoveryNavigation.js";
 
 const PREVIEW_ACCOUNTS = [
   { id:"u_adult", name:"Priya Anand" },
@@ -50,6 +51,7 @@ export function renderSignIn(outlet) {
       </div>
       <div data-handle-field><label>Public handle<input name="handle" autocomplete="username" autocapitalize="none" spellcheck="false" maxlength="24" required></label></div>
       <label><span data-secret-label>Password</span><input name="pin" type="password" inputmode="text" maxlength="128" autocomplete="current-password" required placeholder="Your password"></label>
+      <a class="text-link entry-auth-recovery" data-link href="${escapeHtml(recoveryHref(window.location.search))}" data-auth-recovery>Forgot your password?</a>
       <button class="btn btn-teal" type="submit">Sign in</button>
       <p class="form-error" data-auth-error role="alert" hidden></p>
       <button class="btn btn-quiet" type="button" data-auth-mode-toggle aria-expanded="false" aria-controls="preview-account-field">Use a supplied preview account</button>
@@ -60,6 +62,7 @@ export function renderSignIn(outlet) {
   const introCopy = outlet.querySelector("[data-auth-intro-copy]");
   const modeToggle = form.querySelector("[data-auth-mode-toggle]");
   const error = form.querySelector("[data-auth-error]");
+  const recovery = form.querySelector("[data-auth-recovery]");
   let previewMode = false;
   let signingIn = false;
   const updateSecret = () => {
@@ -83,6 +86,7 @@ export function renderSignIn(outlet) {
     if (introCopy) introCopy.textContent = preview ? "Use the account details supplied to you." : "Use your public handle and password.";
     form.querySelector("[data-preview-account-field]").hidden = !preview;
     form.querySelector("[data-handle-field]").hidden = preview;
+    recovery.hidden = preview;
     form.elements.userId.disabled = !preview;
     form.elements.userId.required = preview;
     form.elements.handle.disabled = preview;
@@ -94,6 +98,7 @@ export function renderSignIn(outlet) {
     if (focus) (preview ? form.elements.userId : form.elements.handle).focus();
   };
   modeToggle.addEventListener("click", () => { if (!signingIn) chooseMode(!previewMode, true); });
+  recovery.addEventListener("click", event => { if (signingIn) event.preventDefault(); });
   form.elements.userId.addEventListener("change", () => {
     updateSecret(); error.textContent = ""; error.hidden = true;
   });
@@ -104,6 +109,7 @@ export function renderSignIn(outlet) {
     signingIn = true;
     const submit = form.querySelector("button[type=submit]");
     submit.disabled = true; modeToggle.disabled = true; submit.textContent = "Signing in…"; error.hidden = true;
+    recovery.setAttribute("aria-disabled", "true"); recovery.setAttribute("tabindex", "-1");
     form.setAttribute("aria-busy", "true");
     const destination = signInDestination();
     try {
@@ -116,6 +122,7 @@ export function renderSignIn(outlet) {
     } finally {
       signingIn = false;
       submit.disabled = false; modeToggle.disabled = false; submit.textContent = "Sign in";
+      recovery.removeAttribute("aria-disabled"); recovery.removeAttribute("tabindex");
       form.setAttribute("aria-busy", "false");
     }
   });

@@ -14,6 +14,8 @@ import { escapeHtml, timeAgo } from "../lib/util.js";
 import { toast } from "../lib/ui.js";
 import { current } from "../lib/router.js";
 
+const TENNIS_SCORES_URL = "https://sportmicro.com/embed/livescore?sport=tennis";
+
 let fanArena = null;
 let fanDecision = null;
 let fanRewrite = null;
@@ -79,6 +81,38 @@ function paintFanUnavailable(outlet) {
   outlet.querySelector("[data-matchday-retry]")?.addEventListener("click", () => renderAudienceArena(outlet));
 }
 
+function liveTennisScores() {
+  return `<section class="matchday-scores-panel" id="matchday-live-scores" aria-labelledby="matchday-live-scores-title" data-matchday-scores-panel>
+    <div class="matchday-scores-heading">
+      <div><h2 id="matchday-live-scores-title">Live tennis scores</h2>
+        <p>Scores from Sportmicro for matches around the world.</p></div>
+      <a class="text-link matchday-scores-link" href="${TENNIS_SCORES_URL}" target="_blank" rel="noopener noreferrer">Open scoreboard on Sportmicro</a>
+    </div>
+    <details data-matchday-scores>
+      <summary><span data-matchday-scores-label>Show scoreboard</span></summary>
+      <div class="matchday-scores-frame" data-matchday-scores-frame></div>
+    </details>
+  </section>`;
+}
+
+function attachLiveTennisScores(outlet) {
+  const panel = outlet.querySelector("[data-matchday-scores-panel]");
+  const disclosure = outlet.querySelector("[data-matchday-scores]");
+  const label = disclosure.querySelector("[data-matchday-scores-label]");
+  const frame = disclosure.querySelector("[data-matchday-scores-frame]");
+  disclosure.addEventListener("toggle", () => {
+    label.textContent = disclosure.open ? "Hide scoreboard" : "Show scoreboard";
+    frame.innerHTML = disclosure.open
+      ? `<iframe src="${TENNIS_SCORES_URL}" title="Live tennis scores by Sportmicro" loading="lazy" sandbox="allow-scripts allow-same-origin" referrerpolicy="no-referrer"></iframe>`
+      : "";
+  });
+  outlet.querySelector("[data-matchday-scores-jump]")?.addEventListener("click", () => {
+    disclosure.open = true;
+    disclosure.querySelector("summary").focus({ preventScroll:true });
+    panel.scrollIntoView({ block:"start" });
+  });
+}
+
 function paintJoin(outlet, preview, rejoining=false) {
   const visit = fanVisit;
   const code = fanJoinDetails.roomCode || new URLSearchParams(window.location.search).get("room") || "";
@@ -89,6 +123,7 @@ function paintJoin(outlet, preview, rejoining=false) {
           <h1 id="matchday-entry-title">${escapeHtml(preview.event.court)}</h1>
           <p>Join the match conversation with a room code.</p>
           <p class="product-match-disclosure">Product preview with a sample match.</p>
+          <button class="text-link matchday-scores-jump" type="button" data-matchday-scores-jump aria-controls="matchday-live-scores">See live tennis scores</button>
         </div>
         <form class="arena-join-card" data-arena-join>
           ${rejoining ? '<p class="matchday-entry-notice" role="status">Your match pass has ended. Your unsent draft is kept while you rejoin.</p>' : ""}
@@ -104,7 +139,9 @@ function paintJoin(outlet, preview, rejoining=false) {
           </details>
         </form>
       </section>
+      ${liveTennisScores()}
     </div>`;
+  attachLiveTennisScores(outlet);
   const joinForm = outlet.querySelector("[data-arena-join]");
   const joinError = outlet.querySelector("[data-arena-join-error]");
   let joinInvalidField = "";
@@ -165,6 +202,7 @@ function paintFan(outlet) {
         </div>
         ${scoreCard(fanArena.event, "data-fan-score")}
       </section>
+      ${liveTennisScores()}
       <section class="arena-stream"><div class="matchday-conversation-head"><h2 id="matchday-conversation-title">Match conversation</h2>
         <button class="btn btn-ghost matchday-phone-jump" type="button" data-jump-to-reaction aria-controls="matchday-reaction-input">Jump to reaction</button></div>
         ${fanActionErrorHtml("sync")}<div class="arena-stream-list" data-fan-stream role="region" aria-labelledby="matchday-conversation-title" tabindex="0">${fanStreamHtml()}</div></section>
@@ -184,6 +222,7 @@ function paintFan(outlet) {
 
 
     </div>`;
+  attachLiveTennisScores(outlet);
   attachFan(outlet);
 }
 

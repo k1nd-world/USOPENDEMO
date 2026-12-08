@@ -1,0 +1,31 @@
+import { conversationRequest } from "./conversation.js";
+import { returnToSocialProfile } from "./socialPresentation.js";
+
+function continuation(search) {
+  const source = new URLSearchParams(search), result = new URLSearchParams();
+  const next = source.get("next");
+  if (["appeals", "submissions", "notifications"].includes(next)) result.set("next", next);
+  else if (next === "conversation") {
+    const request = conversationRequest(search);
+    if (request.postId) {
+      result.set("next", next); result.set("post", request.postId);
+      if (request.replyId) result.set("reply", request.replyId);
+      if (request.from) result.set("from", request.from);
+      result.set("tab", request.tab);
+    }
+  } else if (next === "public-profile" && returnToSocialProfile(source) !== "/feed") {
+    result.set("next", next); result.set("profile", source.get("profile"));
+    if (["posts", "replies", "about", "followers", "following"].includes(source.get("tab"))) result.set("tab", source.get("tab"));
+    if (source.get("tab") === "posts" && /^[A-Za-z0-9][A-Za-z0-9_.-]{0,159}$/.test(source.get("activity") || "")) result.set("activity", source.get("activity"));
+  }
+  return result;
+}
+
+export function recoveryHref(search = "") {
+  const query = continuation(search).toString();
+  return "/recover-account" + (query ? "?" + query : "");
+}
+export function recoverySignInHref(search = "") {
+  const query = continuation(search); query.set("account", "personal");
+  return "/sign-in?" + query;
+}
