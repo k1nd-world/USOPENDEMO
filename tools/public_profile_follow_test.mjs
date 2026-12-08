@@ -9,8 +9,9 @@ mock.module(new URL("../store.js?v=4.24.1.brand1",pages),{exports:{
   profilePath:person=>"/user/"+person.handle,isFollowing:()=>following,getFollowerCount:()=>following?3:2,getFollowingCount:()=>1,
   getFollowers:()=>[viewer],getFollowing:()=>[viewer],hasLiked:()=>false,getLikeCount:()=>0,
   commitSocialSnapshot:(social,_userId,notify=true)=>{following=social.active;if(notify)render();},
+  hydrateServerPlatform:()=>{},
 }});
-mock.module(new URL("../serverPlatform.js?v=4.24.1.brand1",pages),{exports:{updateSocialPreference:async(kind,targetId,active)=>{calls.push({kind,targetId,active});return request(kind,targetId,active);}}});
+mock.module(new URL("../serverPlatform.js?v=4.24.1.brand1",pages),{exports:{serverRequest:()=>{},updateSocialPreference:async(kind,targetId,active)=>{calls.push({kind,targetId,active});return request(kind,targetId,active);}}});
 mock.module(new URL("../lib/router.js",pages),{exports:{navigate:path=>{destination=path;setUrl(path);render();}}});
 mock.module(new URL("../lib/publicExperience.js?v=4.24.1.brand1",pages),{exports:{isPublicExperience:()=>true}});
 mock.module(new URL("../lib/conversationShare.js",pages),{exports:{conversationShareStatusHtml:"",conversationShareButton:()=>"",shareConversation(){}}});
@@ -62,12 +63,19 @@ test("Following has one stable visible label and an explicit accessible Unfollow
 });
 test("guest compact Follow preserves exact profile/tab sign-in context without a mutation control",()=>{
   authenticated=false;setUrl("/user/fictionalplayer?tab=followers");render();const html=outlet.innerHTML;
+  assert.match(html, /href="\/safety\?profile=fictionalplayer">Report profile<\/a>/);
   assert.match(html,/<a class="follow-action follow-action--profile" data-link href="\/sign-in\?next=public-profile&amp;profile=fictionalplayer&amp;tab=followers" aria-label="Sign in to follow Fictional Player">Follow<\/a>/);
   assert.doesNotMatch(html,/data-follow-user|public-profile-actions/);assert.equal(calls.length,0);
 });
 test("own profile keeps one Manage link and no Follow while full names remain escaped and complete",()=>{
   viewer=profile;render();assert.match(outlet.innerHTML,/class="public-profile-actions"><a class="btn btn-ghost" data-link href="\/profile">Manage my profile/);assert.doesNotMatch(outlet.innerHTML,/follow-action|data-follow-user/);
   viewer=state.profiles[0];profile.displayName='A Very Long Fictional <Player> Name';render();assert.match(outlet.innerHTML,/<h1>A Very Long Fictional &lt;Player&gt; Name<\/h1>/);
+});
+test("own published posts offer management only to their signed-in author",()=>{
+  state.posts[0].publicationId="fictional-publication";
+  render();assert.doesNotMatch(outlet.innerHTML,/data-action="post-actions"/);
+  viewer=profile;render();assert.match(outlet.innerHTML,/data-action="post-actions" data-id="p1"/);
+  authenticated=false;render();assert.doesNotMatch(outlet.innerHTML,/data-action="post-actions"/);
 });
 test("successful compact Follow keeps the logical control focused after remount and updates counts",async()=>{
   const original=outlet.root.follow;click(original);await settle();flush();

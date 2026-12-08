@@ -233,6 +233,31 @@ async function reopen() {
   outlet=new Outlet(); root=outlet.root; await renderCreate(outlet);
 }
 
+test("optional photo description survives reopening and publishing opens its exact post", async () => {
+  write("A fictional photo caption.");
+  await choose(photo({name:"private-device-name.png"}));
+  const description = root.querySelector("[data-photo-description]");
+  description.value = " A tennis ball near the white service line. ";
+  await description.fire("input");
+  await reopen();
+  assert.match(root.querySelector("[data-photo-description]").value, /tennis ball/);
+  saved = {ok:true, post:{id:"published-fixture"}};
+  moderate = async options => options.onPublish(options.text);
+  await action().fire("click");
+  assert.equal(calls.at(-1).imageAlt, "A tennis ball near the white service line.");
+  assert.equal(destination, "/feed?post=published-fixture");
+});
+
+test("a new attachment uses generic alt text until the author describes it", async () => {
+  await choose(photo());
+  root.querySelector("[data-photo-description]").value = "The old image";
+  await root.querySelector("[data-photo-description]").fire("input");
+  await choose(photo({name:"private-device-replacement.png"}));
+  await action().fire("click");
+  assert.equal(calls.at(-1).imageAlt, "Photo attached to this post");
+  assert.equal(root.querySelector("[data-photo-description]").value, "");
+});
+
 test("sample and uploaded photos have one visible current preview and explicit removal", async () => {
   write("A caption stays through photo changes.");
   await root.sample.fire("click");

@@ -47,8 +47,8 @@ export function combineMediaEvidence(evidence = {}, caption = "", context = {}) 
     };
   }
   const source = decision === serverMediaDecision ? "server media policy" : decision === visualDecision ? "visual classification" : decision === strongestRegion ? "an embedded text region" : decision === embeddedTextDecision ? "embedded text" : decision === captionDecision ? "caption" : "caption and embedded text together";
-  const checks = ["file signature", "local OCR", "caption context", "combined text policy"];
-  if (evidence.visualClassifier?.status === "active") checks.push("active on-device visual classification");
+  const checks = ["file signature", "embedded text recognition", "caption context", "combined text policy"];
+  if (evidence.visualClassifier?.status === "active") checks.push("active server visual classification");
   if (evidence.visualClassifier?.status === "not_configured") checks.push("visual classifier not supplied by this fixture");
   if (evidence.manipulationDetector?.status === "not_configured") checks.push("forensic model unavailable in preview");
   return {
@@ -74,7 +74,7 @@ export function combineMediaEvidence(evidence = {}, caption = "", context = {}) 
     sha256:evidence.sha256 || null,
     media:evidence.media || null,
     productionBoundary:evidence.visualClassifier?.status === "active"
-      ? "On-device OCR and general visual classification are active. A dedicated identity-hate/symbol model, known-harm hashing and forensic manipulation model are still required for production."
+      ? "The server ran the configured visual check and attempted to read text in the image. Dedicated symbol and forensic checks are limited."
       : "The upload was not declared visually safe because active visual classification evidence was unavailable.",
   };
 }

@@ -1,7 +1,7 @@
 // assets/js/app.js — application shell & bootstrap.
 
 import {
-  useCurrentUser, subscribe, isServerAuthenticated,
+  useCurrentUser, subscribe, isServerAuthenticated, applyServerRemovals, getState,
 } from "./store.js?v=4.24.1.brand1";
 import {
   startRouter, registerRoute, registerPatternRoute, setNotFound, setOutlet, render, current, navigate, onRouteChange,
@@ -22,6 +22,7 @@ import { renderEventCommand } from "./pages/eventCommand.js?v=4.24.1.brand1";
 import { renderSafetyIntelligence } from "./pages/safetyIntelligence.js?v=4.24.1.brand1";
 import { renderEventSafetyTwin } from "./pages/eventSafetyTwin.js?v=4.24.1.brand1";
 import { renderAbout } from "./pages/about.js?v=4.24.1.journeys2";
+import { renderSafety } from "./pages/safety.js";
 import { renderPublicProfile } from "./pages/publicProfile.js?v=4.24.1.journeys1";
 import { renderDemoLab } from "./pages/demoLab.js?v=4.24.1.brand1";
 import { renderHateStressTest } from "./pages/hateStressTest.js?v=4.24.1.brand1";
@@ -32,11 +33,12 @@ import { renderRecoverAccount } from "./pages/recoverAccount.js";
 import { renderLiveMatchRoom } from "./pages/liveMatchRoom.js?v=4.24.1.brand1";
 import { renderAudienceArena, renderArenaAthlete, renderArenaControl, closeMatchdayView } from "./pages/audienceArena.js?v=4.24.1.brand1";
 import { renderTournamentOperations } from "./pages/tournamentOperations.js?v=4.24.1.brand1";
-import { bootstrapServerPlatform, logoutServerSession } from "./serverPlatform.js?v=4.24.1.brand1";
+import { bootstrapServerPlatform, logoutServerSession, serverRequest } from "./serverPlatform.js?v=4.24.1.brand1";
 import { getAudiencePreset, isPresenterLocked, setPresenterLocked } from "./lib/demoMode.js?v=4.24.1.brand1";
 import { escapeHtml } from "./lib/util.js";
 import { toast } from "./lib/ui.js";
 import { refreshNotificationBadge, startNotificationBadge } from "./lib/notificationBadge.js";
+import { refreshRemovedContent, startFeedRemovals } from "./lib/feedRemovals.js";
 import {
   isPublicExperience, isModeratorSession,
 } from "./lib/publicExperience.js?v=4.24.1.brand1";
@@ -110,6 +112,7 @@ function buildTopbar() {
     </header>
     <nav class="mobile-nav product-mobile-nav" aria-label="Mobile navigation">${PRODUCT_NAV.map((item) => productLink(item, true)).join("")}</nav>
     <main id="outlet" class="shell-main" tabindex="-1"></main>
+    <footer class="product-safety-footer"><a data-link href="/safety">Safety and support</a></footer>
   `;
 }
 
@@ -189,6 +192,7 @@ registerRoute("/athlete-shield", presenterOnly(renderEventSafetyTwin));
 registerRoute("/arena-control", presenterOnly(renderArenaControl));
 registerRoute("/athlete", presenterOnly(renderAthlete));
 registerRoute("/about", renderAbout);
+registerRoute("/safety", renderSafety);
 registerRoute("/demo-lab", presenterOnly(renderDemoLab));
 registerRoute("/media-lab", presenterOnly(renderMediaLab));
 registerRoute("/hate-stress-test", presenterOnly(renderHateStressTest));
@@ -231,6 +235,12 @@ async function boot() {
   mountShell();
   startRouter(document.getElementById("outlet"));
   startNotificationBadge();
+  startFeedRemovals({
+    getContent:getState,
+    request:(path, signal) => serverRequest(path, {signal}),
+    apply:applyServerRemovals,
+    onChange:change => refreshRemovedContent(change, render),
+  });
 }
 boot();
 

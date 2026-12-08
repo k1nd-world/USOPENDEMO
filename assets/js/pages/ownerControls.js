@@ -80,7 +80,8 @@ export function renderOwnerControls(outlet, mountWorkflows) {
       : "Enter your Owner password to unlock the private tools. Your personal profile stays signed in.";
     if (!open) { unmount(); return; }
     if (!mounted) {
-      workflows.innerHTML = `<section class="adm-section" data-profile-invitations></section>
+      workflows.innerHTML = `<section class="adm-section" data-safety-inbox></section>
+        <section class="adm-section" data-profile-invitations></section>
         <section class="adm-section" data-account-recovery-issue></section>
         <section class="adm-section" data-avatar-review></section>
         <section class="adm-section" data-post-submissions-review></section>

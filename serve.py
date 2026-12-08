@@ -5,6 +5,7 @@ from pathlib import Path
 import hashlib
 import hmac
 import io
+import ipaddress
 import json
 import os
 import platform
@@ -28,6 +29,7 @@ from tournament_operations import TournamentOperations
 from platform_store import PlatformStore
 from member_notifications import MemberNotifications
 from member_safety import MemberSafetyStore
+from safety_intake import DuplicateSafetyIntake, SafetyIntake, SafetyIntakeLimited
 from moderator_access import staff_password_required
 from owner_access import OwnerAccess
 from account_recovery import AccountRecovery, RecoveryInvalid, RecoveryPasswordInvalid, RecoveryRateLimited
@@ -35,6 +37,7 @@ from pilot_participation import pilot_participation_config
 from photo_resize import HEIC_TYPES, MAX_HEIC_BYTES, PhotoResizeError, prepare_heic_photo
 from post_attachment import MAX_IMAGE_BYTES, POST_JSON_LIMIT, validate_image_bytes, validate_post_attachment
 from post_link_removal import PostLinkRemoval
+from post_management import PostConflict, PostManagement
 from profile_avatar import (AVATAR_INPUT_TYPES, MAX_AVATAR_INPUT_BYTES, AvatarDecoderUnavailable,
                             AvatarReviewChanged, normalize_avatar, normalize_signup_avatar)
 from social_store import SocialStore
@@ -52,6 +55,7 @@ from universal_safety import (
 )
 from adversarial_lab import AdversarialLab
 from visual_safety import VisualSafetyEnsemble
+from hosted_media import analyze_hosted_media, hosted_media_status
 
 os.chdir(ROOT)
 POLICY = PolicyEngine()
@@ -61,8 +65,10 @@ OWNER_ACCESS = OwnerAccess(PLATFORM)
 ACCOUNT_RECOVERY = AccountRecovery(PLATFORM, OWNER_ACCESS)
 POST_LINK_REMOVAL = PostLinkRemoval(PLATFORM)
 SOCIAL = SocialStore(PLATFORM)
+POST_MANAGEMENT = PostManagement(PLATFORM)
 NOTIFICATIONS = MemberNotifications(PLATFORM)
 MEMBER_SAFETY = MemberSafetyStore(PLATFORM, EVIDENCE)
+SAFETY_INTAKE = SafetyIntake(PLATFORM, EVIDENCE)
 SUBMISSIONS = SubmissionStore(PLATFORM, EVIDENCE)
 CONTEXT = ContextualAdapter()
 SAFETY = UniversalSafetyEngine(POLICY, CONTEXT)
@@ -81,10 +87,12 @@ TOURNAMENT = TournamentOperations(EVIDENCE, AUDIENCE_ARENA, STARTUP_GATE, ROOT)
 JSON_LIMIT = 512 * 1024
 SIGNUP_JSON_LIMIT = ((MAX_AVATAR_INPUT_BYTES + 2) // 3) * 4 + 8 * 1024
 PHOTO_PREPARATION_SLOT = Lock()
+HOSTED_MEDIA_ENABLED = platform.system() == "Linux" or bool(os.environ.get("K1ND_MEDIA_MODEL_DIR"))
 COOKIE_NAME = "k1nd_session"
 ARENA_COOKIE_NAME = "k1nd_arena_session"
-APP_MODULE_PREFIX = "/assets/december-2026-r25/js/"
+APP_MODULE_PREFIX = "/assets/december-2026-r26/js/"
 PREVIOUS_APP_MODULE_PREFIXES = (
+    "/assets/december-2026-r25/js/",
     "/assets/december-2026-r24/js/",
     "/assets/december-2026-r23/js/",
     "/assets/december-2026-r22/js/",
@@ -257,7 +265,8 @@ class SPAHandler(SimpleHTTPRequestHandler):
             return session
         path = self.path.split("?", 1)[0]
         if path in {"/api/profile/invitations", "/api/profile/avatars/review", "/api/submissions/review", "/api/submissions/resolve",
-                    "/api/appeals/review", "/api/appeals/adjudicate", "/api/reports/review", "/api/reports/resolve"}:
+                    "/api/appeals/review", "/api/appeals/adjudicate", "/api/reports/review", "/api/reports/resolve",
+                    "/api/safety/inbox", "/api/safety/resolve"}:
             if OWNER_ACCESS.status(session)["unlocked"]:
                 # Legacy queue stores check a moderator role, but actions are
                 # attributed to the real owner and the profile stays personal.
@@ -314,6 +323,8 @@ class SPAHandler(SimpleHTTPRequestHandler):
                     status = OWNER_ACCESS.lock(session)
                 return self.send_json(200, {"ok": True, "ownerAccess": status})
             if clean == "/api/posts/remove-links": return self.handle_remove_post_links()
+            if clean in {"/api/posts/edit", "/api/posts/remove"}:
+                return self.handle_post_management(remove=clean.endswith("/remove"))
             if clean == "/api/profile/invitations":
                 admin = self.require_admin(csrf=True)["user"]
                 return self.send_json(201, {"ok": True, **PLATFORM.issue_profile_invitation(admin, self.read_json())})
@@ -329,6 +340,33 @@ class SPAHandler(SimpleHTTPRequestHandler):
             if clean == "/api/submissions/resolve": return self.handle_submission_resolution()
             if clean == "/api/appeals": return self.handle_appeal()
             if clean == "/api/appeals/adjudicate": return self.handle_adjudication()
+            if clean in {"/api/safety/submit", "/api/safety/status"}:
+                self.close_connection = True
+                if (self.headers.get("X-K1ND-Safety-Form") != "public"
+                        or self.headers.get("Sec-Fetch-Site", "same-origin") != "same-origin"):
+                    raise Forbidden("Open Safety and support on this site.")
+                payload = self.read_json(limit=16 * 1024)
+                if clean.endswith("/submit"):
+                    requester = self.client_address[0]
+                    if TRUST_PROXY_HEADERS:
+                        edge = self.headers.get("CF-Connecting-IP", "").strip()
+                        forwarded = self.headers.get("X-Forwarded-For", "").rsplit(",", 1)[-1].strip()
+                        for candidate in (edge, forwarded):
+                            try:
+                                requester = str(ipaddress.ip_address(candidate))
+                                break
+                            except ValueError:
+                                continue
+                    result, created = SAFETY_INTAKE.submit(payload, requester)
+                    return self.send_json(201 if created else 200, {"ok": True, "request": result})
+                if not isinstance(payload, dict):
+                    raise ValueError("Enter your full private reference.")
+                result = SAFETY_INTAKE.status(payload.get("reference"))
+                return self.send_json(200, {"ok": True, "request": result})
+            if clean == "/api/safety/resolve":
+                admin = self.require_admin(csrf=True)["user"]
+                result = SAFETY_INTAKE.resolve(admin, self.read_json(limit=4096), SAFETY.classify)
+                return self.send_json(200, {"ok": True, "request": result})
             if clean == "/api/reports":
                 user = self.require_session()["user"]
                 result = MEMBER_SAFETY.submit_report(user, self.read_json())
@@ -377,6 +415,10 @@ class SPAHandler(SimpleHTTPRequestHandler):
             return self.send_json(403, {"ok": False, "error": str(error)})
         except ArenaRateLimited as error:
             return self.send_json(429, {"ok": False, "error": str(error), "retryAfter": error.retry_after}, {"Retry-After": str(error.retry_after)})
+        except SafetyIntakeLimited as error:
+            return self.send_json(429, {"ok": False, "error": str(error)})
+        except DuplicateSafetyIntake as error:
+            return self.send_json(409, {"ok": False, "error": str(error)})
         except RecoveryRateLimited as error:
             return self.send_json(429, {"ok": False, "error": str(error), "code": "recovery_rate_limited", "retryAfter": error.retry_after}, {"Retry-After": str(error.retry_after)})
         except RecoveryInvalid as error:
@@ -522,6 +564,30 @@ class SPAHandler(SimpleHTTPRequestHandler):
                         or public_posting_block(text) or SAFETY.classify(text)["outcome"] != "clean")
 
         result = POST_LINK_REMOVAL.remove_for_author(user, payload["postId"], payload["domain"], accept_caption)
+        return self.send_json(200, {"ok": True, **result})
+
+    def handle_post_management(self, *, remove):
+        self.close_connection = True
+        actor = self.require_session(csrf=True)["user"]["id"]
+        data = self.read_json(limit=1024 if remove else 64 * 1024)
+
+        def classify(text):
+            result = SAFETY.classify(text)
+            if is_demo_betting_disclosure(text):
+                return {**result, "outcome": "block", "category": "gambling_disclosure", "reason": DEMO_BETTING_REASON,
+                        "matchedRuleIds": [*result["matchedRuleIds"], DEMO_BETTING_CORRECTION],
+                        "policyVersion": DEMO_BETTING_CORRECTION}
+            return result
+
+        try:
+            if remove:
+                result = POST_MANAGEMENT.remove(actor, data)
+                return self.send_json(200, {"ok": True, **result, "social": SOCIAL.snapshot(actor)})
+            result, rejected = POST_MANAGEMENT.edit(actor, data, classify, preview_for)
+        except PostConflict as error:
+            return self.send_json(409, {"ok": False, "code": "post_conflict", "error": str(error)})
+        if rejected:
+            return self.send_json(422, {"ok": False, "code": "post_revision_requires_edit", **rejected})
         return self.send_json(200, {"ok": True, **result})
 
     def handle_logout(self):
@@ -695,6 +761,7 @@ class SPAHandler(SimpleHTTPRequestHandler):
         return self.send_binary(200, jpeg, "image/jpeg")
 
     def handle_media(self):
+        self.close_connection = True
         session = self.require_session(csrf=True)
         if session["user"].get("role") == "observer" and not session["user"].get("canPost"):
             raise Forbidden("Only verified participants can submit media.")
@@ -706,19 +773,32 @@ class SPAHandler(SimpleHTTPRequestHandler):
         if length <= 0 or length > MAX_IMAGE_BYTES:
             self.close_connection = True
             return self.send_json(413, {"ok": False, "error": "Choose an image up to 1.5 MB."})
-        data = self.rfile.read(length)
-        content_type = validate_image_bytes(data, content_type)
+        if not PHOTO_PREPARATION_SLOT.acquire(blocking=False):
+            return self.send_json(503, {"ok": False, "error": "Photo checking is busy. Try again in a moment."},
+                                  {"Retry-After": "2"})
+        try:
+            data = bytes(self.read_photo_bytes(length))
+            content_type = validate_image_bytes(data, content_type)
+            return self.scan_media(data, content_type, session)
+        except TimeoutError:
+            return self.send_json(408, {"ok": False, "error": "The upload took too long. Try Publish again."})
+        finally:
+            PHOTO_PREPARATION_SLOT.release()
+
+    def scan_media(self, data, content_type, session):
         suffixes = {"image/jpeg": ".jpg", "image/png": ".png", "image/webp": ".webp", "image/gif": ".gif"}
         suffix = suffixes.get(content_type.split(";", 1)[0], ".img")
         temp_path = None
         try:
-            with tempfile.NamedTemporaryFile(prefix="k1nd-media-", suffix=suffix, delete=False) as handle:
-                handle.write(data)
-                temp_path = handle.name
             analysis = {"ok": False, "engine": "unavailable", "text": "", "confidence": 0, "observations": [], "classifications": [], "visualOk": False}
             script = ROOT / "assets" / "server" / "media_ocr.swift"
             binary = ROOT / "assets" / "server" / "media_ocr"
-            if platform.system() == "Darwin" and Path("/usr/bin/swift").exists() and script.exists():
+            if HOSTED_MEDIA_ENABLED:
+                analysis = analyze_hosted_media(data)
+            elif platform.system() == "Darwin" and Path("/usr/bin/swift").exists() and script.exists():
+                with tempfile.NamedTemporaryFile(prefix="k1nd-media-", suffix=suffix, delete=False) as handle:
+                    handle.write(data)
+                    temp_path = handle.name
                 use_binary = binary.exists() and platform.machine().lower() in {"arm64", "aarch64"}
                 command = [str(binary), temp_path] if use_binary else ["/usr/bin/swift", str(script), temp_path]
                 try:
@@ -729,29 +809,30 @@ class SPAHandler(SimpleHTTPRequestHandler):
                     analysis = {**analysis, "error": f"Vision analysis unavailable: {type(error).__name__}"}
             sha256 = hashlib.sha256(data).hexdigest()
             classifications = analysis.get("classifications", [])
-            visual = VISUAL.assess(sha256, classifications, bool(analysis.get("visualOk")))
-            text_decisions = [POLICY.classify(analysis.get("text", ""))]
-            text_decisions.extend(POLICY.classify(item.get("text", "")) for item in analysis.get("observations", []))
+            provider = analysis.get("visualProvider", "Apple Vision general classifier")
+            visual = VISUAL.assess(sha256, classifications, bool(analysis.get("visualOk")), provider=provider)
+            text_decisions = [SAFETY.classify(analysis.get("text", ""))]
+            text_decisions.extend(SAFETY.classify(item.get("text", "")) for item in analysis.get("observations", []))
             text_outcome = strongest_outcome(*(item["outcome"] for item in text_decisions))
-            ocr_outcome = text_outcome if analysis.get("ok") else "review"
+            ocr_outcome = strongest_outcome(text_outcome, "review") if not analysis.get("ok") or analysis.get("ocrNeedsReview") else text_outcome
             server_outcome = strongest_outcome(ocr_outcome, visual["outcome"])
             if server_outcome == "block": server_reason = "Server media evidence contains a hard-block safety signal"
-            elif server_outcome == "review": server_reason = "Server media evidence requires enhanced review"
+            elif server_outcome in {"warning", "review"}: server_reason = "Automated checks flagged the image or embedded text"
             else: server_reason = "OCR and the configured visual ensemble found no enforceable signal"
             visual_status = "active" if analysis.get("visualOk") else "unavailable"
             EVIDENCE.record_media({
                 "sha256": sha256, "bytes": len(data), "width": analysis.get("width"), "height": analysis.get("height"),
                 "ocrTextHash": hashlib.sha256(str(analysis.get("text", "")).encode("utf-8")).hexdigest(),
                 "ocrConfidence": analysis.get("confidence", 0), "ocrStatus": "active" if analysis.get("ok") else "unavailable",
-                "visualProvider": "K1ND visual provider ensemble", "visualStatus": visual_status,
+                "visualProvider": provider, "visualStatus": visual_status,
                 "classifications": classifications, "safetySignals": visual["signals"], "serverOutcome": server_outcome, "serverReason": server_reason,
             })
             return self.send_json(200, {
-                "ok": True, "privacy": "processed locally; temporary image deleted after analysis", "sha256": sha256,
+                "ok": True, "privacy": "processed on the K1ND.WORLD server", "sha256": sha256,
                 "authenticatedUserId": session["user"]["id"],
                 "media": {"contentType": content_type.split(";", 1)[0], "bytes": len(data), "width": analysis.get("width"), "height": analysis.get("height")},
                 "ocr": {key: analysis.get(key) for key in ["ok", "engine", "text", "confidence", "observations", "width", "height", "error"] if analysis.get(key) is not None},
-                "visualClassifier": {"status": visual_status, "provider": "K1ND visual provider ensemble", "modelType": "provider ensemble with explicit capability states", "classifications": classifications, "safetySignals": visual["signals"], "providers": visual["providers"]},
+                "visualClassifier": {"status": visual_status, "provider": provider, "modelType": "provider ensemble with explicit capability states", "classifications": classifications, "safetySignals": visual["signals"], "providers": visual["providers"]},
                 "serverMediaDecision": {"outcome": server_outcome, "reason": server_reason, "policyVersion": POLICY.version, "durable": True},
                 "manipulationSignals": [], "manipulationDetector": {"status": "not_configured", "reason": "No production forensic manipulation model is bundled"},
             })
@@ -1095,6 +1176,11 @@ class SPAHandler(SimpleHTTPRequestHandler):
         clean = parsed.path
         query = parse_qs(parsed.query)
         try:
+            if clean == "/api/media/status":
+                active = hosted_media_status() if HOSTED_MEDIA_ENABLED else None
+                return self.send_json(200, {"ok": True, "mode": "hosted" if HOSTED_MEDIA_ENABLED else "local",
+                                            "ocr": active["ocr"] if active else None,
+                                            "visual": active["visual"] if active else None})
             if clean == "/api/health":
                 return self.send_json(200, {"ok": True, "version": "4.24.1", "policyVersion": SAFETY.version, "baselinePolicyVersion": POLICY.version, "rules": POLICY.source_rule_count, "executablePatterns": POLICY.executable_patterns, "database": EVIDENCE.db_path.name, "auth": "signed-cookie-session", "feedAuthority": "server", "moderationAuthority": "server", "demoBettingCorrection": DEMO_BETTING_CORRECTION, "demoAppearanceAttackRule": DEMO_APPEARANCE_ATTACK_RULE, "safetyIntelligence": "active", "pilotOperations": "active", "eventCommand": "active_demo", "eventSafetyTwin": "active_simulation", "publicExperience": "session_scoped", "liveMatchRoom": "active_simulation", "liveAudienceArena": "active_local_demo", "tournamentOperations": "active_local_demo", "arenaTransport": "server_sent_events_with_polling_fallback"})
             if clean == "/api/auth/session":
@@ -1103,6 +1189,9 @@ class SPAHandler(SimpleHTTPRequestHandler):
             if clean == "/api/owner/status":
                 session = self.require_session(csrf=False)
                 return self.send_json(200, {"ok": True, "ownerAccess": OWNER_ACCESS.status(session)})
+            if clean == "/api/safety/inbox":
+                admin = self.require_admin()["user"]
+                return self.send_json(200, {"ok": True, "rows": SAFETY_INTAKE.inbox(admin)})
             if clean in {"/api/notifications", "/api/notifications/unread"}:
                 recipient = self.require_session(csrf=False)["user"]["id"]
                 if clean.endswith("/unread"):
@@ -1128,6 +1217,24 @@ class SPAHandler(SimpleHTTPRequestHandler):
                     raise ValueError("Choose a valid feed update position.")
                 following_user = self.require_session(csrf=False)["user"]["id"] if view == "following" else None
                 return self.send_json(200, {"ok": True, **PLATFORM.feed_updates(after, following_user)})
+            if clean == "/api/feed/removals":
+                posts, comments = query.get("post", []), query.get("comment", [])
+                if len(parsed.query) > 5000 or len(posts) + len(comments) > 64 or any(
+                    not re.fullmatch(r"[A-Za-z0-9_.-]{1,160}", value) for value in (*posts, *comments)
+                ):
+                    raise ValueError("Choose up to 64 post or comment identifiers.")
+                result = {"ok": True, "postIds": [], "commentIds": []}
+                with PLATFORM.connect() as db:
+                    for table, ids, field in (
+                        ("platform_posts", posts, "postIds"), ("platform_comments", comments, "commentIds"),
+                    ):
+                        if ids:
+                            placeholders = ",".join("?" for _ in ids)
+                            result[field] = [row[0] for row in db.execute(
+                                f"SELECT content_id FROM {table} WHERE moderation_status='removed' "
+                                f"AND content_id IN ({placeholders})", ids,
+                            )]
+                return self.send_json(200, result)
             if clean == "/api/profile/invitations":
                 admin = self.require_admin()["user"]
                 return self.send_json(200, {"ok": True, "invitations": PLATFORM.recent_profile_invitations(admin)})
@@ -1238,6 +1345,8 @@ class SPAHandler(SimpleHTTPRequestHandler):
 
 
 if __name__ == "__main__":
+    if HOSTED_MEDIA_ENABLED and SECURE_COOKIES and not all(hosted_media_status().values()):
+        raise RuntimeError("Hosted image moderation failed its startup check")
     port = int(os.environ.get("PORT", "8000"))
     host = os.environ.get("K1ND_HOST", "127.0.0.1")
     display_host = "localhost" if host == "127.0.0.1" else host

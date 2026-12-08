@@ -13,11 +13,13 @@ import { prepareUploadedPhoto, bindPhotoEvidence, PhotoAttachmentError } from ".
 import { POST_PHOTO_ACCEPT, resizeSelectedPhoto } from "../lib/photoResize.js";
 import { attachMentionSuggestions } from "../lib/mentions.js";
 import { PERSONAL_PILOT_ACCESS, personalPilotHref } from "../lib/personalParticipation.js";
+import { conversationHref } from "../lib/conversation.js";
 
 let postDraft = "";
 let postPhoto = null;
 let postSport = "tennis";
 let uploadedMedia = null;
+let photoDescription = "";
 let uploadError = "";
 let postError = "";
 let postDraftInvalid = false;
@@ -55,7 +57,7 @@ function ownerMatches(owner = draftOwner) {
   return !!owner && isServerAuthenticated() && useCurrentUser().id === owner.id;
 }
 function draftSnapshot() {
-  return { text:postDraft, sport:postSport, photoKey:postPhoto, upload:uploadedMedia ? {
+  return { text:postDraft, sport:postSport, photoKey:postPhoto, photoDescription, upload:uploadedMedia ? {
     dataUrl:uploadedMedia.dataUrl, name:uploadedMedia.name, type:uploadedMedia.type || uploadedMedia.file?.type,
     size:uploadedMedia.size ?? uploadedMedia.file?.size, file:uploadedMedia.file,
   } : null };
@@ -96,7 +98,7 @@ async function persistDraft(root, freshRevision = true) {
   draftStatus = result.status || (result.ok ? "saved" : "unavailable"); syncDraftStatus(composerView?.root || root);
 }
 function resetDraftMemory() {
-  postDraft = ""; postPhoto = null; postSport = "tennis"; uploadedMedia = null;
+  postDraft = ""; postPhoto = null; postSport = "tennis"; uploadedMedia = null; photoDescription = "";
   uploadError = ""; postError = ""; postDraftInvalid = false;
   stopPreparingPhoto();
 }
@@ -113,6 +115,7 @@ function installLoadedDraft(loaded) {
   postPhoto = PHOTO_KEYS.includes(restored.photoKey) ? restored.photoKey : null;
   uploadedMedia = restored.upload || null;
   if (uploadedMedia) postPhoto = null;
+  photoDescription = (uploadedMedia || postPhoto) && typeof restored.photoDescription === "string" ? restored.photoDescription : "";
   draftRevision = loaded.revision || null;
   draftStatus = loaded.ok === false && !loaded.draft ? "load-unavailable"
     : loaded.status === "saved" ? loaded.draft ? "restored" : "empty" : loaded.status || "empty";
@@ -247,6 +250,11 @@ function fullComposer(user) {
         <p class="composer-photo-read" data-photo-read-status role="status" aria-live="polite" ${pendingPhoto ? "" : "hidden"}>${pendingPhoto ? PREPARING_PHOTO : ""}</p>
         <p class="action-error" id="post-upload-error" data-upload-error role="alert" aria-atomic="true" ${uploadError ? "" : "hidden"}>${escapeHtml(uploadError)}</p>
         <div class="composer-upload-preview" data-upload-preview>${uploadPreviewHtml()}</div>
+        <label class="field composer-photo-description" data-photo-description-panel ${uploadedMedia || postPhoto ? "" : "hidden"}>
+          <span>Photo description <small>(optional)</small></span>
+          <textarea rows="2" maxlength="300" aria-describedby="post-photo-description-help" data-photo-description>${escapeHtml(photoDescription)}</textarea>
+          <small id="post-photo-description-help">Describe the photo for people who use a screen reader.</small>
+        </label>
       </div>
       <div class="composer-foot">
         <span class="hint">${sealSvg(13)} Checked before it appears in the feed.</span>
@@ -310,6 +318,10 @@ function attachComposer(root, user) {
   const sportSel = root.querySelector("[data-post-sport]");
   const uploadInput = root.querySelector("[data-photo-upload]");
   const uploadPreview = root.querySelector("[data-upload-preview]");
+  root.querySelector("[data-photo-description]")?.addEventListener("input", event => {
+    photoDescription = event.target.value;
+    edited();
+  });
   root.addEventListener("focusin", event => { composerFocus = {ownerId:user.id, node:event.target}; });
 
   function showSelectedPhoto(target = root) {
@@ -319,6 +331,10 @@ function attachComposer(root, user) {
       item.setAttribute("aria-pressed", String(selected));
     });
     target.querySelector("[data-upload-preview]").innerHTML = uploadPreviewHtml();
+    const description = target.querySelector("[data-photo-description]");
+    const panel = target.querySelector("[data-photo-description-panel]");
+    if (description) description.value = photoDescription;
+    if (panel) panel.hidden = !(uploadedMedia || postPhoto);
     syncDraftStatus(target);
   }
   function showDraft() {
@@ -375,6 +391,7 @@ function attachComposer(root, user) {
       stopPreparingPhoto();
       postPhoto = postPhoto === th.dataset.photo ? null : th.dataset.photo;
       uploadedMedia = null;
+      photoDescription = "";
       uploadInput.value = "";
       setUploadError(root); showSelectedPhoto(); edited();
     });
@@ -385,6 +402,7 @@ function attachComposer(root, user) {
     stopPreparingPhoto();
     postPhoto = null;
     uploadedMedia = null;
+    photoDescription = "";
     input.value = "";
     setUploadError(target);
     setPostError(target);
@@ -419,6 +437,7 @@ function attachComposer(root, user) {
       if (!stillPreparing()) return;
       postPhoto = null;
       uploadedMedia = {file, dataUrl, name:original.name, type:file.type, size:file.size};
+      photoDescription = "";
       showSelectedPhoto(activeRoot()); edited();
     } catch (error) {
       if (!stillPreparing()) return;
@@ -462,6 +481,7 @@ function attachComposer(root, user) {
     if (!draftRevision) await persistDraft(root);
     if (!sameOwner()) return;
     const selectedPhoto = postPhoto, selectedSport = postSport, selectedUpload = uploadedMedia;
+    const selectedDescription = photoDescription.trim();
     const selectedRevision = draftRevision;
     const sameDraft = () => sameOwner() && draftRevision === selectedRevision;
     const caption = text.trim() || "📷";
@@ -472,7 +492,8 @@ function attachComposer(root, user) {
       const preparedPhoto = file ? await prepareUploadedPhoto({...selectedUpload, file}) : null;
       const imageAnalysis = preparedPhoto ? bindPhotoEvidence(preparedPhoto, await analyseUploadedMedia(preparedPhoto.file, caption)) : analysePhoto(selectedPhoto, caption);
       const publicationImage = preparedPhoto?.imageUrl || (selectedPhoto ? DEMO_PHOTOS[selectedPhoto] : undefined);
-      const publicationAlt = selectedUpload ? `User uploaded image: ${selectedUpload.name}` : (selectedPhoto ? PHOTO_ALTS[selectedPhoto] : undefined);
+      const publicationAlt = publicationImage
+        ? selectedDescription || (selectedPhoto ? PHOTO_ALTS[selectedPhoto] : "Photo attached to this post") : undefined;
       if (!sameOwner()) return;
       await submitWithModeration({
         user, contentType:"post", text:caption, sport:selectedSport,
@@ -489,7 +510,7 @@ function attachComposer(root, user) {
             photoKey:selectedPhoto, imageAnalysis, intervention:meta.intervention, serverReceipt:meta.serverReceipt,
           });
           if (!saved.ok) { if (sameDraft()) setPostError(activeRoot(), "We couldn’t confirm this post in the feed. Your draft is still here."); return; }
-          completion = completed(selectedRevision, "/feed", "Posted to the feed.");
+          completion = completed(selectedRevision, conversationHref(saved.post?.id), "Posted to the feed.");
           return completion;
         },
         onEditRequest:() => { if (sameOwner() && ta?.isConnected) ta.focus({preventScroll:true}); },

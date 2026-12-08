@@ -30,6 +30,7 @@ import { getAppealReviewQueue, getReportReviewQueue, decideMemberAppeal, resolve
 import { mountInvitationAdmin } from "../lib/invitationAdmin.js";
 import { mountSubmissionReview } from "../lib/submissionReview.js";
 import { mountRecoveryIssuer } from "../lib/recoveryIssuer.js";
+import { mountSafetyInbox } from "../lib/safetyInbox.js";
 
 export function renderAdmin(outlet) {
   const user = useCurrentUser();
@@ -52,12 +53,13 @@ export function renderAdmin(outlet) {
 export function mountMemberReviewTools(outlet, hasAccess) {
   const reviewer = useCurrentUser().id;
   const canReview = () => outlet.isConnected && useCurrentUser().id === reviewer && hasAccess();
+  const safetyCleanup = mountSafetyInbox(outlet.querySelector("[data-safety-inbox]"), canReview);
   const submissionCleanup = mountSubmissionReview(outlet.querySelector("[data-post-submissions-review]"), canReview);
   hydrateAppealQueue(outlet, canReview);
   hydrateReportInbox(outlet, canReview);
   const invitationCleanup = mountInvitationAdmin(outlet.querySelector("[data-profile-invitations]"), canReview);
   const recoveryCleanup = mountRecoveryIssuer(outlet.querySelector("[data-account-recovery-issue]"), canReview);
-  return () => { submissionCleanup(); invitationCleanup(); recoveryCleanup(); };
+  return () => { safetyCleanup(); submissionCleanup(); invitationCleanup(); recoveryCleanup(); };
 }
 
 async function hydrateAppealQueue(outlet, canReview) {
@@ -199,6 +201,7 @@ function paint(outlet) {
         <div class="as"><b>${s.profiles.filter((p) => p.role !== "observer").length}</b><span>Verified members</span></div>
       </div>
 
+      <section class="adm-section" data-safety-inbox></section>
       <div class="adm-section server-evidence-section" data-server-evidence-panel>
         <div class="adm-head"><div><span class="eyebrow">Server-authoritative enforcement</span><h3>Loading signed evidence ledger…</h3></div><span class="badge badge-review">checking</span></div>
       </div>

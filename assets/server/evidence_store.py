@@ -120,18 +120,20 @@ class EvidenceStore:
                 ORDER BY created_at DESC LIMIT ?""", (user_id, target_user_id, limit)).fetchall()
             return [dict(row) for row in rows]
 
-    def record_decision(self, row):
+    def record_decision(self, row, *, db=None):
+        if db is None:
+            with self.lock, self.connect() as connection:
+                return self.record_decision(row, db=connection)
         receipt_id = "rcpt_" + uuid.uuid4().hex
         signed = {"receiptId": receipt_id, "createdAt": now_iso(), **row}
         signed["signature"] = self.sign(signed)
-        with self.lock, self.connect() as db:
-            db.execute("""INSERT INTO decisions
-                (receipt_id,created_at,user_id,content_type,content_hash,text_preview,client_outcome,server_outcome,final_outcome,category,reason,policy_version,matched_rule_ids,media_sha256,target_user_id,signature,status)
-                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""", (
-                receipt_id, signed["createdAt"], row["userId"], row["contentType"], row["contentHash"], row["textPreview"],
-                row["clientOutcome"], row["serverOutcome"], row["finalOutcome"], row["category"], row["reason"], row["policyVersion"],
-                json.dumps(row.get("matchedRuleIds", [])), row.get("mediaSha256"), row.get("targetUserId"), signed["signature"], "enforced",
-            ))
+        db.execute("""INSERT INTO decisions
+            (receipt_id,created_at,user_id,content_type,content_hash,text_preview,client_outcome,server_outcome,final_outcome,category,reason,policy_version,matched_rule_ids,media_sha256,target_user_id,signature,status)
+            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""", (
+            receipt_id, signed["createdAt"], row["userId"], row["contentType"], row["contentHash"], row["textPreview"],
+            row["clientOutcome"], row["serverOutcome"], row["finalOutcome"], row["category"], row["reason"], row["policyVersion"],
+            json.dumps(row.get("matchedRuleIds", [])), row.get("mediaSha256"), row.get("targetUserId"), signed["signature"], "enforced",
+        ))
         return signed
 
     def record_appeal(self, payload):

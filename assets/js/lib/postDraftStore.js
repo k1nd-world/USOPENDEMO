@@ -118,6 +118,7 @@ export async function savePostDraft(owner, snapshot, revision) {
   const photoId = file ? attachmentIds.get(file) || revision : null;
   if (file) attachmentIds.set(file, photoId);
   const draft = {text:snapshot.text, sport:snapshot.sport, photoKey:file ? null : snapshot.photoKey, photoId};
+  if ((photoId || draft.photoKey) && snapshot.photoDescription) draft.photoDescription = snapshot.photoDescription;
   const hasContent = Boolean(draft.text || draft.photoKey || file || draft.sport !== "tennis");
   try {
     return await withStores("readwrite", (drafts, photos, done) => {

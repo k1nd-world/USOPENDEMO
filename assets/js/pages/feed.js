@@ -14,7 +14,7 @@ import { openReportDialog, savedReportFor } from "../lib/reportDialog.js";
 import { openTrustTrail } from "../lib/trustTrail.js?v=4.24.1.brand1";
 import { navigate, render as renderRoute } from "../lib/router.js";
 import { isPublicExperience } from "../lib/publicExperience.js?v=4.24.1.brand1";
-import { conversationRequest, conversationSignInHref, visibleConversationComments } from "../lib/conversation.js";
+import { conversationRequest, conversationSignInHref, safeConversationId, visibleConversationComments } from "../lib/conversation.js";
 import { conversationShareButton, conversationShareStatusHtml, shareConversation } from "../lib/conversationShare.js";
 import { feedWelcomeHtml, attachFeedWelcome } from "../lib/feedWelcome.js";
 import { isPersonalPilotConversation, personalPilotHref } from "../lib/personalParticipation.js";
@@ -22,6 +22,7 @@ import { postDateHtml, showSocialError } from "../lib/socialPresentation.js";
 import { attachMentionSuggestions, renderMentions } from "../lib/mentions.js";
 import { attachPeopleDiscovery, peopleDiscoveryHtml } from "../lib/peopleDiscovery.js";
 import { openPostPhoto, postPhotoHtml } from "../lib/postPhoto.js";
+import { openPostActions, postActionsButton, postActionStatusHtml } from "../lib/postActions.js";
 import { serverRequest, updateSocialPreference } from "../serverPlatform.js?v=4.24.1.brand1";
 import { feedUpdatesHtml, mountFeedUpdates } from "../lib/feedUpdates.js";
 
@@ -225,6 +226,7 @@ function renderFocusedConversation(outlet, request, state, viewer, publicMode) {
   outlet.innerHTML = `
     <div class="feed-wrap ${publicMode ? "product-feed " : ""}conversation-view">
       ${conversationShareStatusHtml}
+      ${postActionStatusHtml}
       <section class="product-timeline" aria-labelledby="conversation-title">
         <header class="conversation-header">
           ${conversationBackLink(request)}
@@ -328,6 +330,7 @@ export function renderFeed(outlet) {
   outlet.innerHTML = `
     <div class="feed-wrap ${publicMode ? "product-feed" : ""}">
       ${conversationShareStatusHtml}
+      ${postActionStatusHtml}
       <section class="product-timeline" aria-labelledby="feed-title">
         <div class="page-head feed-page-head">
           <h1 id="feed-title">The feed<span class="feed-period" aria-hidden="true">.</span></h1>
@@ -434,12 +437,13 @@ function renderPost(p, viewer, s, publicMode, request) {
           <div class="post-time post-metadata">
             <span>@${escapeHtml(a.handle || a.id)}</span>
             ${postDateHtml(p.sampleDisplayAt || p.createdAt)}
+            ${p.editedAt ? "<span>Edited</span>" : ""}
             <span>${escapeHtml(p.sport)}${p.sampleDisplayAt ? " · Sample post" : ""}${isPersonalPilotConversation(p.id) ? " · Pilot conversation" : ""}</span>
             ${authorBadges(a, { hideRole: publicMode })}
           </div>
         </div>
         ${publicMode ? "" : `<button class="trust-icon-btn" data-action="trust" data-type="post" data-id="${p.id}" title="Open K1ND.WORLD Trust Trail">🛡</button>`}
-        ${reportControl(viewer, "post", p.id)}
+        ${postActionsButton(p, viewer) || reportControl(viewer, "post", p.id)}
       </header>
 
       <div class="post-body">${renderMentions(p.content, s.profiles, profilePath)}</div>
@@ -460,7 +464,7 @@ function renderPost(p, viewer, s, publicMode, request) {
       <div class="comments" id="thread-${p.id}" ${openThreads.has(p.id) ? "" : "hidden"}>
         ${focused ? `<h2 class="conversation-comments-heading">Comments</h2>${comments.length ? "" : '<p class="conversation-comments-empty">No comments yet.</p>'}` : ""}
         ${comments.filter((c) => !c.parentId).map((c) => renderComment(c, comments, viewer, publicMode, s.profiles, focused ? request.replyId : null)).join("")}
-        ${commentComposer(p, viewer, publicMode, request)}
+        ${commentComposer(p, viewer, publicMode, request, comments)}
       </div>
     </article>`;
 }
@@ -479,8 +483,17 @@ function memberControl(viewer, label, className, content, attributes, count = ""
     : `<a data-link href="${escapeHtml(signIn)}" ${common}>${content}</a>`;
 }
 
-function reportControl(viewer, type, id) {
-  const reported = viewer && savedReportFor(viewer.id, type, id);
+function reportControl(viewer, type, id, postId = id) {
+  if (!viewer) {
+    const params = new URLSearchParams();
+    if (safeConversationId(postId)) {
+      params.set("post", postId);
+      if (type === "comment" && safeConversationId(id)) params.set("reply", id);
+    }
+    const href = params.size ? `/safety?${params}` : "/safety";
+    return `<a data-link href="${escapeHtml(href)}" class="icon-btn report-control" aria-label="Report ${type}" title="Report ${type}">${flagIcon()}</a>`;
+  }
+  const reported = savedReportFor(viewer.id, type, id);
   return memberControl(viewer, reported ? `Reported ${type}. View saved reason` : "Report " + type,
     "icon-btn report-control" + (reported ? " is-reported" : ""),
     flagIcon() + (reported ? '<span>Reported</span>' : ""),
@@ -523,7 +536,7 @@ function renderComment(c, comments, user, publicMode, profiles, linkedReplyId) {
           </div>
         </div>
         ${publicMode ? "" : `<button class="trust-icon-btn" data-action="trust" data-type="comment" data-id="${c.id}" title="Open K1ND.WORLD Trust Trail">🛡</button>`}
-        ${reportControl(user, "comment", c.id)}
+        ${reportControl(user, "comment", c.id, c.postId)}
       </div>
       ${replies.length ? `<div class="comment-replies">${replies.map((r) => renderReply(r, user, publicMode, comments, profiles, linkedReplyId)).join("")}</div>` : ""}
     </div>`;
@@ -538,7 +551,7 @@ function renderReply(c, user, publicMode, comments, profiles, linkedReplyId) {
       <div class="conversation-share-comment-actions">${replyAction(c, user)}${conversationShareButton(c.postId, c.id)}</div>
     </div>
     ${publicMode ? "" : `<button class="trust-icon-btn" data-action="trust" data-type="comment" data-id="${c.id}" title="Open K1ND.WORLD Trust Trail">🛡</button>`}
-    ${reportControl(user, "comment", c.id)}
+    ${reportControl(user, "comment", c.id, c.postId)}
   </div>${replies.length ? `<div class="comment-replies">${replies.map(reply => renderReply(reply, user, publicMode, comments, profiles, linkedReplyId)).join("")}</div>` : ""}</div>`;
 }
 
@@ -546,22 +559,25 @@ function repeatIcon() {
   return `<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M7 7h10l-2.5-2.5M17 17H7l2.5 2.5M19 7v4M5 17v-4" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
 }
 
-function commentComposer(p, user, publicMode, request) {
+function commentComposer(p, user, publicMode, request, comments) {
   if (!canComment(user, p.id)) {
     if (user?.personalProfile) return `<div class="locked-note">Personal profiles can comment in designated pilot conversations. <a data-link href="${personalPilotHref()}">Find a pilot conversation</a></div>`;
     const signIn = conversationSignInHref(request.postId === p.id ? window.location.search : `?post=${encodeURIComponent(p.id)}`);
     return `<div class="locked-note"><a data-link href="${user ? "/verify" : escapeHtml(signIn)}">${user ? "View verification details" : "Sign in to comment"}</a></div>`;
   }
   const draft = escapeHtml(commentDrafts[p.id] || "");
-  const replyTo = replyTargets[p.id] ? getProfile(replyTargets[p.id].authorId) : null;
-  const envelope = getConversationEnvelope({ postId:p.id, parentId:replyTargets[p.id]?.commentId, currentAuthorId:user.id });
+  const replyTarget = replyTargets[p.id];
+  const replyUnavailable = !!replyTarget && !comments.some(comment => comment.id === replyTarget.commentId);
+  const replyTo = replyTarget && getProfile(replyTarget.authorId);
+  const envelope = getConversationEnvelope({ postId:p.id, parentId:replyTarget?.commentId, currentAuthorId:user.id });
   const contextLabel = replyTo?.isAthlete
     ? `Athlete reply · ${envelope.conversationHistory.length} recent turns assessed`
     : replyTo
       ? `Reply context · ${envelope.conversationHistory.length} recent turns assessed`
       : `Post + conversation context · ${envelope.conversationHistory.length} recent turns assessed`;
   return `
-    ${replyTo ? `<div class="replying-banner"><span>Replying to <b>@${escapeHtml(replyTo.handle || replyTo.id)}</b>${replyTo.isAthlete ? `<em>Player protection active</em>` : ""}</span><button data-action="reply-cancel" data-id="${p.id}" aria-label="Cancel reply">×</button></div>` : ""}
+    ${replyUnavailable ? `<div class="replying-banner"><span>The reply target is unavailable. Your draft is still here.</span><button data-action="reply-cancel" data-id="${p.id}">Keep as comment</button></div>`
+      : replyTo ? `<div class="replying-banner"><span>Replying to <b>@${escapeHtml(replyTo.handle || replyTo.id)}</b>${replyTo.isAthlete ? `<em>Player protection active</em>` : ""}</span><button data-action="reply-cancel" data-id="${p.id}" aria-label="Cancel reply">×</button></div>` : ""}
     <div class="comment-composer">
       <img class="avatar avatar-sm" src="${user.avatarUrl}" alt="">
       <div class="cc-input">
@@ -569,7 +585,7 @@ function commentComposer(p, user, publicMode, request) {
         <p class="form-error" role="alert" data-comment-error data-id="${p.id}" hidden></p>
         <div class="cc-row">
           <span class="cc-hint">${publicMode ? "Checked before it appears" : `🛡 ${escapeHtml(contextLabel)}`}</span>
-          <button class="btn btn-teal btn-sm" data-action="comment" data-id="${p.id}">${replyTo ? "Reply" : "Comment"}</button>
+          <button class="btn btn-teal btn-sm" data-action="comment" data-id="${p.id}"${replyUnavailable ? " disabled" : ""}>${replyTarget ? "Reply" : "Comment"}</button>
         </div>
       </div>
     </div>`;
@@ -627,6 +643,9 @@ function attachHandlers(root, user) {
       btn.setAttribute("aria-expanded", String(show));
       if (show) openThreads.add(id);
       else openThreads.delete(id);
+    } else if (action === "post-actions") {
+      const { from, tab } = conversationRequest(window.location.search);
+      openPostActions(btn, from ? {from, tab} : undefined);
     } else if (action === "follow" || action === "discover-follow" || action === "like") {
       if (action === "discover-follow") discoveryView.open = true;
       updateFeedSocial(root, btn, user, action === "like" ? "like" : "follow", action === "like" ? id : btn.dataset.user);
@@ -689,6 +708,7 @@ async function submitComment(user, postId, root) {
 
   const pendingParentId = replyTargets[postId]?.commentId || null;
   if (!canComment(user, postId, pendingParentId)) return;
+  if (pendingParentId && !visibleConversationComments(getState(), postId).some(comment => comment.id === pendingParentId)) return;
   const moderationContext = getConversationEnvelope({ postId, parentId:pendingParentId, currentAuthorId:user.id });
   const submittedRoute = focusUrl(), submittedNavigation = conversationFocusVersion;
   const sameContext = () => isServerAuthenticated() && useCurrentUser().id === user.id

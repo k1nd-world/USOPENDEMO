@@ -13,6 +13,7 @@ import { conversationShareButton, conversationShareStatusHtml, shareConversation
 import { postDateHtml, profileSocialSignIn, showSocialError } from "../lib/socialPresentation.js";
 import { renderMentions } from "../lib/mentions.js";
 import { openPostPhoto, postPhotoHtml } from "../lib/postPhoto.js";
+import { openPostActions, postActionsButton, postActionStatusHtml } from "../lib/postActions.js";
 import { updateSocialPreference } from "../serverPlatform.js?v=4.24.1.brand1";
 
 const activeTabs = new Map();
@@ -71,6 +72,7 @@ export function renderPublicProfile(outlet, params = {}) {
   outlet.innerHTML = `
     <div class="public-profile-wrap" data-profile-id="${escapeHtml(profile.id)}">
       ${conversationShareStatusHtml}
+      ${postActionStatusHtml}
       <div class="public-profile-cover ${profile.isAthlete ? "athlete-cover-variant" : ""}"></div>
       <section class="public-profile-header">
         <img class="avatar public-profile-avatar" src="${profile.avatarUrl}" alt="">
@@ -92,6 +94,7 @@ export function renderPublicProfile(outlet, params = {}) {
         <div class="public-profile-counts">
           <button class="count-link" data-profile-tab="followers"><b data-follower-count>${fmtCount(getFollowerCount(profile.id))}</b> followers</button>
           <button class="count-link" data-profile-tab="following"><b>${fmtCount(getFollowingCount(profile.id))}</b> following</button>
+          ${ownProfile ? "" : `<a class="profile-report-link" data-link href="/safety?profile=${encodeURIComponent(profile.handle || profile.id)}">Report profile</a>`}
         </div>
       </section>
 
@@ -142,7 +145,10 @@ function renderPosts(posts, viewer, state, profile) {
     const commentCount = visibleConversationComments(state, post.id).length;
     const href = conversationHref(post.id, { from:profile.id, tab:"posts" });
     return `<article class="post profile-post" id="activity-post-${escapeHtml(post.id)}" tabindex="-1">
-      <div class="post-time post-metadata">${postDateHtml(post.sampleDisplayAt || post.createdAt)}<a data-link href="${escapeHtml(href)}" aria-label="View this post and conversation">${escapeHtml(post.sport || "sport")}${post.sampleDisplayAt ? " · Sample post" : ""}</a></div>
+      <header class="profile-post-head">
+        <div class="post-time post-metadata">${postDateHtml(post.sampleDisplayAt || post.createdAt)}${post.editedAt ? "<span>Edited</span>" : ""}<a data-link href="${escapeHtml(href)}" aria-label="View this post and conversation">${escapeHtml(post.sport || "sport")}${post.sampleDisplayAt ? " · Sample post" : ""}</a></div>
+        ${postActionsButton(post, signedIn ? viewer : null)}
+      </header>
       <div class="post-body">${renderMentions(post.content, state.profiles, profilePath)}</div>
       ${postPhotoHtml(post)}
       <div class="post-actions conversation-share-actions">
@@ -221,6 +227,8 @@ function attachProfileHandlers(root, profile, viewer) {
     if (photo) { openPostPhoto(photo); return; }
     const share = event.target.closest('[data-action="share-conversation"]');
     if (share) { shareConversation(share); return; }
+    const actions = event.target.closest('[data-action="post-actions"]');
+    if (actions) { openPostActions(actions, {from:profile.id, tab:"posts"}); return; }
 
     const follow = event.target.closest("[data-follow-user]");
     if (follow) {

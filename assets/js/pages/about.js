@@ -21,6 +21,12 @@ export function renderAbout(outlet) {
         <p><a class="text-link" data-link href="/appeals">Appeal a moderation decision</a></p>
       </section>
       <section>
+        <div class="sec-head"><h2>Reporting and complaints</h2></div>
+        <p>Use the report control near a post or reply, or open Safety and support. You can report illegal content, content that might harm a child, or an intimate image shared without consent. You can also complain about a safety decision, a restriction on your account, your privacy, or how we handled a report.</p>
+        <p>Reports go privately to our safety team. We review the information provided and can restrict or remove harmful content. Save your private reference to see the status and any response. Intimate image reports and related complaints are prioritised.</p>
+        <a class="btn btn-ghost" data-link href="/safety">Report a concern or make a complaint</a>
+      </section>
+      <section>
         <div class="sec-head"><h2>Who can take part?</h2></div>
         <p>Anyone can browse. Invited profiles can follow people, like posts and join designated pilot conversations. Publisher invitations also allow new posts. Verification on supplied preview accounts is simulated.</p>
         <p><a class="text-link" data-link href="/verify">See verification details</a></p>

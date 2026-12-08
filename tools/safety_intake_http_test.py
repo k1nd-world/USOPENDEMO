@@ -1,0 +1,218 @@
+"""Exercise public safety intake and staff takedowns on an isolated loopback app."""
+from datetime import datetime, timedelta, timezone
+import json
+import os
+from pathlib import Path
+import runpy
+import tempfile
+import threading
+import unittest
+from unittest.mock import patch
+from urllib.error import HTTPError
+from urllib.request import Request, urlopen
+from uuid import uuid4
+
+from server_contract_test import Client
+
+
+ROOT = Path(__file__).resolve().parents[1]
+FIXTURE_PASSWORD = "fictional safety moderator password"
+RESPONSE = "We handled your report. Thank you for bringing it to our attention."
+PUBLIC_FIELDS = {"kind", "status", "createdAt", "updatedAt", "reply"}
+
+
+class SafetyIntakeHTTPTest(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory(prefix="k1nd-safety-intake-")
+        self.addCleanup(temp.cleanup)
+        env = patch.dict(os.environ, {"K1ND_DATA_DIR": temp.name, "K1ND_SECURE_COOKIES": "0",
+                                     "K1ND_MODERATOR_PASSWORD": FIXTURE_PASSWORD,
+                                     "K1ND_OWNER_PROFILE_ID": ""})
+        env.start()
+        self.addCleanup(env.stop)
+        self.app = runpy.run_path(str(ROOT / "serve.py"), run_name="safety_intake_http")
+
+        class Handler(self.app["SPAHandler"]):
+            def log_message(self, *_):
+                pass
+
+        http = self.app["ThreadingHTTPServer"](("127.0.0.1", 0), Handler)
+        self.base = f"http://127.0.0.1:{http.server_port}"
+        thread = threading.Thread(target=http.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(http.server_close)
+        self.addCleanup(thread.join)
+        self.addCleanup(http.shutdown)
+        self.guest = Client(self.base)
+        self.staff = Client(self.base)
+        self.assertEqual(self.staff.login("u_admin", FIXTURE_PASSWORD)[0], 200)
+
+    def public_post(self, path, values, *, headers=None):
+        request = Request(self.base + "/api/safety/" + path, json.dumps(values).encode(),
+                          {"Content-Type": "application/json", **({"X-K1ND-Safety-Form": "public"} if headers is None else headers)})
+        try:
+            with urlopen(request, timeout=6) as response:
+                return response.status, json.load(response)
+        except HTTPError as error:
+            return error.code, json.load(error)
+
+    @staticmethod
+    def report(**extra):
+        return {"reference": str(uuid4()), "kind": "illegal", "link": "/feed?post=p1",
+                "details": "This detail belongs only to the fictional safety team.",
+                "contact": "fictional-reporter@example.invalid", **extra}
+
+    def queued_case(self, report):
+        status, data = self.staff.call("/api/safety/inbox")
+        self.assertEqual(status, 200, data)
+        return next(row for row in data["rows"] if row["details"] == report["details"] and row["link"] == report["link"])
+
+    def resolve(self, row, status="remove", reply=RESPONSE):
+        return self.staff.call("/api/safety/resolve", {"id": row["id"], "status": status, "reply": reply})
+
+    def visible(self):
+        status, body = self.guest.call("/api/platform/bootstrap")
+        self.assertEqual(status, 200, body)
+        return ({row["id"] for row in body["posts"]}, {row["id"] for row in body["comments"]})
+
+    def test_guest_submit_retry_and_tracking_keep_private_intake_fields_out_of_the_response(self):
+        report = self.report()
+        self.assertEqual(self.public_post("submit", report, headers={})[0], 403)
+        self.assertEqual(self.public_post("submit", report, headers={"X-K1ND-Safety-Form": "public", "Sec-Fetch-Site": "cross-site"})[0], 403)
+        self.assertEqual(self.public_post("submit", {**report, "reference": "not-a-reference"})[0], 400)
+        self.assertEqual(self.public_post("submit", {**report, "link": "https://fictional.example/feed?post=p1"})[0], 400)
+        self.assertEqual(self.public_post("submit", {**report, "kind": ""})[0], 400)
+
+        report["kind"] = "community-standards"
+        status, accepted = self.public_post("submit", report)
+        self.assertEqual(status, 201, accepted)
+        self.assertEqual(set(accepted["request"]), PUBLIC_FIELDS)
+        self.assertEqual(accepted["request"]["status"], "received")
+        self.assertEqual(self.public_post("submit", report), (200, accepted))
+        self.assertEqual(self.public_post("submit", {**report, "details": "A different fictional report."})[0], 400)
+        self.assertEqual(self.public_post("status", {"reference": report["reference"]}), (200, accepted))
+        self.assertEqual(self.public_post("status", {"reference": str(uuid4())}), (200, {"ok": True, "request": None}))
+        self.assertEqual(self.public_post("status", {"reference": report["reference"]}, headers={})[0], 403)
+        with self.app["PLATFORM"].connect() as db:
+            stored_ref = db.execute("SELECT reference_hash FROM safety_intake").fetchone()[0]
+            self.assertNotEqual(stored_ref, report["reference"])
+            self.assertRegex(stored_ref, r"^[a-f0-9]{64}$")
+
+        self.assertEqual(self.guest.call("/api/safety/inbox")[0], 401)
+        from platform_store import DEMO_PINS
+
+        member = Client(self.base)
+        self.assertEqual(member.login("u_fan", DEMO_PINS["u_fan"])[0], 200)
+        case = self.queued_case(report)
+        self.assertEqual(case["contact"], report["contact"])
+        self.assertEqual(member.call("/api/safety/inbox")[0], 403)
+        data = {"id": case["id"], "status": "reviewing", "reply": RESPONSE}
+        self.assertEqual(self.guest.call("/api/safety/resolve", data)[0], 401)
+        self.assertEqual(member.call("/api/safety/resolve", data)[0], 403)
+        self.assertEqual(self.staff.call("/api/safety/resolve", data, csrf=False)[0], 403)
+        self.assertEqual(self.resolve(case, "reviewing")[0], 200)
+        _, tracking = self.public_post("status", {"reference": report["reference"]})
+        self.assertEqual(set(tracking["request"]), PUBLIC_FIELDS)
+        self.assertEqual((tracking["request"]["status"], tracking["request"]["reply"]), ("reviewing", RESPONSE))
+        for field in ("details", "contact", "link"):
+            self.assertNotIn(report[field], json.dumps(tracking))
+
+    def test_urgent_request_requires_a_private_contact_standing_and_explicit_declaration(self):
+        self.assertEqual(self.public_post("submit", self.report(contact=""))[0], 201)
+        urgent = self.report(kind="intimate-image", details="This is a fictional test of the urgent reporting route.",
+                             standing="depicted", goodFaith=True)
+        for field, value in (("contact", ""), ("standing", "reader"), ("goodFaith", False), ("goodFaith", "true")):
+            with self.subTest(field=field, value=value):
+                self.assertEqual(self.public_post("submit", {**urgent, field: value})[0], 400)
+
+        self.assertEqual(self.public_post("submit", urgent)[0], 201)
+        case = self.queued_case(urgent)
+        self.assertEqual(case["standing"], "depicted")
+        self.assertEqual(datetime.fromisoformat(case["due_at"]) - datetime.fromisoformat(case["created_at"]), timedelta(hours=48))
+        status, data = self.staff.call("/api/safety/inbox")
+        self.assertEqual(status, 200, data)
+        self.assertEqual(data["rows"][0]["id"], case["id"])
+        self.assertIn("p1", self.visible()[0], "Filing the report must not automatically take down the post.")
+
+    @patch("safety_intake.datetime")
+    def test_guest_duplicates_and_bursts_cannot_hide_content_or_block_distinct_reports_upfront(self, clock):
+        clock.now.return_value = datetime(2026, 12, 8, 12, tzinfo=timezone.utc)
+        posts_before, comments_before = self.visible()
+        original = self.report()
+        status, accepted = self.public_post("submit", original)
+        self.assertEqual(status, 201, accepted)
+        for _ in range(5):
+            duplicate = self.report(link="/?post=p1", details=" ".join(original["details"].upper().split()).replace(" ", "  "),
+                                    contact=original["contact"].upper())
+            status, body = self.public_post("submit", duplicate)
+            self.assertEqual(status, 409, body)
+            self.assertEqual(set(body), {"ok", "error"})
+            self.assertNotIn(original["reference"], json.dumps(body))
+            self.assertEqual(self.public_post("status", {"reference": duplicate["reference"]})[1]["request"], None)
+
+        for details, contact in (("Another guest on the same connection saw a separate concern.", original["contact"]),
+                                 (original["details"], "other-fictional-guest@example.invalid")):
+            status, body = self.public_post("submit", self.report(details=details, contact=contact))
+            self.assertEqual(status, 201, body)
+        limited = self.report(details="Yet another fictional case about the same exact target.")
+        self.assertEqual(self.public_post("submit", limited)[0], 429)
+        self.assertEqual(self.public_post("submit", original), (200, accepted))
+        self.assertEqual(self.public_post("submit", self.report(link="/feed?post=p1&reply=c1"))[0], 201)
+        self.assertEqual(self.public_post("submit", self.report(link="/feed?post=p2"))[0], 201)
+
+        for index in range(10):
+            report = self.report(link="/arena", details=f"Fictional concern for the standard connection allowance {index}")
+            self.assertEqual(self.public_post("submit", report)[0], 201)
+        self.assertEqual(self.public_post("submit", self.report(link="/feed?post=p3"))[0], 429)
+        urgent = self.report(kind="intimate-image", standing="depicted", goodFaith=True)
+        self.assertEqual(self.public_post("submit", urgent)[0], 201)
+        self.assertEqual(self.visible(), (posts_before, comments_before))
+        self.assertEqual(self.staff.call("/api/safety/inbox")[1]["rows"][0]["kind"], "intimate-image")
+
+    def test_matchday_concern_can_be_tracked_without_an_ambiguous_room_takedown(self):
+        posts_before, comments_before = self.visible()
+        report = self.report(link="/arena", details="Fictional reaction from the Court 1 conversation, around 14:25.")
+        self.assertEqual(self.public_post("submit", report)[0], 201)
+        case = self.queued_case(report)
+        self.assertFalse(case["canRemove"])
+        self.assertEqual(self.resolve(case)[0], 400)
+        self.assertEqual(self.resolve(case, "reviewing")[0], 200)
+        status, tracked = self.public_post("status", {"reference": report["reference"]})
+        self.assertEqual(status, 200, tracked)
+        self.assertEqual(tracked["request"]["status"], "reviewing")
+        self.assertEqual(self.visible(), (posts_before, comments_before))
+
+    def test_staff_removal_requires_an_exact_link_and_hides_only_its_target(self):
+        posts_before, comments_before = self.visible()
+        self.assertTrue({"p1", "p2"}.issubset(posts_before))
+        self.assertTrue({"c1", "c5", "c7"}.issubset(comments_before))
+        for link in ("/feed?post=p1&reply=c7", "/feed?post=p1&reply=", "/feed?post=p1&post=p2",
+                     "/feed?post=p1&reply=c1&reply=c7", "/feed?post=nonexistent-fixture", "/profile"):
+            with self.subTest(link=link):
+                report = self.report(link=link)
+                self.assertEqual(self.public_post("submit", report)[0], 201)
+                case = self.queued_case(report)
+                self.assertEqual(self.resolve(case)[0], 400)
+                self.assertEqual(self.public_post("status", {"reference": report["reference"]})[1]["request"]["status"], "received")
+                self.assertEqual(self.visible(), (posts_before, comments_before))
+
+        comment = self.report(link="/feed?post=p1&reply=c1")
+        self.assertEqual(self.public_post("submit", comment)[0], 201)
+        reply_case = self.queued_case(comment)
+        status, resolved = self.resolve(reply_case)
+        self.assertEqual((status, resolved["request"]["status"]), (200, "closed"))
+        self.assertEqual(self.visible(), (posts_before, comments_before - {"c1"}))
+        self.assertEqual(self.resolve(reply_case), (200, resolved))
+        self.assertEqual(self.resolve(reply_case, "closed")[0], 400)
+
+        post = self.report(link="/feed?post=p2")
+        self.assertEqual(self.public_post("submit", post)[0], 201)
+        self.assertEqual(self.resolve(self.queued_case(post))[0], 200)
+        posts, comments = self.visible()
+        self.assertEqual(posts, posts_before - {"p2"})
+        self.assertEqual(comments, comments_before - {"c1", "c5", "c7"})
+        self.assertEqual(self.public_post("status", {"reference": post["reference"]})[1]["request"]["reply"], RESPONSE)
+
+
+if __name__ == "__main__":
+    unittest.main()

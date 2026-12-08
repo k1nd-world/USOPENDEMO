@@ -748,6 +748,37 @@ body.public-experience-active {
 .submission-card .btn { min-height: 44px; display: inline-flex; align-items: center; }
 .submission-legacy { margin-top: 16px; }
 .post[id], .profile-reply-card[id], .comment-thread[id], .reply-comment[id] { scroll-margin-top: 90px; }
+.profile-post-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.profile-report-link { display: inline-flex; align-items: center; min-height: 44px; color: inherit; text-underline-offset: 3px; }
+.post-actions-trigger {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  width: 44px;
+  height: 44px;
+  padding: 0;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+}
+.post-actions-trigger:hover { background: var(--paper); color: var(--ink); }
+.post-action-preview {
+  margin: 0 0 8px;
+  padding: 9px 12px;
+  border-inline-start: 2px solid var(--line-strong);
+  background: var(--paper);
+  overflow-wrap: anywhere;
+}
+.post-author-edit { display: grid; gap: 12px; }
+.post-author-edit .field { margin: 0; }
+.post-author-edit textarea { width: 100%; resize: vertical; font-size: 1rem; }
+.post-author-edit-help { margin: 0; color: var(--muted); font-size: .875rem; }
+.safety-inbox-case { min-width: 0; overflow-wrap: anywhere; }
+.safety-inbox-case summary { min-height: 44px; padding-block: 10px; cursor: pointer; }
+.safety-inbox-case .reported-content { white-space: pre-wrap; }
+.safety-inbox-case .btn { min-height: 44px; white-space: normal; }
 .conversation-view.feed-wrap {
   --conversation-header-top: 69px;
   display: block;
@@ -879,6 +910,51 @@ body.public-experience-active {
 .create-wrap .composer-current-photo figcaption span { color: var(--muted); font-size: .84rem; }
 .create-wrap .composer-photo-actions { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 8px; }
 .create-wrap .composer-photo-actions .btn { min-height: 44px; }
+.create-wrap .composer-photo-description { margin-top: 12px; }
+.create-wrap .composer-photo-description[hidden] { display: none; }
+.create-wrap .composer-photo-description textarea { min-height: 60px; resize: vertical; }
+
+.product-safety-footer {
+  width: min(100%, 1170px);
+  margin-inline: auto;
+  padding: 0 26px 16px;
+  text-align: center;
+  font-size: .88rem;
+}
+.product-safety-footer a, .safety-links a, .matchday-safety-link {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  color: var(--ink);
+  text-underline-offset: 3px;
+}
+.safety-wrap { width: min(100%, 620px); margin-inline: auto; }
+.safety-wrap .page-head h1 { margin: 0; font-size: clamp(1.85rem, 5vw, 2.7rem); line-height: 1.12; }
+.safety-wrap .info-card { margin-block: 14px 20px; padding: clamp(15px, 4vw, 25px); }
+.safety-wrap :is(h2, h3) { margin: 0 0 12px; }
+.safety-links { display: flex; flex-wrap: wrap; gap: 0 15px; }
+.safety-wrap :is(input:not([type=checkbox]), textarea, select) {
+  width: 100%;
+  min-width: 0;
+  min-height: 44px;
+  padding: 9px 11px;
+  border: 1px solid var(--line-strong);
+  border-radius: 8px;
+  background: #fff;
+  font: inherit;
+}
+.safety-wrap .muted { margin: 4px 0 12px; font-size: .9rem; }
+.safety-wrap .btn { min-height: 44px; white-space: normal; }
+.safety-wrap [hidden] { display: none; }
+.safety-intimate { min-width: 0; margin: 16px 0; padding: 12px; border: 1px solid var(--line); border-radius: 8px; }
+.safety-checkbox { display: flex; gap: 8px; align-items: flex-start; padding-block: 10px; }
+.safety-checkbox input { width: 20px; height: 20px; flex: none; accent-color: var(--brand-accent-ink); }
+.safety-receipt { border-inline-start: 3px solid var(--brand-accent); padding-inline-start: 12px; }
+.safety-emergency { font-size: .9rem; color: var(--muted); }
+#check-safety-request { scroll-margin-top: 75px; }
+@media (max-width: 720px) {
+  .product-safety-footer { padding-bottom: max(68px, calc(68px + env(safe-area-inset-bottom))); }
+}
 .create-wrap .composer-upload { min-height: 44px; line-height: 1.4; }
 .create-wrap .composer-upload:focus-within { outline: 3px solid var(--brand-accent-ink); outline-offset: 3px; }
 .create-wrap .composer-samples summary { display: list-item; min-height: 44px; padding: 10px 0; color: var(--muted); }

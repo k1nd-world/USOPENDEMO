@@ -402,6 +402,8 @@ mergeStoredReports();
 let currentUserId = "u_observer";
 let serverAuthenticated = false;
 let serverSocial = null;
+const withdrawnPostIds = new Set();
+const withdrawnCommentIds = new Set();
 
 // ---- subscription (so UI re-renders on any change) -------------------------
 const listeners = new Set();
@@ -441,6 +443,46 @@ export function useCurrentUser() { return currentUser(); }
 
 export function isServerAuthenticated() { return serverAuthenticated; }
 
+function withdrawnPost(post) {
+  return {id:post.id, authorId:post.authorId, moderationStatus:"removed", revision:post.revision};
+}
+
+function hiddenCommentIds(comments, postIds, commentIds) {
+  const hidden = new Set(commentIds), children = new Map();
+  for (const comment of comments) {
+    if (postIds.has(comment.postId)) hidden.add(comment.id);
+    if (!comment.parentId) continue;
+    if (!children.has(comment.parentId)) children.set(comment.parentId, []);
+    children.get(comment.parentId).push(comment.id);
+  }
+  for (const id of hidden) for (const child of children.get(id) || []) hidden.add(child);
+  return hidden;
+}
+
+function withholdWithdrawnComments(comments) {
+  if (!withdrawnPostIds.size && !withdrawnCommentIds.size) return comments;
+  const hidden = hiddenCommentIds(comments, withdrawnPostIds, withdrawnCommentIds);
+  return comments.filter(comment => !hidden.has(comment.id));
+}
+
+// Update the mirror without replacing unrelated screens or their active drafts.
+// Remember confirmed removals so an older in-flight feed response cannot revive them.
+export function applyServerRemovals({postIds, commentIds}) {
+  const confirmedPosts = new Set(postIds);
+  const posts = state.posts.filter(post => post.moderationStatus !== "removed" && confirmedPosts.has(post.id));
+  const changedPosts = new Set(posts.map(post => post.id));
+  const hidden = hiddenCommentIds(state.comments, changedPosts, commentIds);
+  const comments = state.comments.filter(comment => hidden.has(comment.id));
+  if (!posts.length && !comments.length) return {postIds:[], commentIds:[]};
+  const changedComments = new Set(comments.map(comment => comment.id));
+  for (const id of changedPosts) withdrawnPostIds.add(id);
+  for (const id of changedComments) withdrawnCommentIds.add(id);
+  state.posts = state.posts.map(post => changedPosts.has(post.id) ? withdrawnPost(post) : post);
+  state.comments = state.comments.filter(comment => !changedComments.has(comment.id));
+  persist();
+  return {postIds:[...changedPosts], commentIds:[...changedComments]};
+}
+
 export function hydrateServerPlatform(payload = {}) {
   if (payload.participation) setPersonalParticipation(payload.participation);
   if (Array.isArray(payload.profiles) && payload.profiles.length) {
@@ -454,8 +496,10 @@ export function hydrateServerPlatform(payload = {}) {
       };
     });
   }
-  if (Array.isArray(payload.posts)) state.posts = payload.posts;
-  if (Array.isArray(payload.comments)) state.comments = payload.comments;
+  if (Array.isArray(payload.posts)) state.posts = withdrawnPostIds.size
+    ? payload.posts.map(post => withdrawnPostIds.has(post.id) ? withdrawnPost(post) : post)
+    : payload.posts;
+  if (Array.isArray(payload.comments)) state.comments = withholdWithdrawnComments(payload.comments);
   if (payload.feedCursor === null || typeof payload.feedCursor === "string") state.feedCursor = payload.feedCursor;
   if (payload.social) serverSocial = payload.social;
   emit();
@@ -463,12 +507,12 @@ export function hydrateServerPlatform(payload = {}) {
 
 export function appendServerFeedPosts(payload) {
   const known = new Set(state.posts.map(post => post.id));
-  const posts = payload.posts.filter(post => post.publicationId && !known.has(post.id));
+  const posts = payload.posts.filter(post => post.publicationId && !known.has(post.id) && !withdrawnPostIds.has(post.id));
   const ids = new Set(posts.map(post => post.id));
   const profiles = new Set(state.profiles.map(profile => profile.id));
   state.profiles.push(...payload.profiles.filter(profile => !profiles.has(profile.id)));
   state.posts.push(...posts);
-  state.comments.push(...payload.comments.filter(comment => ids.has(comment.postId)));
+  state.comments.push(...withholdWithdrawnComments(payload.comments.filter(comment => ids.has(comment.postId))));
   state.feedCursor = payload.feedCursor;
   const actor = serverAuthenticated ? currentUserId : null;
   if (payload.social?.viewerId === actor

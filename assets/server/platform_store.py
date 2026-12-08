@@ -192,6 +192,19 @@ class PlatformStore:
                 if name not in invite_columns:
                     db.execute(f"ALTER TABLE profile_invitations ADD COLUMN {name} {definition}")
             db.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_invitation_public_id ON profile_invitations(public_id)")
+            post_columns = {row["name"] for row in db.execute("PRAGMA table_info(platform_posts)")}
+            for name, definition in (("revision", "INTEGER NOT NULL DEFAULT 0"), ("edited_at", "TEXT")):
+                if name not in post_columns:
+                    db.execute(f"ALTER TABLE platform_posts ADD COLUMN {name} {definition}")
+            # Include other first-party updates, such as the earlier link-only
+            # correction path, in the same optimistic revision used by editors.
+            db.execute("""CREATE TRIGGER IF NOT EXISTS track_platform_post_revision
+                AFTER UPDATE OF content,image_url,image_alt,photo_key,moderation_status ON platform_posts
+                WHEN NEW.revision = OLD.revision
+                 AND (NEW.content IS NOT OLD.content OR NEW.image_url IS NOT OLD.image_url
+                  OR NEW.image_alt IS NOT OLD.image_alt OR NEW.photo_key IS NOT OLD.photo_key
+                  OR NEW.moderation_status IS NOT OLD.moderation_status)
+                BEGIN UPDATE platform_posts SET revision = OLD.revision + 1 WHERE content_id = OLD.content_id; END""")
             if db.execute("SELECT COUNT(*) FROM platform_users").fetchone()[0] == 0:
                 self._seed(db)
             elif SHARED_DEMO_PIN:
@@ -533,17 +546,8 @@ class PlatformStore:
 
     def feed(self):
         with self.lock, self.connect() as db:
-            posts = []
-            for row in db.execute("SELECT * FROM platform_posts WHERE moderation_status <> 'removed' ORDER BY created_at DESC, content_id DESC"):
-                posts.append({
-                    "id": row["content_id"], "publicationId": row["publication_id"], "authorId": row["author_id"],
-                    "content": row["content"], "sport": row["sport"], "imageUrl": row["image_url"],
-                    "imageAlt": row["image_alt"], "photoKey": row["photo_key"],
-                    "moderationStatus": row["moderation_status"],
-                    "moderationEvidence": json.loads(row["moderation_json"]) if row["moderation_json"] else None,
-                    "createdAt": row["created_at"],
-                    **_sample_display_date(row, self.sample_posts),
-                })
+            posts = [self._post_payload(row) for row in db.execute("""SELECT * FROM platform_posts
+                WHERE moderation_status <> 'removed' ORDER BY created_at DESC, content_id DESC""")]
             comments = []
             # The feed renders replies within their parent thread. Omit hidden
             # threads in the same payload used by public profile replies.
@@ -665,8 +669,8 @@ class PlatformStore:
             raise PermissionError("Only verified participants can comment.")
         post_id = str(metadata.get("postId") or "")
         parent_id = str(metadata.get("parentId") or "") or None
-        if not db.execute("SELECT 1 FROM platform_posts WHERE content_id=?", (post_id,)).fetchone():
-            raise ValueError("The post being replied to does not exist.")
+        if not db.execute("SELECT 1 FROM platform_posts WHERE content_id=? AND moderation_status<>'removed'", (post_id,)).fetchone():
+            raise ValueError("The post being replied to is no longer available.")
         if parent_id and not db.execute("SELECT 1 FROM platform_comments WHERE content_id=? AND post_id=?", (parent_id, post_id)).fetchone():
             raise ValueError("The parent comment does not belong to this post.")
         existing = db.execute("SELECT content_id FROM platform_comments WHERE publication_id=?", (publication_id,)).fetchone()
@@ -719,7 +723,18 @@ class PlatformStore:
 
     def _post(self, db, content_id):
         row = db.execute("SELECT * FROM platform_posts WHERE content_id=?", (content_id,)).fetchone()
-        return {"id": row["content_id"], "publicationId": row["publication_id"], "authorId": row["author_id"], "content": row["content"], "sport": row["sport"], "imageUrl": row["image_url"], "imageAlt": row["image_alt"], "photoKey": row["photo_key"], "moderationStatus": row["moderation_status"], "moderationEvidence": json.loads(row["moderation_json"] or "null"), "createdAt": row["created_at"]}
+        return self._post_payload(row)
+
+    def _post_payload(self, row):
+        return {
+            "id": row["content_id"], "publicationId": row["publication_id"], "authorId": row["author_id"],
+            "content": row["content"], "sport": row["sport"], "imageUrl": row["image_url"],
+            "imageAlt": row["image_alt"], "photoKey": row["photo_key"],
+            "moderationStatus": row["moderation_status"],
+            "moderationEvidence": json.loads(row["moderation_json"] or "null"),
+            "createdAt": row["created_at"], "editedAt": row["edited_at"], "revision": row["revision"],
+            **_sample_display_date(row, self.sample_posts),
+        }
 
     def _comment(self, db, content_id):
         row = db.execute("SELECT * FROM platform_comments WHERE content_id=?", (content_id,)).fetchone()

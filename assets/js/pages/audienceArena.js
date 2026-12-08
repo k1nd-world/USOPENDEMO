@@ -205,6 +205,7 @@ function paintFan(outlet) {
       ${liveTennisScores()}
       <section class="arena-stream"><div class="matchday-conversation-head"><h2 id="matchday-conversation-title">Match conversation</h2>
         <button class="btn btn-ghost matchday-phone-jump" type="button" data-jump-to-reaction aria-controls="matchday-reaction-input">Jump to reaction</button></div>
+        <a class="matchday-safety-link" data-link href="/safety?from=matchday">Report a Matchday concern</a>
         ${fanActionErrorHtml("sync")}<div class="arena-stream-list" data-fan-stream role="region" aria-labelledby="matchday-conversation-title" tabindex="0">${fanStreamHtml()}</div></section>
       <section class="arena-fan-grid product-arena-conversation" aria-labelledby="matchday-reaction-title">
         <div class="arena-compose-card">

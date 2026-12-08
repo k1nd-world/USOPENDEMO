@@ -46,7 +46,7 @@ stub("../serverPlatform.js?v=4.24.1.brand1", {
 });
 stub("../lib/ui.js", { heartIcon:() => "", commentIcon:() => "", flagIcon:() => "", authorBadges:() => "", toast:() => {} });
 stub("../lib/moderationFlow.js?v=4.24.1.brand1", { submitWithModeration:async () => {} });
-stub("../lib/liveGuard.js?v=4.24.1.brand1", { attachLiveSafetyGuard:() => {}, getLiveGuardIncident:() => null });
+stub("../lib/liveGuard.js?v=4.24.1.brand1", { attachLiveSafetyGuard:(input, options) => { input.safeInput = options.onSafeInput; }, getLiveGuardIncident:() => null });
 stub("../lib/modal.js", { openModal:() => {} });
 stub("../lib/trustTrail.js?v=4.24.1.brand1", { openTrustTrail:() => {} });
 stub("../lib/router.js", { render:() => renderFeed(outlet), navigate:path => {
@@ -212,6 +212,8 @@ test("guest deep link opens and focuses an exact nested reply, without another f
   assert.match(outlet.root.html, /id="thread-p1" >/);
   assert.match(outlet.root.html, /next=conversation/);
   assert.match(outlet.root.html, /reply=c3&amp;from=a&amp;tab=replies">Sign in to comment/);
+  assert.match(outlet.root.html, /href="\/safety\?post=p1" class="icon-btn report-control" aria-label="Report post"/);
+  assert.match(outlet.root.html, /href="\/safety\?post=p1&amp;reply=c3" class="icon-btn report-control" aria-label="Report comment"/);
   assert.match(outlet.root.html, /id="comment-c3" tabindex="-1" data-linked-reply/);
   assert.match(outlet.root.html, /tab=replies#activity-reply-c3/);
   assert.match(outlet.root.html, /data-share-post="p1" data-share-kind="post"/);
@@ -339,6 +341,23 @@ test("signed-in readers can reply to a nested contribution with the existing per
   window.location.search = "?post=p1&reply=nested";
   remount(); flush();
   assert.match(outlet.root.html, /data-action="reply" data-id="nested" data-post="p1" data-author="b">Reply/);
+});
+
+test("withdrawing a reply preserves the draft and requires an explicit choice before it can become a comment", () => {
+  state.comments = [{id:"target", postId:"p1", authorId:"a", content:"Original"}];
+  window.location.search = "?post=p1";
+  remount(); flush();
+  activate(new Control({action:"reply", id:"target", post:"p1", author:"a"}));
+  outlet.root.querySelectorAll("[data-comment-input]")[0].safeInput("My unsent reply.");
+  state.comments = [];
+  remount(); flush();
+  assert.match(outlet.root.html, /reply target is unavailable/);
+  assert.match(outlet.root.html, /data-action="comment" data-id="p1" disabled/);
+  assert.match(outlet.root.html, /My unsent reply\./);
+  activate(new Control({action:"reply-cancel", id:"p1"}));
+  assert.doesNotMatch(outlet.root.html, /reply target is unavailable|data-id="p1" disabled/);
+  assert.match(outlet.root.html, /My unsent reply\./);
+  outlet.root.querySelectorAll("[data-comment-input]")[0].safeInput("");
 });
 
 test("known tags link in feed posts, comments, nested replies and public profile activity", () => {
