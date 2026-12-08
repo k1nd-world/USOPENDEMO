@@ -218,7 +218,7 @@ class SafetyIntake:
         with self.lock, self.platform.connect() as db:
             priority = ",".join("?" for _ in URGENT)
             rows = db.execute(f"""SELECT id,kind,link,details,contact,standing,status,reply,created_at,updated_at,due_at
-                FROM safety_intake WHERE status<>'closed'
+                FROM safety_intake WHERE status<>'closed' AND kind<>'rota-drill'
                 ORDER BY CASE WHEN kind IN ({priority}) THEN 0 ELSE 1 END, created_at LIMIT 100""", tuple(URGENT)).fetchall()
             result = []
             for row in rows:
@@ -331,7 +331,7 @@ class SafetyIntake:
         with self.lock, self.platform.connect() as db:
             db.execute("BEGIN IMMEDIATE")
             row = db.execute("SELECT * FROM safety_intake WHERE id=?", (case_id,)).fetchone()
-            if not row:
+            if not row or row["kind"] == "rota-drill":
                 raise ValueError("Safety case not found.")
             if row["status"] == "closed":
                 previous = db.execute("SELECT status,reply FROM safety_intake_events WHERE case_id=? ORDER BY rowid DESC LIMIT 1",

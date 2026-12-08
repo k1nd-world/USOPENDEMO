@@ -23,6 +23,8 @@ import { renderSafetyIntelligence } from "./pages/safetyIntelligence.js?v=4.24.1
 import { renderEventSafetyTwin } from "./pages/eventSafetyTwin.js?v=4.24.1.brand1";
 import { renderAbout } from "./pages/about.js?v=4.24.1.journeys2";
 import { renderSafety } from "./pages/safety.js";
+import { renderSafetyDrill } from "./pages/safetyDrill.js";
+import { renderAccountSecurity } from "./pages/accountSecurity.js";
 import { renderPublicProfile } from "./pages/publicProfile.js?v=4.24.1.journeys1";
 import { renderDemoLab } from "./pages/demoLab.js?v=4.24.1.brand1";
 import { renderHateStressTest } from "./pages/hateStressTest.js?v=4.24.1.brand1";
@@ -193,6 +195,8 @@ registerRoute("/arena-control", presenterOnly(renderArenaControl));
 registerRoute("/athlete", presenterOnly(renderAthlete));
 registerRoute("/about", renderAbout);
 registerRoute("/safety", renderSafety);
+registerRoute("/safety-drill", renderSafetyDrill);
+registerRoute("/account-security", renderAccountSecurity);
 registerRoute("/demo-lab", presenterOnly(renderDemoLab));
 registerRoute("/media-lab", presenterOnly(renderMediaLab));
 registerRoute("/hate-stress-test", presenterOnly(renderHateStressTest));

@@ -161,7 +161,7 @@ class SafetyAlerts:
                             WHEN exhausted_at IS NOT NULL THEN 'failed'
                             ELSE 'waiting' END AS state,
                        COUNT(*) AS total
-                FROM safety_alert_outbox WHERE acknowledged_at IS NULL GROUP BY tier,state
+                FROM safety_alert_outbox WHERE acknowledged_at IS NULL AND case_id NOT GLOB 'drill_*' GROUP BY tier,state
             """):
                 states[row["tier"]][row["state"]] = row["total"]
         return {
@@ -202,8 +202,9 @@ class SafetyAlerts:
                 SELECT case_id,tier,created_at,due_at,attempts FROM safety_alert_outbox
                 WHERE tier IN (?,?) AND sent_at IS NULL AND exhausted_at IS NULL AND acknowledged_at IS NULL
                   AND next_attempt_at<=? AND (lease_until IS NULL OR lease_until<=?)
-                ORDER BY next_attempt_at,CASE tier WHEN 'primary' THEN 0 ELSE 1 END,case_id LIMIT 1
-            """, (tiers[0], tiers[-1], now_text, now_text)).fetchone()
+                  AND (case_id NOT GLOB 'drill_*' OR due_at>?)
+                ORDER BY case_id GLOB 'drill_*',next_attempt_at,CASE tier WHEN 'primary' THEN 0 ELSE 1 END,case_id LIMIT 1
+            """, (tiers[0], tiers[-1], now_text, now_text, now_text)).fetchone()
             if not alert:
                 return None
             job = dict(alert)
@@ -221,6 +222,12 @@ class SafetyAlerts:
                               else "K1ND.WORLD urgent safety request needs backup")
         message["Date"] = format_datetime(self.clock())
         message["Message-ID"] = f'<{job["case_id"]}-{tier}@mvp.k1nd.world>'
+        if job["case_id"].startswith("drill_"):
+            message.replace_header("Subject", f"[DRILL ONLY] K1ND.WORLD safety rota ({tier})")
+            message.set_content("This is a scheduled practice exercise. There is no safety incident.\n\n"
+                                "Follow your agreed drill steps and use this private page to record acknowledgement.\n"
+                                "https://mvp.k1nd.world/safety-drill\n")
+            return message
         lines = [
             "An urgent safety request needs a responder.",
             f"Open Owner controls and acknowledge the case in the private safety inbox. {OWNER_INBOX}",

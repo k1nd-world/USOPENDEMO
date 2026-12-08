@@ -22,7 +22,7 @@ class Node {
 }
 class Form extends Node {
   constructor() {
-    super(); this.elements = { userId:new Node(), handle:new Node(), pin:new Node() };
+    super(); this.elements = { userId:new Node(), handle:new Node(), pin:new Node(), phoneCode:new Node() };
     this.elements.userId.value = "u_adult"; this.elements.pin.required = true;
     this.nodes = new Map();
   }
@@ -87,6 +87,23 @@ test("personal credentials retain exact conversation continuation captured befor
   assert.deepEqual(calls, [["member_fictionalplayer", "fictional profile password"]]);
   assert.equal(destination, "/feed?post=p2&reply=c7&from=u_coach&tab=replies");
   assert.deepEqual(toasts, ["Signed in"]);
+});
+
+test("a verified password can reveal and focus a phone code without losing the continuation", async () => {
+  render("?next=account-security"); credentials();
+  login = async (...args) => {
+    if (args.length < 3) throw Object.assign(new Error("Enter the authenticator code."), {code:"phone_code_required"});
+  };
+  await form.fire("submit");
+  const field = form.querySelector("[data-phone-code]");
+  assert.equal(field.hidden, false);
+  assert.equal(form.elements.phoneCode.required, true);
+  assert.equal(document.activeElement, form.elements.phoneCode);
+  assert.equal(destination, null);
+  form.elements.phoneCode.value = "392010";
+  await form.fire("submit");
+  assert.deepEqual(calls.at(-1), ["member_fictionalplayer", "fictional profile password", "392010"]);
+  assert.equal(destination, "/account-security");
 });
 
 test("preview choice signs into the selected supplied account and retains appeals/submissions continuation", async () => {

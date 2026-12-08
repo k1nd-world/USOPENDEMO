@@ -33,17 +33,18 @@ export function matchdayScore(score = {}) {
   return {completed, current:current || null, setsWon};
 }
 
-export function reactionDelivery(decision = {}) {
+export function reactionDelivery(decision = {}, hosted = false) {
+  const destination = hosted ? "the match room" : "the athlete stream";
   if (decision.deliveredToAthlete === true) return {
     key:"delivered", label:"Delivered", icon:"✓",
-    detail:"Added to the protected athlete stream in this preview.",
+    detail:hosted ? "Added to the match conversation." : "Added to the protected athlete stream in this preview.",
   };
   if (decision.category === "athlete_reply_boundary") return {
     key:"withheld", label:"Withheld", icon:"⊘",
     detail:"Not delivered because of the athlete’s reply settings.",
   };
   if (decision.outcome === "review") return {
-    key:"review", label:"Needs review", icon:"⊘", detail:"Not delivered to the athlete stream.",
+    key:"review", label:"Needs review", icon:"⊘", detail:`Not delivered to ${destination}.`,
   };
-  return {key:"withheld", label:"Withheld", icon:"⊘", detail:"Not delivered to the athlete stream."};
+  return {key:"withheld", label:"Withheld", icon:"⊘", detail:`Not delivered to ${destination}.`};
 }

@@ -26,17 +26,19 @@ from event_safety_twin import EventSafetyTwin
 from live_match_room import LiveMatchRoom
 from live_audience_arena import LiveAudienceArena, ArenaRateLimited, ARENA_ID
 from tournament_operations import TournamentOperations
-from platform_store import InvalidProfileInvitation, PlatformStore
+from platform_store import InvalidProfileInvitation, PlatformStore, _hash_pin
+from phone_authentication import PhoneAuthentication, PhoneCodeInvalid, PhoneCodeRequired
 from member_notifications import MemberNotifications
 from member_safety import MemberSafetyStore
 from safety_alerts import SafetyAlerts
+from safety_drill import SafetyDrill
 from safety_intake import DuplicateSafetyIntake, SafetyIntake, SafetyIntakeLimited
 from moderator_access import staff_password_required
 from owner_access import OwnerAccess
 from account_recovery import AccountRecovery, RecoveryInvalid, RecoveryPasswordInvalid, RecoveryRateLimited
 from pilot_participation import pilot_participation_config
 from photo_resize import HEIC_TYPES, MAX_HEIC_BYTES, PhotoResizeError, prepare_heic_photo
-from post_attachment import MAX_IMAGE_BYTES, POST_JSON_LIMIT, validate_image_bytes, validate_post_attachment
+from post_attachment import MAX_IMAGE_BYTES, POST_JSON_LIMIT, PhotoDescriptionError, validate_image_bytes, validate_post_attachment
 from post_link_removal import PostLinkRemoval
 from post_management import PostConflict, PostManagement
 from profile_avatar import (AVATAR_INPUT_TYPES, MAX_AVATAR_INPUT_BYTES, AvatarDecoderUnavailable,
@@ -63,6 +65,7 @@ POLICY = PolicyEngine()
 EVIDENCE = EvidenceStore(ROOT)
 PLATFORM = PlatformStore(ROOT, EVIDENCE)
 OWNER_ACCESS = OwnerAccess(PLATFORM)
+PHONE_AUTH = PhoneAuthentication(PLATFORM, _hash_pin, os.environ.get("K1ND_OWNER_PROFILE_ID"))
 ACCOUNT_RECOVERY = AccountRecovery(PLATFORM, OWNER_ACCESS)
 POST_LINK_REMOVAL = PostLinkRemoval(PLATFORM)
 SOCIAL = SocialStore(PLATFORM)
@@ -86,6 +89,7 @@ AUDIENCE_ARENA = LiveAudienceArena(EVIDENCE, SAFETY)
 SAFETY_ALERTS = SafetyAlerts(PLATFORM)
 SAFETY_INTAKE = SafetyIntake(PLATFORM, EVIDENCE, arena=AUDIENCE_ARENA, alerts=SAFETY_ALERTS,
                             owner_id=os.environ.get("K1ND_OWNER_PROFILE_ID"))
+SAFETY_DRILL = SafetyDrill(PLATFORM, SAFETY_ALERTS)
 MEMBER_SAFETY.safety_intake = SAFETY_INTAKE
 TOURNAMENT = TournamentOperations(EVIDENCE, AUDIENCE_ARENA, STARTUP_GATE, ROOT)
 JSON_LIMIT = 512 * 1024
@@ -94,8 +98,9 @@ PHOTO_PREPARATION_SLOT = Lock()
 HOSTED_MEDIA_ENABLED = platform.system() == "Linux" or bool(os.environ.get("K1ND_MEDIA_MODEL_DIR"))
 COOKIE_NAME = "k1nd_session"
 ARENA_COOKIE_NAME = "k1nd_arena_session"
-APP_MODULE_PREFIX = "/assets/december-2026-r27/js/"
+APP_MODULE_PREFIX = "/assets/december-2026-r28/js/"
 PREVIOUS_APP_MODULE_PREFIXES = (
+    "/assets/december-2026-r27/js/",
     "/assets/december-2026-r26/js/",
     "/assets/december-2026-r25/js/",
     "/assets/december-2026-r24/js/",
@@ -281,6 +286,16 @@ class SPAHandler(SimpleHTTPRequestHandler):
     def current_arena_session(self):
         return AUDIENCE_ARENA.session(self.raw_arena_token())
 
+    def safety_drill_role(self, session):
+        user = session["user"]
+        if user["id"] == os.environ.get("K1ND_OWNER_PROFILE_ID") and user.get("personalProfile"):
+            return "primary"
+        email = PLATFORM.private_profile_email(user["id"])
+        backup = os.environ.get("K1ND_SAFETY_ALERT_BACKUP_EMAIL", "").strip()
+        if email and backup and email.casefold() == backup.casefold():
+            return "backup"
+        raise Forbidden("This safety drill is available to its two responders.")
+
     def require_arena_session(self, csrf=True):
         session = self.current_arena_session()
         if not session:
@@ -293,6 +308,18 @@ class SPAHandler(SimpleHTTPRequestHandler):
         clean = self.path.split("?", 1)[0]
         try:
             if clean == "/api/auth/login": return self.handle_login()
+            if clean in {"/api/profile/phone-auth/start", "/api/profile/phone-auth/confirm", "/api/profile/phone-auth/disable"}:
+                session = self.require_session()
+                payload = self.read_json(limit=1024)
+                if not isinstance(payload, dict):
+                    raise ValueError("Complete the phone verification form.")
+                if clean.endswith("/start"):
+                    result = PHONE_AUTH.begin(session, payload.get("password"))
+                elif clean.endswith("/confirm"):
+                    result = PHONE_AUTH.confirm(session, payload.get("code"))
+                else:
+                    result = PHONE_AUTH.disable(session, payload.get("password"), payload.get("code"))
+                return self.send_json(200, {"ok": True, **result})
             if clean == "/api/auth/logout": return self.handle_logout()
             if clean == "/api/notifications/read":
                 self.close_connection = True
@@ -331,8 +358,15 @@ class SPAHandler(SimpleHTTPRequestHandler):
             if clean in {"/api/posts/edit", "/api/posts/remove"}:
                 return self.handle_post_management(remove=clean.endswith("/remove"))
             if clean == "/api/profile/invitations":
-                admin = self.require_admin(csrf=True)["user"]
-                return self.send_json(201, {"ok": True, **PLATFORM.issue_profile_invitation(admin, self.read_json())})
+                session = self.require_admin(csrf=True)
+                result = PLATFORM.issue_profile_invitation(session["user"], self.read_json(),
+                    owner_authorized=lambda db: OWNER_ACCESS.status_in_transaction(db, session)["unlocked"])
+                return self.send_json(201, {"ok": True, **result})
+            if clean == "/api/profile/invitations/revoke":
+                session = self.require_session()
+                rows = PLATFORM.revoke_profile_invitations(session["user"], self.read_json(),
+                    owner_authorized=lambda db: OWNER_ACCESS.status_in_transaction(db, session)["unlocked"])
+                return self.send_json(200, {"ok": True, "invitations": rows})
             if clean in {"/api/social/preferences", "/api/social/import"}:
                 actor = self.require_session()["user"]["id"]
                 update = SOCIAL.import_preferences if clean.endswith("/import") else SOCIAL.set_preference
@@ -379,6 +413,19 @@ class SPAHandler(SimpleHTTPRequestHandler):
                 admin = self.require_admin(csrf=True)["user"]
                 acknowledged = SAFETY_INTAKE.acknowledge(admin, self.read_json(limit=1024))
                 return self.send_json(200, {"ok": True, "acknowledgedAt": acknowledged})
+            if clean in {"/api/safety/drill/start", "/api/safety/drill/ack"}:
+                session = self.require_session()
+                actor = self.safety_drill_role(session)
+                payload = self.read_json(limit=1024)
+                if clean.endswith("/start"):
+                    if actor != "primary":
+                        raise Forbidden("Only the owner can start a safety drill.")
+                    drill = SAFETY_DRILL.start(session["user"]["id"],
+                        lambda db: OWNER_ACCESS.status_in_transaction(db, session)["unlocked"])
+                else:
+                    case_id = payload.get("id") if isinstance(payload, dict) else None
+                    drill = SAFETY_DRILL.acknowledge(case_id, actor, session["user"]["id"])
+                return self.send_json(200, {"ok": True, "drill": drill})
             if clean == "/api/reports":
                 user = self.require_session()["user"]
                 result = MEMBER_SAFETY.submit_report(user, self.read_json())
@@ -408,6 +455,7 @@ class SPAHandler(SimpleHTTPRequestHandler):
             if clean == "/api/live-match-room/message": return self.handle_match_room_message()
             if clean == "/api/live-match-room/preferences": return self.handle_match_room_preferences()
             if clean == "/api/live-match-room/reset": return self.handle_match_room_reset()
+            if clean == "/api/audience-arena/hosted-event": return self.handle_hosted_event(save=True)
             if clean == "/api/audience-arena/join": return self.handle_arena_join()
             if clean == "/api/audience-arena/leave": return self.handle_arena_leave()
             if clean == "/api/audience-arena/message": return self.handle_arena_message()
@@ -423,6 +471,10 @@ class SPAHandler(SimpleHTTPRequestHandler):
             return self.send_json(404, {"ok": False, "error": "Unknown API route"})
         except AuthRequired as error:
             return self.send_json(401, {"ok": False, "error": str(error)})
+        except PhoneCodeRequired as error:
+            return self.send_json(401, {"ok": False, "code": "phone_code_required", "error": str(error)})
+        except PhoneCodeInvalid as error:
+            return self.send_json(403, {"ok": False, "code": "phone_code_invalid", "error": str(error)})
         except InvalidProfileInvitation as error:
             return self.send_json(403, {"ok": False, "code": "signup_invitation", "error": str(error)})
         except (Forbidden, PermissionError) as error:
@@ -448,7 +500,10 @@ class SPAHandler(SimpleHTTPRequestHandler):
 
     def handle_login(self):
         payload = self.read_json()
-        session = PLATFORM.authenticate(payload.get("userId"), payload.get("pin"), self.request_client_address())
+        if not isinstance(payload, dict):
+            raise ValueError("Enter your account and password.")
+        session = PLATFORM.authenticate(payload.get("userId"), payload.get("pin"), self.request_client_address(),
+            second_factor=lambda db, user_id: PHONE_AUTH.check_login(db, user_id, payload.get("phoneCode")))
         return self.send_session(session)
 
     def send_session(self, session, status=200):
@@ -884,11 +939,17 @@ class SPAHandler(SimpleHTTPRequestHandler):
         if content_type == "post":
             metadata = payload.get("metadata", {})
             receipt = EVIDENCE.get_decision(payload.get("receiptId")) if payload.get("receiptId") else None
-            attachment = validate_post_attachment(metadata, receipt, EVIDENCE.get_media)
+            try:
+                attachment = validate_post_attachment(metadata, receipt, EVIDENCE.get_media)
+            except PhotoDescriptionError as error:
+                return self.send_json(400, {"ok": False, "code": "photo_description_invalid", "error": str(error)})
+            except ValueError as error:
+                return self.send_json(400, {"ok": False, "code": "photo_attachment_invalid", "error": str(error)})
             if attachment["imageAlt"]:
                 validate_public_emoji(attachment["imageAlt"])
                 if SAFETY.classify(attachment["imageAlt"])["outcome"] != "clean":
-                    raise ValueError("Please revise the photo description.")
+                    return self.send_json(400, {"ok": False, "code": "photo_description_invalid",
+                                                "error": "Review the wording in the photo description and try again."})
             payload["metadata"] = {**metadata, **attachment}
         ledger = EVIDENCE.record_publication({**payload, "userId": user["id"], "contentType": content_type})
         content = PLATFORM.create_publication(ledger["publicationId"], payload.get("receiptId"), user, content_type, text, payload.get("metadata"))
@@ -905,6 +966,8 @@ class SPAHandler(SimpleHTTPRequestHandler):
                                                      allow_post_review=allow_post_review)
         except OwnerPostRevisionRequired as error:
             return self.send_json(403, {"ok": False, "code": "owner_post_revision_required", "error": str(error)})
+        except PhotoDescriptionError as error:
+            return self.send_json(400, {"ok": False, "code": "photo_description_invalid", "error": str(error)})
         return self.send_json(201 if created else 200, {"ok": True, "durable": True, "submission": submission})
 
     def handle_submission_resolution(self):
@@ -1035,9 +1098,20 @@ class SPAHandler(SimpleHTTPRequestHandler):
         self.read_json()
         return self.send_json(200, {"ok": True, "durable": True, "room": MATCH_ROOM.reset(session["user"]["id"])})
 
+    def handle_hosted_event(self, save=False):
+        session = self.require_session(csrf=save)
+        if not OWNER_ACCESS.status(session)["unlocked"]:
+            raise Forbidden("Unlock Owner controls to manage the hosted match.")
+        def authorize(db):
+            return OWNER_ACCESS.status_in_transaction(db, session)["unlocked"]
+        event = (AUDIENCE_ARENA.save_hosted_event(self.read_json(limit=4096), session["user"]["id"], authorize)
+                 if save else AUDIENCE_ARENA.hosted_event_for_owner(authorize))
+        return self.send_json(200, {"ok": True, "event": event})
+
     def handle_arena_join(self):
         member = self.current_session()
-        result = AUDIENCE_ARENA.join(self.read_json(), member_id=member["user"]["id"] if member else None)
+        result = AUDIENCE_ARENA.join(self.read_json(), member_id=member["user"]["id"] if member else None,
+                                     previous_token=self.raw_arena_token())
         token = result.pop("token")
         cookie = self.session_cookie(ARENA_COOKIE_NAME, token, 28800)
         return self.send_json(201, {"ok": True, "durable": True, **result}, {"Set-Cookie": cookie})
@@ -1207,9 +1281,17 @@ class SPAHandler(SimpleHTTPRequestHandler):
             if clean == "/api/owner/status":
                 session = self.require_session(csrf=False)
                 return self.send_json(200, {"ok": True, "ownerAccess": OWNER_ACCESS.status(session)})
+            if clean == "/api/profile/phone-auth":
+                session = self.require_session(csrf=False)
+                return self.send_json(200, {"ok": True, **PHONE_AUTH.status(session)})
             if clean == "/api/safety/inbox":
                 admin = self.require_admin()["user"]
                 return self.send_json(200, {"ok": True, "rows": SAFETY_INTAKE.inbox(admin), "alerts": SAFETY_ALERTS.status()})
+            if clean == "/api/safety/drill":
+                session = self.require_session(csrf=False)
+                actor = self.safety_drill_role(session)
+                return self.send_json(200, {"ok": True, **SAFETY_DRILL.view(actor),
+                    "canStart": actor == "primary" and OWNER_ACCESS.status(session)["unlocked"]})
             if clean in {"/api/notifications", "/api/notifications/unread"}:
                 recipient = self.require_session(csrf=False)["user"]["id"]
                 if clean.endswith("/unread"):
@@ -1255,8 +1337,15 @@ class SPAHandler(SimpleHTTPRequestHandler):
                             )]
                 return self.send_json(200, result)
             if clean == "/api/profile/invitations":
-                admin = self.require_admin()["user"]
-                return self.send_json(200, {"ok": True, "invitations": PLATFORM.recent_profile_invitations(admin)})
+                session = self.require_admin()
+                owner = OWNER_ACCESS.status(session)["unlocked"]
+                rows = PLATFORM.recent_profile_invitations(session["user"], include_contact=owner)
+                return self.send_json(200, {"ok": True, "invitations": rows, "canManagePrivate": owner})
+            if clean == "/api/profile/private":
+                user = self.require_session(csrf=False)["user"]
+                if not user.get("personalProfile"):
+                    raise Forbidden("Create your own profile to see its private account details.")
+                return self.send_json(200, {"ok": True, "email": PLATFORM.private_profile_email(user["id"])})
             if clean == "/api/profile/avatar":
                 session = self.require_session(csrf=False)
                 return self.send_json(200, {"ok": True, **PLATFORM.personal_avatar(session)})
@@ -1332,7 +1421,12 @@ class SPAHandler(SimpleHTTPRequestHandler):
                 return self.send_json(200, {"ok": True, "room": MATCH_ROOM.summary()})
             if clean == "/api/audience-arena/public":
                 code = str((query.get("code") or [""])[0]).upper()
-                return self.send_json(200, {"ok": True, "arena": AUDIENCE_ARENA.public_preview(code)})
+                arena = AUDIENCE_ARENA.public_preview(code, (query.get("event") or [None])[0])
+                if arena is None:
+                    return self.send_json(404, {"ok": False, "code": "matchday_event_missing", "error": "This Matchday event is unavailable."})
+                return self.send_json(200, {"ok": True, "arena": arena})
+            if clean == "/api/audience-arena/hosted-event":
+                return self.handle_hosted_event()
             if clean == "/api/audience-arena/session":
                 session = self.current_arena_session()
                 return self.send_json(200, {"ok": True, "authenticated": bool(session), "session": session})

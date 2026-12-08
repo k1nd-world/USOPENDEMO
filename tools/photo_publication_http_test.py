@@ -164,6 +164,19 @@ class PhotoPublicationHTTPTest(unittest.TestCase):
         self.assertEqual(status, 201, corrected)
         self.assertEqual(corrected["content"]["imageUrl"], valid["metadata"]["imageUrl"])
 
+    def test_description_rejection_has_a_field_code_and_allows_correction(self):
+        receipt = self.check(self.seed_evidence(self.png))
+        valid = self.payload(receipt, self.png, "image/png")
+        before = self.totals()
+        for description in ("x" * 301, "The bench is at ju-fixture@example.invalid"):
+            rejected = {**valid, "metadata":{**valid["metadata"], "imageAlt":description}}
+            status, body = self.author.call("/api/publications/commit", rejected)
+            self.assertEqual((status, body.get("code")), (400, "photo_description_invalid"))
+            self.assertEqual(self.totals(), before)
+        status, published = self.author.call("/api/publications/commit", valid)
+        self.assertEqual(status, 201, published)
+        self.assertEqual(published["content"]["imageAlt"], valid["metadata"]["imageAlt"])
+
     def test_unsafe_unknown_and_review_evidence_cannot_be_forged_clean(self):
         for index, outcome in enumerate(("block", "review", "unknown")):
             with self.subTest(outcome=outcome):

@@ -14,6 +14,7 @@ stub("../store.js?v=4.24.1.brand1", {
 });
 stub("../serverPlatform.js?v=4.24.1.brand1", {
   getServerSession:() => ({ user:authenticated ? user : null }),
+  serverRequest:async () => ({ email:null }),
   createPersonalProfile:async (...args) => { if (saveProblem) throw saveProblem; creates.push(args); },
   savePersonalProfile:async data => { if (saveProblem) throw saveProblem; saves.push(data); await afterSave(data); },
 });

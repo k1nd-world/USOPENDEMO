@@ -13,7 +13,7 @@ class Node {
   constructor() { this.value = ""; this.textContent = ""; this.innerHTML = ""; this.hidden = false; this.disabled = false; this.events = new Map(); this.attrs = new Map(); this.selections = 0; }
   setAttribute(key, value) { this.attrs.set(key, value); }
   addEventListener(type, callback) { this.events.set(type, [...this.events.get(type) || [], callback]); }
-  async fire(type) { for (const callback of this.events.get(type) || []) await callback({ preventDefault() {}, currentTarget:this, target:this }); }
+  async fire(type, target = this) { for (const callback of this.events.get(type) || []) await callback({ preventDefault() {}, currentTarget:this, target }); }
   focus() { document.activeElement = this; }
   select() { this.selections++; }
 }
@@ -73,6 +73,34 @@ test("guest and non-staff mounts make no invitation requests", async () => {
   authenticated = false; await mount(); assert.equal(calls.length, 0);
   assert.match(panel.innerHTML, /signed-in staff/);
   authenticated = true; user.role = "observer"; await mount(); assert.equal(calls.length, 0);
+});
+
+test("owner can create a targeted invitation and cancel exactly the checked pending invitations", async () => {
+  const rows = [invitation("pending-one"), invitation("pending-two", "publisher"), invitation("already-used", "member", {usedAt:new Date().toISOString()})];
+  const created = invitation("new-target", "member", { email:"invitee@example.invalid", handle:"fixtureinvitee" });
+  request = async (path, options) => path.endsWith("/revoke")
+    ? { ok:true, invitations:rows.slice(0, 2).map(row => ({...row, revokedAt:new Date().toISOString()})) }
+    : options?.method === "POST" ? { ok:true, code:"FICTIONAL-TARGETED-CODE", invitation:created }
+    : { ok:true, invitations:rows, canManagePrivate:true };
+  await mount();
+  assert.equal(node("target").hidden, false);
+  assert.doesNotMatch(node("list").innerHTML, /data-invitation-select="already-used"/);
+  node("email").value = created.email;
+  node("handle").value = created.handle;
+  await node("create-form").fire("submit");
+  assert.deepEqual(JSON.parse(calls.at(-1).options.body), {accountType:"member", email:created.email, handle:created.handle});
+  assert.match(node("list").innerHTML, /invitee@example.invalid/);
+  for (const id of ["pending-one", "pending-two"]) {
+    await node("list").fire("change", {dataset:{invitationSelect:id}, checked:true});
+  }
+  await node("revoke-start").fire("click");
+  assert.equal(node("revoke-confirmation").hidden, false);
+  assert.equal(document.activeElement, node("revoke-confirm"));
+  await node("revoke-confirm").fire("click");
+  assert.deepEqual(JSON.parse(calls.at(-1).options.body), {ids:["pending-one", "pending-two"]});
+  assert.equal(node("revoke-status").textContent, "2 invitations cancelled.");
+  assert.doesNotMatch(node("list").innerHTML, /data-invitation-select="pending-one"/);
+  assert.match(node("list").innerHTML, /Cancelled/);
 });
 
 test("creation sends only the selected type and exposes the one-time code only in the current field", async () => {

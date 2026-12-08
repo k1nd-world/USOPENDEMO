@@ -9,6 +9,7 @@ import uuid
 
 from evidence_store import now_iso
 from member_notifications import record_publication_notifications, record_decision_notification
+from post_attachment import PhotoDescriptionError
 from public_emoji import validate_public_emoji
 
 
@@ -113,7 +114,7 @@ class SubmissionStore:
         elif receipt["media_sha256"]:
             raise ValueError("Keep the moderated attachment with this submission.")
         if alt and classify(alt)["outcome"] != "clean":
-            raise ValueError("Please revise the image description.")
+            raise PhotoDescriptionError("Review the wording in the photo description and try again.")
         return {"sport": sport, "photoKey": photo, "imageUrl": image,
                 "imageAlt": alt or ("Uploaded image" if image else None)}
 

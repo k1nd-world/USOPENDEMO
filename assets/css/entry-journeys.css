@@ -4,6 +4,17 @@
   margin-inline: auto;
   padding: 12px 0 32px;
 }
+.matchday-featured { margin: 0 0 28px; overflow-wrap: anywhere; }
+.matchday-featured h2 { margin: 0; }
+.matchday-hosted-information p { margin: .35rem 0; overflow-wrap: anywhere; }
+.matchday-hosted-information time { white-space: normal; }
+.arena-join-wrap [data-arena-join][hidden], .arena-join-wrap [data-matchday-room-closed][hidden] { display: none; }
+.hosted-matchday-form { display: grid; gap: 10px; max-width: 680px; }
+.hosted-matchday-form .field, .hosted-matchday-sharing .field { min-width: 0; }
+.hosted-matchday-form .field :is(input, select), .hosted-matchday-sharing input { width: 100%; min-width: 0; max-width: 100%; }
+.hosted-matchday-form .muted { margin: 0; }
+.hosted-matchday-sharing { margin-top: 20px; display: grid; gap: 10px; max-width: 680px; }
+.hosted-matchday-sharing :is(h3, p) { margin: 0; }
 .public-experience-active .arena-join-wrap .arena-join-hero {
   grid-template-columns: minmax(0, .9fr) minmax(0, 1.1fr);
   align-items: start;

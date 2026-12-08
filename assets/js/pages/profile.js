@@ -3,7 +3,7 @@
 import {
   useCurrentUser, getState, canComment, canPublish, isAdmin, profilePath, isServerAuthenticated,
 } from "../store.js?v=4.24.1.brand1";
-import { createPersonalProfile, savePersonalProfile } from "../serverPlatform.js?v=4.24.1.brand1";
+import { createPersonalProfile, savePersonalProfile, serverRequest } from "../serverPlatform.js?v=4.24.1.brand1";
 import { escapeHtml, timeAgo, fmtDate } from "../lib/util.js";
 import { sealSvg, authorBadges, toast } from "../lib/ui.js";
 import { isPublicExperience } from "../lib/publicExperience.js?v=4.24.1.brand1";
@@ -193,6 +193,7 @@ export function renderProfile(outlet) {
         </form>` : ""}
 
       ${ownerTools(user)}
+      ${user.personalProfile ? '<section class="info-card" aria-labelledby="profile-private-email-title"><h2 id="profile-private-email-title">Linked email</h2><p role="status" data-profile-private-email>Checking your account email…</p></section>' : ""}
       ${accountActivity(user)}
       ${participationHome(user)}
       ${!user.personalProfile ? `<details class="profile-invitation-secondary"><summary>Create a personal profile with an invitation</summary>${createProfileSection(false)}</details>` : ""}
@@ -244,6 +245,14 @@ export function renderProfile(outlet) {
   if (user.personalProfile) {
     const version = profileNavigationVersion;
     const current = () => version === profileNavigationVersion && isServerAuthenticated() && useCurrentUser()?.id === user.id;
+    const privateEmail = outlet.querySelector("[data-profile-private-email]");
+    if (privateEmail) {
+      serverRequest("/api/profile/private").then(({ email }) => {
+        if (current() && privateEmail.isConnected) privateEmail.textContent = email || "No email is linked to this profile.";
+      }).catch(() => {
+        if (current() && privateEmail.isConnected) privateEmail.textContent = "The linked email is unavailable. Reload this page to try again.";
+      });
+    }
     photoEditors.set(outlet, mountProfilePhotoEditor(outlet.querySelector("[data-profile-photo-panel]"), {
       actor:user, isAllowed:current,
       onPublicPhoto:url => { if (current()) { const img = outlet.querySelector("[data-profile-current-avatar]"); if (img) img.src = url; } },

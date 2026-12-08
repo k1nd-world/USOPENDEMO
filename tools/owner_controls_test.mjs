@@ -10,6 +10,7 @@ const opened = () => ({ eligible:true, unlocked:true, expiresAt:new Date(Date.no
 function update(value) { access = value; [...subscribers].forEach(listener => listener(value)); }
 async function action(stage, actor, password) { requests.push({ stage, actor, password }); const next = await request(stage, actor, password); update(next); return next; }
 mock.module(new URL("../store.js?v=4.24.1.brand1", pages), { exports:{ useCurrentUser:() => user, isServerAuthenticated:() => authenticated } });
+mock.module(new URL("../lib/hostedMatchdayOwner.js", pages), { exports:{ mountHostedMatchdayOwner:() => () => {} } });
 mock.module(new URL("../lib/ownerAccess.js", pages), { exports:{
   isOwnerActor:actor => !!actor?.id && actor.handle === "n1m",
   getOwnerAccess:() => access,
@@ -97,7 +98,7 @@ test("unlock keeps identity, clears password immediately and mounts all four wor
   finish(opened()); await pending;
   assert.equal(user.role, "observer"); assert.equal(user.id, owner.id);
   assert.equal(mounts.length, 1); assert.equal(mounts[0].isAllowed(), true);
-  for (const selector of ["profile-invitations", "post-submissions-review", "server-reports", "server-appeals"]) assert.match(node("workflows").innerHTML, new RegExp(`data-${selector}`));
+  for (const selector of ["hosted-matchday-owner", "profile-invitations", "post-submissions-review", "server-reports", "server-appeals"]) assert.match(node("workflows").innerHTML, new RegExp(`data-${selector}`));
   assert.equal(document.activeElement, node("access-heading"));
   update(opened()); assert.equal(mounts.length, 1);
 });

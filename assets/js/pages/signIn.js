@@ -22,6 +22,8 @@ export function signInDestination(search = window.location.search) {
   const next = params.get("next");
   if (["submissions", "appeals"].includes(next)) return privateCaseHref(next === "submissions" ? "submission" : "appeal",privateCaseId(search)) || "/" + next;
   if (next === "notifications") return "/notifications";
+  if (next === "safety-drill") return "/safety-drill";
+  if (next === "account-security") return "/account-security";
   if (next === "public-profile") return returnToSocialProfile(params);
   const request = conversationRequest(search);
   return next === "conversation" && request.postId ? conversationHref(request.postId, request) : "/feed";
@@ -31,7 +33,7 @@ export function renderSignIn(outlet) {
   if (isServerAuthenticated()) {
     const user = useCurrentUser();
     const next = new URLSearchParams(window.location.search).get("next");
-    const continueLabel = { conversation:"Return to conversation", "public-profile":"Return to profile", appeals:"View appeals", submissions:"View submissions", notifications:"View notifications" }[next] || "Continue to feed";
+    const continueLabel = { conversation:"Return to conversation", "public-profile":"Return to profile", appeals:"View appeals", submissions:"View submissions", notifications:"View notifications", "safety-drill":"Open the safety drill", "account-security":"Open account security" }[next] || "Continue to feed";
     outlet.innerHTML = `<section class="auth-shell product-auth entry-sign-in entry-sign-in-complete"><div class="auth-card card card-pad stack">
       <span class="eyebrow">Your account</span><h1>Signed in as ${escapeHtml(user.displayName)}</h1>
       <p class="muted">Pick up where you left off.</p>
@@ -53,6 +55,7 @@ export function renderSignIn(outlet) {
       </div>
       <div data-handle-field><label>Public handle<input name="handle" autocomplete="username" autocapitalize="none" spellcheck="false" maxlength="24" required></label></div>
       <label><span data-secret-label>Password</span><input name="pin" type="password" inputmode="text" maxlength="128" autocomplete="current-password" required placeholder="Your password"></label>
+      <label class="field" data-phone-code hidden><span>Authenticator or backup code</span><input name="phoneCode" autocomplete="one-time-code" inputmode="numeric" maxlength="40" disabled></label>
       <a class="text-link entry-auth-recovery" data-link href="${escapeHtml(recoveryHref(window.location.search))}" data-auth-recovery>Forgot your password?</a>
       <button class="btn btn-teal" type="submit">Sign in</button>
       <p class="form-error" data-auth-error role="alert" hidden></p>
@@ -65,6 +68,16 @@ export function renderSignIn(outlet) {
   const modeToggle = form.querySelector("[data-auth-mode-toggle]");
   const error = form.querySelector("[data-auth-error]");
   const recovery = form.querySelector("[data-auth-recovery]");
+  const phoneField = form.querySelector("[data-phone-code]");
+  const phoneCode = form.elements.phoneCode;
+  const showPhone = show => {
+    if (!phoneField || !phoneCode) return;
+    phoneField.hidden = !show;
+    phoneCode.disabled = !show;
+    phoneCode.required = show;
+    phoneCode.value = "";
+    if (show) phoneCode.focus();
+  };
   let previewMode = false;
   let signingIn = false;
   const updateSecret = () => {
@@ -85,6 +98,7 @@ export function renderSignIn(outlet) {
   };
   const chooseMode = (preview, focus = false) => {
     previewMode = preview;
+    showPhone(false);
     if (introCopy) introCopy.textContent = preview ? "Use the account details supplied to you." : "Use your public handle and password.";
     form.querySelector("[data-preview-account-field]").hidden = !preview;
     form.querySelector("[data-handle-field]").hidden = preview;
@@ -104,6 +118,7 @@ export function renderSignIn(outlet) {
   form.elements.userId.addEventListener("change", () => {
     updateSecret(); error.textContent = ""; error.hidden = true;
   });
+  form.elements.handle.addEventListener("input", () => showPhone(false));
   chooseMode(false);
   form.addEventListener("submit", async (event) => {
     event.preventDefault();
@@ -116,10 +131,13 @@ export function renderSignIn(outlet) {
     const destination = signInDestination();
     try {
       const account = previewMode ? form.elements.userId.value : "member_" + form.elements.handle.value.trim().toLowerCase();
-      await loginServerSession(account, form.elements.pin.value);
+      const values = [account, form.elements.pin.value];
+      if (phoneCode && !phoneCode.disabled) values.push(phoneCode.value);
+      await loginServerSession(...values);
       toast("Signed in");
       navigate(destination);
     } catch (problem) {
+      if (["phone_code_required","phone_code_invalid"].includes(problem.code)) showPhone(true);
       error.textContent = problem.message || "Sign-in failed"; error.hidden = false;
     } finally {
       signingIn = false;

@@ -21,9 +21,9 @@ async function arenaRequest(path, options = {}) {
   return payload;
 }
 
-export async function getArenaPublicPreview(code="") {
-  const params = code ? `?${new URLSearchParams({ code })}` : "";
-  return arenaRequest(`/api/audience-arena/public${params}`);
+export async function getArenaPublicPreview(code="", eventSlug="") {
+  const params = eventSlug ? new URLSearchParams({ event:eventSlug }) : code ? new URLSearchParams({ code }) : null;
+  return arenaRequest(`/api/audience-arena/public${params ? `?${params}` : ""}`);
 }
 
 export async function hydrateArenaSession() {
@@ -34,10 +34,10 @@ export async function hydrateArenaSession() {
   return payload;
 }
 
-export async function joinAudienceArena(displayName, roomCode) {
+export async function joinAudienceArena(displayName, roomCode, eventSlug="") {
   const payload = await arenaRequest("/api/audience-arena/join", {
     method:"POST", headers:{ "Content-Type":"application/json" },
-    body:JSON.stringify({ displayName, roomCode }),
+    body:JSON.stringify({ displayName, roomCode, ...(eventSlug ? {eventSlug} : {}) }),
   });
   arenaSession = payload.session;
   return payload;

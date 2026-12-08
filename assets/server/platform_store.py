@@ -7,7 +7,10 @@ import secrets
 import sqlite3
 import unicodedata
 import uuid
+from contextlib import closing
 from datetime import datetime, timedelta, timezone
+from email.headerregistry import Address
+from email.errors import HeaderParseError
 from pathlib import Path
 
 from evidence_store import now_iso
@@ -73,10 +76,32 @@ class InvalidProfileInvitation(PermissionError):
         super().__init__("The invitation is invalid, expired or already used.")
 
 
-def _profile_invite_hash(invitation):
+def _profile_invite_hashes(invitation):
     if not isinstance(invitation, str) or not re.fullmatch(r"[A-Za-z0-9_-]{32}", invitation):
         raise InvalidProfileInvitation()
-    return hashlib.sha256(invitation.encode("ascii")).hexdigest()
+    raw = invitation.encode("ascii")
+    # Older deployments only know the ordinary hash. Never let a rollback
+    # redeem a targeted invitation without enforcing the reserved handle.
+    return hashlib.sha256(raw).hexdigest(), hashlib.sha256(b"scoped-profile:" + raw).hexdigest()
+
+
+def _invitation_contact(email, handle):
+    if not isinstance(email, str) or not isinstance(handle, str):
+        raise ValueError("Enter both a private email address and a public handle.")
+    email, handle = email.strip().lower(), handle.strip().lower()
+    if not email and not handle:
+        return None, None
+    if not re.fullmatch(r"[a-z][a-z0-9]{2,23}", handle):
+        raise ValueError("Enter a public handle of 3–24 letters and numbers, starting with a letter.")
+    if not email or not email.isascii() or len(email) > 254 or any(c.isspace() for c in email):
+        raise ValueError("Enter a valid private email address.")
+    try:
+        address = Address(addr_spec=email)
+    except (ValueError, TypeError, HeaderParseError):
+        raise ValueError("Enter a valid private email address.") from None
+    if not address.username or "." not in address.domain or address.addr_spec != email:
+        raise ValueError("Enter a valid private email address.")
+    return email, handle
 
 
 def _validate_avatar_jpeg(jpeg):
@@ -147,7 +172,12 @@ class PlatformStore:
                 CREATE INDEX IF NOT EXISTS idx_auth_failures ON auth_failures(user_id, remote_address, created_at DESC);
                 CREATE TABLE IF NOT EXISTS profile_invitations (
                     token_hash TEXT PRIMARY KEY, expires_at TEXT NOT NULL, used_at TEXT,
-                    public_id TEXT, account_type TEXT NOT NULL DEFAULT 'member', created_at TEXT, created_by TEXT
+                    public_id TEXT, account_type TEXT NOT NULL DEFAULT 'member', created_at TEXT, created_by TEXT,
+                    recipient_email TEXT, reserved_handle TEXT, revoked_at TEXT, revoked_by TEXT
+                );
+                CREATE TABLE IF NOT EXISTS personal_profile_contacts (
+                    user_id TEXT PRIMARY KEY REFERENCES platform_users(user_id),
+                    email TEXT NOT NULL UNIQUE
                 );
                 CREATE TABLE IF NOT EXISTS profile_avatars (
                     user_id TEXT PRIMARY KEY REFERENCES platform_users(user_id),
@@ -193,10 +223,12 @@ class PlatformStore:
             init_notifications(db)
             invite_columns = {row["name"] for row in db.execute("PRAGMA table_info(profile_invitations)")}
             for name, definition in (("public_id", "TEXT"), ("account_type", "TEXT NOT NULL DEFAULT 'member'"),
-                                     ("created_at", "TEXT"), ("created_by", "TEXT")):
+                                     ("created_at", "TEXT"), ("created_by", "TEXT"), ("recipient_email", "TEXT"),
+                                     ("reserved_handle", "TEXT"), ("revoked_at", "TEXT"), ("revoked_by", "TEXT")):
                 if name not in invite_columns:
                     db.execute(f"ALTER TABLE profile_invitations ADD COLUMN {name} {definition}")
             db.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_invitation_public_id ON profile_invitations(public_id)")
+            db.execute("UPDATE profile_invitations SET public_id='invite_' || lower(hex(randomblob(16))) WHERE public_id IS NULL")
             post_columns = {row["name"] for row in db.execute("PRAGMA table_info(platform_posts)")}
             for name, definition in (("revision", "INTEGER NOT NULL DEFAULT 0"), ("edited_at", "TEXT")):
                 if name not in post_columns:
@@ -268,42 +300,92 @@ class PlatformStore:
             return _public_profile(row) if row else None
 
     @staticmethod
-    def _invitation_row(row):
-        return {"id": row["public_id"], "accountType": row["account_type"], "createdAt": row["created_at"],
-                "expiresAt": row["expires_at"], "usedAt": row["used_at"]}
+    def _invitation_row(row, *, include_contact=False):
+        result = {"id": row["public_id"], "accountType": row["account_type"], "createdAt": row["created_at"],
+                  "expiresAt": row["expires_at"], "usedAt": row["used_at"], "revokedAt": row["revoked_at"]}
+        if include_contact and row["recipient_email"]:
+            result.update(email=row["recipient_email"], handle=row["reserved_handle"])
+        return result
 
-    def recent_profile_invitations(self, admin):
+    def recent_profile_invitations(self, admin, *, include_contact=False):
         if admin.get("role") != "admin":
             raise PermissionError("Only moderators can manage invitations.")
-        with self.lock, self.connect() as db:
-            return [self._invitation_row(row) for row in db.execute("""SELECT * FROM profile_invitations
-                WHERE public_id IS NOT NULL ORDER BY created_at DESC LIMIT 30""")]
+        with self.lock, closing(self.connect()) as db:
+            return [self._invitation_row(row, include_contact=include_contact) for row in db.execute("""SELECT *
+                FROM profile_invitations WHERE public_id IS NOT NULL
+                ORDER BY (used_at IS NULL AND revoked_at IS NULL AND expires_at>?) DESC, created_at DESC LIMIT 30""",
+                (now_iso(),))]
 
-    def issue_profile_invitation(self, admin, payload):
+    def issue_profile_invitation(self, admin, payload, *, owner_authorized=None):
         if admin.get("role") != "admin":
             raise PermissionError("Only moderators can issue invitations.")
-        account_type = payload.get("accountType") if isinstance(payload, dict) else None
+        if not isinstance(payload, dict) or payload.keys() - {"accountType", "email", "handle"}:
+            raise ValueError("Choose an invitation type and optional recipient details.")
+        account_type = payload.get("accountType")
         if account_type not in ("member", "publisher"):
             raise ValueError("Choose a member or publisher invitation.")
-        now = datetime.now(timezone.utc)
+        email, handle = _invitation_contact(payload.get("email", ""), payload.get("handle", ""))
         token = secrets.token_urlsafe(24)
+        ordinary_hash, scoped_hash = _profile_invite_hashes(token)
         invite_id = "invite_" + uuid.uuid4().hex
-        with self.lock, self.connect() as db:
-            db.execute("""INSERT INTO profile_invitations(token_hash,expires_at,public_id,account_type,created_at,created_by)
-                VALUES(?,?,?,?,?,?)""", (hashlib.sha256(token.encode("ascii")).hexdigest(), (now + timedelta(days=7)).isoformat(),
-                                       invite_id, account_type, now.isoformat(), admin["id"]))
+        with self.lock, closing(self.connect()) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            now = datetime.now(timezone.utc)
+            if email:
+                if not owner_authorized or not owner_authorized(db):
+                    raise PermissionError("Unlock Owner controls to invite a specific person.")
+                if db.execute("SELECT 1 FROM platform_users WHERE lower(json_extract(profile_json,'$.handle'))=?", (handle,)).fetchone():
+                    raise ValueError("That public handle is already in use.")
+                if db.execute("SELECT 1 FROM personal_profile_contacts WHERE email=?", (email,)).fetchone():
+                    raise ValueError("That email is already linked to a personal profile.")
+                if db.execute("""SELECT 1 FROM profile_invitations
+                    WHERE (reserved_handle=? OR recipient_email=?) AND used_at IS NULL AND revoked_at IS NULL AND expires_at>?""",
+                    (handle, email, now.isoformat())).fetchone():
+                    raise ValueError("An active invitation already reserves that handle or email.")
+            db.execute("""INSERT INTO profile_invitations
+                (token_hash,expires_at,public_id,account_type,created_at,created_by,recipient_email,reserved_handle)
+                VALUES(?,?,?,?,?,?,?,?)""", (scoped_hash if email else ordinary_hash, (now + timedelta(days=7)).isoformat(),
+                                             invite_id, account_type, now.isoformat(), admin["id"], email, handle))
             row = db.execute("SELECT * FROM profile_invitations WHERE public_id=?", (invite_id,)).fetchone()
-            return {"code": token, "invitation": self._invitation_row(row)}
+            return {"code": token, "invitation": self._invitation_row(row, include_contact=bool(email))}
+
+    def revoke_profile_invitations(self, user, payload, *, owner_authorized):
+        ids = payload.get("ids") if isinstance(payload, dict) and set(payload) == {"ids"} else None
+        if not isinstance(ids, list) or not 1 <= len(ids) <= 30 or not all(
+            isinstance(item, str) and re.fullmatch(r"invite_[a-f0-9]{32}", item) for item in ids
+        ) or len(ids) != len(set(ids)):
+            raise ValueError("Select the pending invitations to cancel.")
+        slots = ",".join("?" for _ in ids)
+        with self.lock, closing(self.connect()) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            if not owner_authorized(db):
+                raise PermissionError("Unlock Owner controls to cancel invitations.")
+            now = now_iso()
+            rows = list(db.execute("SELECT * FROM profile_invitations WHERE public_id IN (" + slots + ")", ids))
+            if len(rows) != len(ids) or any(row["used_at"] or (not row["revoked_at"] and row["expires_at"] <= now) for row in rows):
+                raise ValueError("Only pending invitations can be cancelled. Refresh the list and try again.")
+            # The expiry also invalidates the code if production rolls back
+            # to a release that does not understand the revocation fields.
+            db.execute("UPDATE profile_invitations SET revoked_at=?,revoked_by=?,expires_at=? "
+                       "WHERE revoked_at IS NULL AND public_id IN (" + slots + ")", [now, user["id"], now, *ids])
+            rows = {row["public_id"]: row for row in db.execute("SELECT * FROM profile_invitations WHERE public_id IN (" + slots + ")", ids)}
+            return [self._invitation_row(rows[identifier], include_contact=True) for identifier in ids]
+
+    def private_profile_email(self, user_id):
+        with self.lock, closing(self.connect()) as db:
+            row = db.execute("""SELECT c.email FROM personal_profile_contacts c
+                JOIN platform_users u USING(user_id) WHERE c.user_id=? AND u.active=1""", (user_id,)).fetchone()
+            return row["email"] if row else None
 
     def check_profile_invitation(self, invitation):
-        invite_hash = _profile_invite_hash(invitation)
-        with self.lock, self.connect() as db:
+        hashes = _profile_invite_hashes(invitation)
+        with self.lock, closing(self.connect()) as db:
             if not db.execute("""SELECT 1 FROM profile_invitations
-                    WHERE token_hash=? AND used_at IS NULL AND expires_at>?""", (invite_hash, now_iso())).fetchone():
+                    WHERE token_hash IN (?,?) AND used_at IS NULL AND revoked_at IS NULL AND expires_at>?""", (*hashes, now_iso())).fetchone():
                 raise InvalidProfileInvitation()
 
     def create_personal_profile(self, invitation, handle, password, fields, classify, *, avatar_jpeg, previous_session=None):
-        invite_hash = _profile_invite_hash(invitation)
+        hashes = _profile_invite_hashes(invitation)
         _validate_avatar_jpeg(avatar_jpeg)
         handle = handle.strip().lower() if isinstance(handle, str) else ""
         if not re.fullmatch(r"[a-z][a-z0-9]{2,23}", handle):
@@ -319,24 +401,31 @@ class PlatformStore:
                        baseFollowers=0, createdAt=now_iso(), avatarUrl=DEFAULT_AVATAR_URL)
         salt = secrets.token_bytes(16)
         verifier = _hash_pin(password, salt)
-        with self.lock, self.connect() as db:
+        with self.lock, closing(self.connect()) as db, db:
             db.execute("BEGIN IMMEDIATE")
-            invite = db.execute("SELECT account_type FROM profile_invitations WHERE token_hash=? AND used_at IS NULL AND expires_at>?",
-                                (invite_hash, now_iso())).fetchone()
+            now = now_iso()
+            invite = db.execute("""SELECT token_hash, account_type, recipient_email, reserved_handle FROM profile_invitations
+                WHERE token_hash IN (?,?) AND used_at IS NULL AND revoked_at IS NULL AND expires_at>?""", (*hashes, now)).fetchone()
             if not invite:
                 raise InvalidProfileInvitation()
-            redeemed = db.execute("""UPDATE profile_invitations SET used_at=?
-                WHERE token_hash=? AND used_at IS NULL AND expires_at>?""", (now_iso(), invite_hash, now_iso()))
-            if redeemed.rowcount != 1:
-                raise InvalidProfileInvitation()
+            invite_hash = invite["token_hash"]
+            if invite["reserved_handle"] and invite["reserved_handle"] != handle:
+                raise ValueError("Enter the handle specified in your invitation.")
+            if db.execute("""SELECT 1 FROM profile_invitations
+                WHERE token_hash<>? AND reserved_handle=? AND used_at IS NULL AND revoked_at IS NULL AND expires_at>?""",
+                (invite_hash, handle, now)).fetchone():
+                raise ValueError("That public handle is reserved. Choose a different handle.")
             if db.execute("SELECT 1 FROM platform_users WHERE lower(json_extract(profile_json,'$.handle'))=?", (handle,)).fetchone():
                 raise ValueError("That handle is already in use.")
             if previous_session:
-                db.execute("UPDATE auth_sessions SET revoked_at=? WHERE token_hash=?", (now_iso(), previous_session["tokenHash"]))
+                db.execute("UPDATE auth_sessions SET revoked_at=? WHERE token_hash=?", (now, previous_session["tokenHash"]))
             profile["canPost"] = invite["account_type"] == "publisher"
             db.execute("""INSERT INTO platform_users
                 (user_id,role,verification_status,can_post,pin_salt,pin_hash,profile_json)
                 VALUES (?,'observer','unverified',?,?,?,?)""", (user_id, int(profile["canPost"]), salt, verifier, json.dumps(profile)))
+            if invite["recipient_email"]:
+                db.execute("INSERT INTO personal_profile_contacts (user_id,email) VALUES (?,?)", (user_id, invite["recipient_email"]))
+            db.execute("UPDATE profile_invitations SET used_at=? WHERE token_hash=?", (now, invite_hash))
             review = self._queue_personal_avatar(db, user_id, avatar_jpeg)
             return {**self._new_session(db, profile), "avatarReview": review}
 
@@ -457,17 +546,19 @@ class PlatformStore:
                        (status, now_iso(), reviewer["id"], version))
             return {"id": version, "status": status}
 
-    def _new_session(self, db, profile):
+    def _new_session(self, db, profile, *, phone_verified=False):
         raw_token = secrets.token_urlsafe(32)
         token_hash = hashlib.sha256(raw_token.encode("utf-8")).hexdigest()
         csrf = secrets.token_urlsafe(24)
         created = datetime.now(timezone.utc)
         expires = created + timedelta(hours=SESSION_HOURS)
+        if phone_verified:
+            db.execute("INSERT INTO phone_session_grants VALUES (?,?)", (token_hash, profile["id"]))
         db.execute("""INSERT INTO auth_sessions (token_hash,user_id,csrf_token,created_at,expires_at)
             VALUES (?,?,?,?,?)""", (token_hash, profile["id"], csrf, created.isoformat(), expires.isoformat()))
         return {"token": raw_token, "csrfToken": csrf, "expiresAt": expires.isoformat(), "user": profile}
 
-    def authenticate(self, user_id, pin, remote_address="local"):
+    def authenticate(self, user_id, pin, remote_address="local", *, second_factor=None):
         user_id = str(user_id or "")[:80]
         remote_address = str(remote_address or "local")[:120]
         threshold = (datetime.now(timezone.utc) - timedelta(minutes=10)).isoformat()
@@ -486,8 +577,9 @@ class PlatformStore:
                 db.execute("INSERT INTO auth_failures (user_id,remote_address,created_at) VALUES (?,?,?)", (user_id, remote_address, now_iso()))
                 db.commit()
                 raise PermissionError("The account or password was not recognised.")
+            phone_verified = bool(second_factor and second_factor(db, user_id))
             db.execute("DELETE FROM auth_failures WHERE user_id=? AND remote_address=?", (user_id, remote_address))
-            return self._new_session(db, _public_profile(row))
+            return self._new_session(db, _public_profile(row), phone_verified=phone_verified)
 
     def change_personal_password(self, session, current_password, new_password, remote_address="local"):
         if not isinstance(current_password, str) or not isinstance(new_password, str) or not (

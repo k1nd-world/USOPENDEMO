@@ -54,6 +54,7 @@ export function combineMediaEvidence(evidence = {}, caption = "", context = {}) 
   return {
     outcome:decision.outcome,
     category:decision.category || "media_context",
+    correctionField:decision === captionDecision ? "caption" : "photo",
     reason:decision.outcome === "clean" ? "Caption, readable embedded text and available visual evidence passed the safety policy" : `${decision.reason} in ${source}`,
     checks,
     ocr:{

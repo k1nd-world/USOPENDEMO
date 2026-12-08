@@ -75,6 +75,8 @@ const input = () => root.querySelector("[data-post-input]");
 const upload = () => root.querySelector("[data-photo-upload]");
 const action = () => root.querySelector("[data-post-submit]");
 const error = () => root.querySelector("[data-post-error]");
+const captionError = () => root.querySelector("[data-caption-error]");
+const descriptionError = () => root.querySelector("[data-description-error]");
 const uploadError = () => root.querySelector("[data-upload-error]");
 const preview = () => root.querySelector("[data-upload-preview]");
 function write(text) { input().value = text; input().safeInput(text); }
@@ -165,11 +167,12 @@ test("FileReader and image decoding failures keep the draft and clear after corr
 
 test("empty post error is persistent, associated with the text and clears on editing", async () => {
   await action().fire("click");
-  assert.match(error().textContent, /Write something or add a photo/); stillVisible(error());
+  assert.match(captionError().textContent, /Write something or add a photo/); stillVisible(captionError());
   assert.equal(input().attrs.get("aria-invalid"), "true");
-  assert.equal(input().attrs.get("aria-describedby"), "post-action-error");
+  assert.equal(input().attrs.get("aria-describedby"), "post-mention-help post-caption-error");
+  assert.equal(input().focused, true);
   write("A corrected fictional draft.");
-  assert.equal(error().hidden, true);
+  assert.equal(captionError().hidden, true);
   assert.equal(input().attrs.get("aria-invalid"), "false");
   assert.deepEqual(toasts, []);
 });
@@ -248,14 +251,68 @@ test("optional photo description survives reopening and publishing opens its exa
   assert.equal(destination, "/feed?post=published-fixture");
 });
 
-test("a new attachment uses generic alt text until the author describes it", async () => {
+test("replacing a photo keeps the caption and description editable, including after reopening", async () => {
+  write("A caption for the tennis photo.");
   await choose(photo());
-  root.querySelector("[data-photo-description]").value = "The old image";
+  root.querySelector("[data-photo-description]").value = "A tennis ball near the line.";
   await root.querySelector("[data-photo-description]").fire("input");
   await choose(photo({name:"private-device-replacement.png"}));
+  await reopen();
+  assert.equal(root.querySelector("[data-photo-description]").value, "A tennis ball near the line.");
+  assert.equal(input().value, "A caption for the tennis photo.");
+  assert.match(preview().innerHTML, /private-device-replacement.png/);
+  root.querySelector("[data-photo-description]").value = "A tennis ball on a grass court.";
+  await root.querySelector("[data-photo-description]").fire("input");
+  await action().fire("click");
+  assert.equal(calls.at(-1).imageAlt, "A tennis ball on a grass court.");
+  await photoAction("remove");
+  await choose(photo({name:"private-device-name.png"}));
   await action().fire("click");
   assert.equal(calls.at(-1).imageAlt, "Photo attached to this post");
   assert.equal(root.querySelector("[data-photo-description]").value, "");
+});
+
+test("photo, caption and publication progress follow actual awaited stages", async () => {
+  write("A fictional caption."); await choose(photo());
+  const status = root.querySelector("[data-publish-progress]");
+  let go;
+  photoPrepare = upload => new Promise(resolve => { go = () => resolve({file:upload.file,imageUrl:upload.dataUrl}); });
+  const sequence = [];
+  moderate = async options => {
+    options.onProgress("caption"); sequence.push(status.textContent);
+    options.onProgress("publish"); sequence.push(status.textContent);
+  };
+  const sending = action().fire("click");
+  assert.equal(status.textContent, "Checking photo…");
+  assert.equal(action().disabled, true);
+  await action().fire("click");
+  assert.equal(calls.length, 0);
+  go(); await sending;
+  assert.deepEqual(sequence, ["Checking caption…", "Publishing post…"]);
+  assert.equal(calls.length, 1);
+  assert.equal(status.textContent, "");
+  assert.equal(action().disabled, false);
+});
+
+test("attachment and description failures point to the right control and retain the draft on retry", async () => {
+  write("A fictional caption."); await choose(photo());
+  const description = root.querySelector("[data-photo-description]");
+  description.value = "A fictional description."; await description.fire("input");
+  moderate = async options => options.onActionError("The photo check is unavailable.", {stage:"check",field:"photo",invalid:false});
+  await action().fire("click");
+  assert.equal(upload().attrs.get("aria-invalid"), "false");
+  assert.match(upload().attrs.get("aria-describedby"), /post-upload-error/);
+  assert.equal(error().hidden, true); stillVisible(uploadError());
+  write("An edited fictional caption.");
+  assert.equal(uploadError().hidden, false);
+  moderate = async options => options.onActionError("Review the photo description.", {stage:"publish",field:"description",focus:true});
+  await action().fire("click");
+  assert.match(descriptionError().textContent, /photo description/);
+  assert.equal(description.attrs.get("aria-invalid"), "true");
+  assert.match(description.attrs.get("aria-describedby"), /post-photo-description-error/);
+  assert.equal(description.focused, true);
+  assert.equal(description.value, "A fictional description.");
+  assert.equal(input().value, "An edited fictional caption.");
 });
 
 test("sample and uploaded photos have one visible current preview and explicit removal", async () => {

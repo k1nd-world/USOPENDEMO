@@ -880,6 +880,9 @@ body.public-experience-active {
 .create-wrap .composer-attachment-row .composer-upload { margin-top: 0; border: 1px solid var(--line-strong); background: #fff; color: var(--brand-black); }
 .create-wrap .composer-attachment-row .composer-upload:hover { background: var(--brand-accent-tint); }
 .create-wrap .composer-foot { padding-top: 14px; border-top: 1px solid var(--line); }
+.create-wrap .composer-publish-feedback { font-size: .875rem; line-height: 1.45; }
+.create-wrap .composer-publish-feedback .hint[hidden] { display: none; }
+.create-wrap .composer-publish-feedback [data-publish-progress] { font-weight: 700; }
 .create-wrap .composer-draft-state { display: flex; flex-wrap: wrap; align-items: center; gap: 0 10px; margin: 12px 0 0; }
 .create-wrap .composer-draft-state p { flex: 1 1 210px; margin: 0; color: var(--muted); font-size: .83rem; line-height: 1.45; }
 .create-wrap .composer-draft-state .btn { min-height: 44px; }
@@ -926,6 +929,7 @@ body.public-experience-active {
 .safety-wrap .muted { margin: 4px 0 12px; font-size: .9rem; }
 .safety-wrap .btn { min-height: 44px; white-space: normal; }
 .safety-wrap [hidden] { display: none; }
+.safety-drill-page [hidden], .entry-sign-in [data-phone-code][hidden] { display: none; }
 .safety-intimate { min-width: 0; margin: 16px 0; padding: 12px; border: 1px solid var(--line); border-radius: 8px; }
 .safety-checkbox { display: flex; gap: 8px; align-items: flex-start; padding-block: 10px; }
 .safety-checkbox input { width: 20px; height: 20px; flex: none; accent-color: var(--brand-accent-ink); }
@@ -942,7 +946,7 @@ body.public-experience-active {
 @media (max-width: 720px) {
   .create-wrap .composer textarea { font-size: 1rem; }
   .create-wrap .composer-foot { flex-wrap: wrap; }
-  .create-wrap .composer-foot .hint { flex: 1 1 100%; }
+  .create-wrap .composer-publish-feedback { flex: 1 1 100%; }
   .create-wrap .composer-foot [data-post-submit] { min-height: 48px; width: 100%; }
   .create-wrap .composer-current-photo { grid-template-columns: 84px minmax(0, 1fr); padding: 10px; }
   .create-wrap .composer-photo-actions .btn { flex: 1 1 auto; }
@@ -1133,6 +1137,8 @@ body.public-experience-active {
 .invitation-admin-list table { width: 100%; min-width: 520px; border-collapse: collapse; }
 .invitation-admin-list :is(th, td) { padding: 12px 10px; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; font-size: .9rem; }
 .invitation-admin-list td small { display: block; margin-top: 5px; color: var(--muted); }
+.invitation-admin-list .invitation-checkbox { width: 44px; min-height: 44px; place-items: center; }
+.invitation-admin-list .invitation-checkbox input { width: 18px; min-height: 18px; margin: 0; }
 .invitation-admin .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
 @media (max-width: 540px) {
   .invitation-admin .adm-head { align-items: flex-start; flex-wrap: wrap; }

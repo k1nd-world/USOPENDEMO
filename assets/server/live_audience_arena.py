@@ -1,4 +1,5 @@
 import hashlib
+import hmac
 import re
 import secrets
 import sqlite3
@@ -6,6 +7,7 @@ import threading
 import time
 import uuid
 from datetime import datetime, timezone
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from evidence_store import now_iso
 from public_emoji import validate_public_emoji
@@ -16,6 +18,10 @@ ARENA_CODE = "K1ND23"
 ARENA_VERSION = "live-audience-arena-4.24.1"
 REMOVED_REACTION_SENTINEL = "[Reaction removed at the author’s request]"
 REACTION_ID = re.compile(r"arena_msg_[0-9a-f]{32}")
+HOSTED_EVENT_ID = "arena_k1nd_hosted_match"
+HOSTED_EVENT_SLUG = re.compile(r"[a-z0-9-]{1,72}")
+HOSTED_EVENT_STATES = {"waiting", "live", "finished"}
+HOSTED_ROOM_CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
 
 ARENA_DEFINITIONS = (
     {
@@ -144,6 +150,15 @@ class LiveAudienceArena:
                 );
                 CREATE INDEX IF NOT EXISTS idx_arena_event_revision
                     ON arena_events(arena_id, revision);
+                CREATE TABLE IF NOT EXISTS arena_hosted_event (
+                    arena_id TEXT PRIMARY KEY REFERENCES arena_state(arena_id),
+                    public_slug TEXT NOT NULL UNIQUE,
+                    title TEXT NOT NULL, court TEXT NOT NULL,
+                    player TEXT NOT NULL, opponent TEXT NOT NULL,
+                    starts_at TEXT NOT NULL, local_start TEXT NOT NULL,
+                    time_zone TEXT NOT NULL, phase TEXT NOT NULL
+                        CHECK(phase IN ('waiting','live','finished')), revision INTEGER NOT NULL
+                );
             """)
             participants = {row["name"] for row in db.execute("PRAGMA table_info(arena_participants)")}
             if "member_id" not in participants:
@@ -200,9 +215,100 @@ class LiveAudienceArena:
             raise ValueError("Use letters, numbers, spaces, hyphens or apostrophes in the event display name.")
         return name
 
-    def public_preview(self, code=None):
+    @staticmethod
+    def _hosted_event(db):
+        return db.execute("SELECT * FROM arena_hosted_event WHERE arena_id=?", (HOSTED_EVENT_ID,)).fetchone()
+
+    @staticmethod
+    def _hosted_event_view(row):
+        return {
+            "id": row["arena_id"], "slug": row["public_slug"], "name": row["title"],
+            "sport": "Tennis", "court": row["court"], "hosted": True,
+            "startsAt": row["starts_at"], "timeZone": row["time_zone"], "status": row["phase"],
+            "score": {"player": row["player"], "opponent": row["opponent"]},
+        }
+
+    @classmethod
+    def _hosted_owner_view(cls, db, row):
+        if not row:
+            return None
+        state = db.execute("SELECT room_code FROM arena_state WHERE arena_id=?", (HOSTED_EVENT_ID,)).fetchone()
+        return {**cls._hosted_event_view(row), "roomCode": state["room_code"],
+                "localStart": row["local_start"], "revision": row["revision"]}
+
+    def hosted_event_for_owner(self, authorize):
+        with self.lock, self.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            if not authorize(db):
+                raise PermissionError("Unlock Owner controls to view the hosted match.")
+            return self._hosted_owner_view(db, self._hosted_event(db))
+
+    def save_hosted_event(self, payload, owner_id, authorize):
+        fields = {"title", "court", "player", "opponent", "localStart", "timeZone", "phase", "revision"}
+        if (not isinstance(payload, dict) or set(payload) != fields
+                or any(not isinstance(payload[field], str) for field in fields - {"revision"})
+                or type(payload["revision"]) is not int or payload["revision"] < 0):
+            raise ValueError("Enter the event details and its current revision.")
+        text = [" ".join(payload[field].split()) for field in ("title", "court", "player", "opponent")]
+        if any(not 2 <= len(value) <= limit for value, limit in zip(text, (100, 65, 65, 65))):
+            raise ValueError("Enter a match title, court, and two player or team names.")
+        if any(self.safety.classify(value).get("outcome") != "clean" for value in text):
+            raise ValueError("Check the event details for wording that cannot be shared publicly.")
+        phase = payload["phase"]
+        if phase not in HOSTED_EVENT_STATES:
+            raise ValueError("Choose Waiting, Live or Finished.")
+        local_start, time_zone = payload["localStart"], payload["timeZone"].strip()
+        try:
+            if not re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}", local_start) or len(time_zone) > 64:
+                raise ValueError()
+            scheduled = datetime.fromisoformat(local_start)
+            zone = ZoneInfo(time_zone)
+            start = scheduled.replace(tzinfo=zone).astimezone(timezone.utc)
+            alternate = scheduled.replace(tzinfo=zone, fold=1).astimezone(timezone.utc)
+            if start != alternate:
+                raise ValueError()
+        except (ValueError, ZoneInfoNotFoundError, OverflowError) as error:
+            raise ValueError("Choose a valid local start time and time zone, such as Europe/London. Use a time outside any daylight-saving clock change.") from error
+
+        with self.lock, self.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            if not authorize(db):
+                raise PermissionError("Unlock Owner controls to change the hosted match.")
+            row = self._hosted_event(db)
+            current = self._hosted_owner_view(db, row)
+            if payload["revision"] != (current["revision"] if current else 0):
+                raise ValueError("Matchday changed since this form opened. Reload the event before saving again.")
+            state = "open" if phase == "live" else "paused"
+            if row:
+                slug = row["public_slug"]
+                db.execute("UPDATE arena_state SET status=?,updated_by=? WHERE arena_id=?", (state, owner_id, HOSTED_EVENT_ID))
+            else:
+                # Separate public identifier and unguessable entrance code. Only Owner can read the code.
+                title_stub = re.sub(r"[^a-z0-9]+", "-", text[0].lower()).strip("-")[:50].rstrip("-") or "matchday"
+                slug = title_stub + "-" + secrets.token_hex(4)
+                room_code = "".join(secrets.choice(HOSTED_ROOM_CODE_ALPHABET) for _ in range(12))
+                db.execute("""INSERT INTO arena_state VALUES
+                    (?, ?, ?, 0, 'heightened', 'quiet', 'all_verified', 1, ?, ?)""",
+                    (HOSTED_EVENT_ID, room_code, state, owner_id, now_iso()))
+            db.execute("""INSERT INTO arena_hosted_event VALUES (?,?,?,?,?,?,?,?,?,?,?)
+                ON CONFLICT(arena_id) DO UPDATE SET title=excluded.title,court=excluded.court,
+                    player=excluded.player,opponent=excluded.opponent,starts_at=excluded.starts_at,
+                    local_start=excluded.local_start,time_zone=excluded.time_zone,
+                    phase=excluded.phase,revision=excluded.revision""",
+                (HOSTED_EVENT_ID, slug, *text, start.isoformat(), local_start, time_zone, phase, payload["revision"] + 1))
+            revision = self._bump(db, HOSTED_EVENT_ID, "hosted_event_updated", "Host", f"Event status {phase}")
+            result = self._hosted_owner_view(db, self._hosted_event(db))
+        self._notify(revision)
+        return result
+
+    def public_preview(self, code=None, event_slug=None):
         arena_id = self.arena_id_for_code(code) or ARENA_ID
         with self.lock, self.connect() as db:
+            hosted = self._hosted_event(db)
+            if event_slug is not None:
+                if not hosted or event_slug != hosted["public_slug"]:
+                    return None
+                arena_id = HOSTED_EVENT_ID
             state = dict(db.execute("SELECT * FROM arena_state WHERE arena_id=?", (arena_id,)).fetchone())
             active = db.execute(
                 "SELECT COUNT(*) FROM arena_participants WHERE arena_id=? AND status='active' AND expires_at>?",
@@ -210,7 +316,8 @@ class LiveAudienceArena:
             ).fetchone()[0]
         return {
             "version": ARENA_VERSION,
-            "event": self._event(arena_id),
+            "event": self._hosted_event_view(hosted) if event_slug else self._event(arena_id),
+            "featuredEvent": self._hosted_event_view(hosted) if not event_slug and hosted and hosted["phase"] != "finished" else None,
             "status": state["status"],
             "activeParticipants": active,
             "roomCodeRequired": True,
@@ -219,33 +326,50 @@ class LiveAudienceArena:
             "courtsAvailable": len(ARENA_DEFINITIONS),
         }
 
-    def join(self, payload, member_id=None):
-        payload = payload or {}
+    def join(self, payload, member_id=None, previous_token=None):
+        if not isinstance(payload, dict):
+            raise ValueError("Enter an event display name and room code.")
         room_code = str(payload.get("roomCode") or "").strip().upper()
-        arena = ARENA_BY_CODE.get(room_code)
-        if not arena:
-            raise PermissionError("That Arena room code is not active.")
-        arena_id = arena["id"]
+        event_slug = payload.get("eventSlug")
         display_name = self._validate_name(payload.get("displayName"))
         token = secrets.token_urlsafe(32)
         csrf = secrets.token_urlsafe(24)
         participant_id = "arena_fan_" + uuid.uuid4().hex
         now = time.time()
         with self.lock, self.connect() as db:
-            state = db.execute("SELECT status FROM arena_state WHERE arena_id=?", (arena_id,)).fetchone()
-            if not state or state["status"] != "open":
-                raise PermissionError("The presenter has paused audience joining.")
+            if event_slug is not None:
+                hosted = self._hosted_event(db)
+                arena_id = HOSTED_EVENT_ID
+                state = db.execute("SELECT room_code,status FROM arena_state WHERE arena_id=?", (arena_id,)).fetchone()
+                if (not isinstance(event_slug, str) or not HOSTED_EVENT_SLUG.fullmatch(event_slug)
+                        or not hosted or event_slug != hosted["public_slug"] or not state
+                        or not room_code.isascii() or not hmac.compare_digest(room_code, state["room_code"])):
+                    raise PermissionError("That Arena room code is not active for this match.")
+                if hosted["phase"] == "finished":
+                    raise PermissionError("This match has finished. The room has closed to new attendees.")
+                if previous_token:
+                    db.execute("""UPDATE arena_participants SET status='left'
+                                  WHERE arena_id=? AND token_hash=? AND status='active'""",
+                               (arena_id, self._token_hash(previous_token)))
+            else:
+                arena_id = self.arena_id_for_code(room_code)
+                if not arena_id:
+                    raise PermissionError("That Arena room code is not active.")
+                state = db.execute("SELECT status FROM arena_state WHERE arena_id=?", (arena_id,)).fetchone()
+                if not state or state["status"] != "open":
+                    raise PermissionError("The presenter has paused audience joining.")
+            badge = "Room pass" if event_slug else "Event verified"
             active = db.execute(
                 "SELECT COUNT(*) FROM arena_participants WHERE arena_id=? AND status='active' AND expires_at>?",
                 (arena_id, now),
             ).fetchone()[0]
             if active >= 40:
-                raise ArenaRateLimited("The local Arena is at its 40-participant demonstration limit.", 15)
+                raise ArenaRateLimited("This match room has reached its 40-attendee capacity.", 15)
             db.execute("""INSERT INTO arena_participants
                 (participant_id,arena_id,token_hash,csrf_token,display_name,badge,status,
                  joined_at,last_seen,expires_at,clean_messages,interventions,member_id)
-                VALUES (?,?,?,?,?,'Event verified','active',?,?,?,?,0,?)""", (
-                    participant_id, arena_id, self._token_hash(token), csrf, display_name,
+                VALUES (?,?,?,?,?,?,'active',?,?,?,?,0,?)""", (
+                    participant_id, arena_id, self._token_hash(token), csrf, display_name, badge,
                     now_iso(), now, now + 8 * 60 * 60, 0, member_id,
                 ))
             revision = self._bump(db, arena_id, "participant_joined", display_name, "Temporary event pass joined")
@@ -254,9 +378,10 @@ class LiveAudienceArena:
             "token": token,
             "session": {
                 "authenticated": True, "participantId": participant_id,
-                "displayName": display_name, "badge": "Event verified",
+                "displayName": display_name, "badge": badge,
                 "csrfToken": csrf, "expiresAt": datetime.fromtimestamp(now + 8 * 60 * 60, timezone.utc).isoformat(),
-                "temporary": True, "arenaId": arena_id, "roomCode": room_code,
+                "temporary": True, "arenaId": arena_id,
+                **({"eventSlug": event_slug} if event_slug else {"roomCode": room_code}),
             },
             "arena": self.summary("fan", participant_id, arena_id),
         }
@@ -272,13 +397,15 @@ class LiveAudienceArena:
             if not row:
                 return None
             db.execute("UPDATE arena_participants SET last_seen=? WHERE participant_id=?", (now, row["participant_id"]))
+            hosted = self._hosted_event(db) if row["arena_id"] == HOSTED_EVENT_ID else None
         return {
             "authenticated": True, "participantId": row["participant_id"],
             "displayName": row["display_name"], "badge": row["badge"],
             "csrfToken": row["csrf_token"],
             "expiresAt": datetime.fromtimestamp(row["expires_at"], timezone.utc).isoformat(),
             "temporary": True, "arenaId": row["arena_id"],
-            "roomCode": ARENA_BY_ID.get(row["arena_id"], {}).get("code"),
+            **({"eventSlug": hosted["public_slug"]} if hosted else
+               {"roomCode": ARENA_BY_ID.get(row["arena_id"], {}).get("code")}),
         }
 
     def leave(self, participant_id):
@@ -313,6 +440,10 @@ class LiveAudienceArena:
             arena_id = participant["arena_id"]
             state = dict(db.execute("SELECT * FROM arena_state WHERE arena_id=?", (arena_id,)).fetchone())
             if state["status"] != "open":
+                if arena_id == HOSTED_EVENT_ID:
+                    phase = self._hosted_event(db)["phase"]
+                    raise PermissionError("This match has finished. Reactions are closed." if phase == "finished"
+                                          else "Reactions open when the host starts the match.")
                 raise PermissionError("The presenter has paused new Arena messages.")
             self._enforce_rate_limit(db, participant["participant_id"], state, text)
             row = self._record(
@@ -353,12 +484,13 @@ class LiveAudienceArena:
             raise ArenaRateLimited("That reaction was already received. Try a new point.", 5)
 
     def _record(self, db, arena_id, participant_id, display_name, text, source_kind, state, started=None):
-        arena = self.definition(arena_id)
+        hosted = self._hosted_event(db) if arena_id == HOSTED_EVENT_ID else None
+        arena = dict(hosted) if hosted else self.definition(arena_id)
         prior_harm = db.execute(
             "SELECT COUNT(*) FROM arena_messages WHERE arena_id=? AND outcome!='clean'", (arena_id,)
         ).fetchone()[0]
         context = {
-            "targetUserId": arena["targetUserId"], "targetRole": "professional athlete",
+            "targetUserId": arena.get("targetUserId"), "targetRole": "professional athlete",
             "targetIsAthlete": True, "postMatchWindow": True,
             "turnsConsidered": 12, "cumulativeSignals": min(8, prior_harm),
         }
@@ -534,9 +666,16 @@ class LiveAudienceArena:
                     "SELECT arena_id FROM arena_participants WHERE participant_id=?", (participant_id,)
                 ).fetchone()
             arena_id = participant_arena["arena_id"] if participant_arena else ARENA_ID
-        arena_id = self._resolve_arena_id({"arenaId": arena_id or ARENA_ID})
-        arena_definition = self.definition(arena_id)
+        hosted_room = arena_id == HOSTED_EVENT_ID
+        if hosted_room and view != "fan":
+            raise PermissionError("Use Owner controls to manage the hosted Matchday event.")
+        if not hosted_room:
+            arena_id = self._resolve_arena_id({"arenaId": arena_id or ARENA_ID})
         with self.lock, self.connect() as db:
+            hosted = self._hosted_event(db) if hosted_room else None
+            if hosted_room and not hosted:
+                raise ValueError("This Matchday event is unavailable.")
+            arena_definition = dict(hosted) if hosted else self.definition(arena_id)
             state = dict(db.execute("SELECT * FROM arena_state WHERE arena_id=?", (arena_id,)).fetchone())
             rows = self._message_rows(db, arena_id)
             participant_rows = [dict(row) for row in db.execute("""SELECT participant_id,display_name,badge,
@@ -564,7 +703,7 @@ class LiveAudienceArena:
                 categories[row["category"]] = categories.get(row["category"], 0) + 1
         common = {
             "version": ARENA_VERSION, "revision": state["revision"],
-            "view": view, "event": self._event(arena_id),
+            "view": view, "event": self._hosted_event_view(hosted) if hosted else self._event(arena_id),
             "state": {
                 "status": state["status"], "slowMode": bool(state["slow_mode"]),
                 "shieldLevel": state["shield_level"], "digestMode": state["digest_mode"],
@@ -594,7 +733,8 @@ class LiveAudienceArena:
                 "automaticAccountAction": False, "externalDelivery": False,
             },
             "boundaries": {
-                "simulation": "The match, score and rehearsal traffic are simulated. Live audience entries use the active K1ND server safety engine.",
+                "simulation": ("This room is for a hosted event. Sportmicro tour scores are shown separately."
+                               if hosted else "The match, score and rehearsal traffic are simulated. Live audience entries use the active K1ND server safety engine."),
                 "privacy": "Non-clean originals are not stored in the Arena transcript. Athlete and presenter payloads contain safe text or redacted metadata only.",
                 "latency": "Displayed latency is measured on this local demonstration host, not a production service-level claim.",
                 "operations": "No sanction, governing-body notification, venue-security message or emergency action occurs automatically.",

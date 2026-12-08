@@ -44,6 +44,25 @@ function auditTextForBlockedAttempt(text, category) {
   return text;
 }
 
+function postCorrectionField(decision, enforcement, imageAnalysis) {
+  if (decision.category === "server_media_evidence") return "photo";
+  if (enforcement?.serverDecision?.category === decision.category
+      && enforcement.serverDecision.outcome === decision.outcome) return "caption";
+  if (decision.category === "image_context" || decision.category === "media_safety"
+      || (imageAnalysis && decision.category === imageAnalysis.category)) return imageAnalysis?.correctionField || "photo";
+  return "caption";
+}
+
+function publicationCorrection(error) {
+  if (error?.code === "photo_description_invalid") {
+    return {field:"description", message:"Review the wording in the photo description and try again."};
+  }
+  if (error?.code === "photo_attachment_invalid") {
+    return {field:"photo", message:"We couldn’t attach this photo. Choose it again or replace it before publishing."};
+  }
+  return null;
+}
+
 // submitWithModeration({
 //   user, contentType, text, postId?, imageUrl?, imageAlt?, photoKey?, imageAnalysis?,
 //   onPublish, onEditRequest?, onReviewSubmitted?
@@ -54,24 +73,29 @@ function auditTextForBlockedAttempt(text, category) {
 export async function submitWithModeration({
   user, contentType, text, postId, parentId, sport, imageUrl, imageAlt, photoKey, imageAnalysis, guardIncident,
   moderationContext,
-  onPublish, onEditRequest, onReviewSubmitted, onActionError, onRemovePhoto,
+  onPublish, onEditRequest, onReviewSubmitted, onActionError, onRemovePhoto, onProgress, onCorrection,
 }) {
   const trimmed = (text || "").trim();
   if (!trimmed) return;
   const returnFocus = moderationReturnFocus(user, contentType, postId);
   const item = contentType === "comment" ? "comment" : "post";
   const itemTitle = item === "comment" ? "Comment" : "Post";
-  const actionError = (message, stage) => {
-    if (onActionError) onActionError(message, { stage });
+  let requestedEditField;
+  const actionError = (message, stage, details) => {
+    if (details?.field) requestedEditField = details.field;
+    if (onActionError) onActionError(message, { stage, ...details });
     else toast(message);
   };
-  const unsupportedInput = () => {
-    if (onActionError) onActionError(UNSUPPORTED_EMOJI_MESSAGE, {stage:"check",code:"unsupported_emoji"});
+  const unsupportedInput = (field = "caption") => {
+    if (onActionError) onActionError(UNSUPPORTED_EMOJI_MESSAGE, {
+      stage:"check", code:"unsupported_emoji", ...(contentType === "post" ? {field, focus:true} : {}),
+    });
     else openModal({title:"Emoji not supported",returnFocus,bodyHtml:`<p>${UNSUPPORTED_EMOJI_MESSAGE}</p><p>Your draft is still here.</p>`,
       buttons:[{label:`Edit ${item}`,class:"btn-primary",onClick:onEditRequest},{label:"Close",class:"btn-quiet"}]});
     return {ok:false,code:"unsupported_emoji"};
   };
-  if (unsupportedEmojiDecision(trimmed) || unsupportedEmojiDecision(imageAlt)) return unsupportedInput();
+  if (unsupportedEmojiDecision(trimmed)) return unsupportedInput();
+  if (unsupportedEmojiDecision(imageAlt)) return unsupportedInput("description");
   const publicationMetadata = contentType === "post"
     ? { sport:sport || "tennis", imageUrl, imageAlt, photoKey }
     : { postId, parentId:parentId || null };
@@ -80,6 +104,7 @@ export async function submitWithModeration({
   // API while preserving the { outcome, category, reason, rewriteSuggestion }
   // contract. Image analysis will likewise come from OCR + visual classifiers,
   // manipulation checks, known-harm hashes and caption/context assessment.
+  onProgress?.("caption");
   let result = moderateContent(trimmed, moderationContext || {});
   let enforcement = null;
 
@@ -190,7 +215,8 @@ export async function submitWithModeration({
     : ["media_service_unavailable", "media_evidence_unavailable"].includes(imageAnalysis?.category) ? imageAnalysis.category : null;
   const mediaUnavailable = !!unavailableImageCategory;
   if (mediaUnavailable && result.category !== "server_enforcement_unavailable") {
-    actionError("We couldn’t check the image. Your draft and photo are still here. Try Publish again in a moment.", "check");
+    actionError("We couldn’t check the photo. Your draft and photo are still here. Try Publish again in a moment.", "check",
+      {field:"photo", invalid:false});
   }
   const publicResult = () => {
     // A generic context adapter label can mask a specific allegation or image
@@ -210,6 +236,7 @@ export async function submitWithModeration({
 
   const enforceCandidate = async (candidate) => {
     if (unsupportedEmojiDecision(candidate)) { unsupportedInput(); return null; }
+    onProgress?.("caption");
     let receipt;
     try {
       const clientDecision = moderateContent(candidate, moderationContext || {});
@@ -226,7 +253,8 @@ export async function submitWithModeration({
       if (error?.code === "unsupported_emoji") { unsupportedInput(); return null; }
       actionError("We couldn’t check the suggested draft. Your original draft is still here. Try again in a moment.", "check");
       return null;
-    }
+    } finally { onProgress?.(null); }
+    onProgress?.("publish");
     try {
       const publication = await commitPublicationOnServer({
         userId:user.id, contentType, text:candidate,
@@ -236,9 +264,14 @@ export async function submitWithModeration({
       return { ...receipt, publicationId:publication.publicationId, publicationAuthorized:publication.authorized, publicationRecord:publication.content };
     } catch (error) {
       if (error?.code === "unsupported_emoji") { unsupportedInput(); return null; }
+      const correction = publicationCorrection(error);
+      if (correction) {
+        actionError(correction.message, "publish", {field:correction.field});
+        return null;
+      }
       actionError("We couldn’t confirm whether the suggested draft was published. Your original draft is still here. Check the feed before trying again.", "publish");
       return null;
-    }
+    } finally { onProgress?.(null); }
   };
 
   const serverProof = enforcement?.receiptId ? `<div class="server-receipt-proof">
@@ -248,6 +281,7 @@ export async function submitWithModeration({
   </div>` : `<div class="server-receipt-proof unavailable"><b>Publication boundary unavailable</b><small>No signed receipt was issued, so this content cannot enter the public feed.</small></div>`;
 
   if (result.outcome === "clean") {
+    onProgress?.("publish");
     try {
       const publication = await commitPublicationOnServer({
         userId:user.id, contentType, text:trimmed,
@@ -257,6 +291,11 @@ export async function submitWithModeration({
       enforcement = { ...enforcement, publicationId:publication.publicationId, publicationAuthorized:publication.authorized, publicationRecord:publication.content };
     } catch (error) {
       if (error?.code === "unsupported_emoji") return unsupportedInput();
+      const correction = publicationCorrection(error);
+      if (correction) {
+        actionError(correction.message, "publish", {field:correction.field, focus:true});
+        return {ok:false, code:error.code};
+      }
       result = {
         ...result, outcome:"review", category:"publication_commit_unavailable",
         reason:"The signed moderation decision could not be committed to the server publication ledger, so the content is held",
@@ -277,9 +316,23 @@ export async function submitWithModeration({
   }
 
   const technicalFailure = ["server_enforcement_unavailable", "publication_commit_unavailable"].includes(result.category) || (mediaUnavailable && result.outcome !== "block");
-  const editButton = { label:technicalFailure ? "Back to draft" : `Edit ${item}`, class:"btn-primary", onClick:onEditRequest };
+  const correctionField = contentType === "post"
+    ? technicalFailure ? mediaUnavailable && result.category !== "server_enforcement_unavailable" ? "photo" : "action"
+      : postCorrectionField(publicResult(), enforcement, imageAnalysis)
+    : undefined;
+  const editButton = { label:technicalFailure ? "Back to draft" : `Edit ${item}`, class:"btn-primary",
+    onClick:() => onEditRequest?.(requestedEditField || correctionField) };
+  const showCorrection = () => {
+    if (!onCorrection || !correctionField || technicalFailure) return;
+    const decision = publicResult();
+    onCorrection(correctionField === "photo" ? decision.outcome === "block"
+      ? "The photo did not pass the safety check. Remove or replace it before trying again."
+      : "The photo or its text needs review. Check the attachment before publishing."
+      : moderationGuidance(decision), correctionField);
+  };
 
   if (result.outcome === "block") {
+    showCorrection();
     logModerationEvent(user.id, contentType, auditTextForBlockedAttempt(trimmed, result.category), "block", result.reason, eventContext());
     const safeDraft = result.safeDraftSuggestion || "";
     const safeDraftCard = safeDraft ? `<div class="mod-rewrite"><b>Suggested draft</b><p>${escapeHtml(safeDraft)}</p></div>` : "";
@@ -329,6 +382,7 @@ export async function submitWithModeration({
   if (behaviourEscalated) {
     result = { ...result, category: "repeat_behaviour", reason: "Repeated harmful attempts triggered enhanced safeguards" };
   }
+  showCorrection();
 
   const rewrite = result.rewriteSuggestion || "";
   const rewriteOptions = Array.isArray(result.rewrite?.options) && result.rewrite.options.length
@@ -361,10 +415,11 @@ export async function submitWithModeration({
     if (!canSendForReview || reviewSending) return false;
     if (reviewDelivered) return;
     reviewSending = true;
+    onProgress?.("review");
     try {
       const error = button?.closest("[role=dialog]")?.querySelector("[data-submission-delivery-error]");
       if (error) error.textContent = "";
-      if (button) button.textContent = "Sending…";
+      if (button) button.textContent = "Sending for review…";
       let submission;
       try {
         const response = await serverRequest("/api/submissions", {
@@ -377,20 +432,22 @@ export async function submitWithModeration({
           || submission.contentType !== contentType) throw new Error("Missing durable submission receipt");
       } catch (problem) {
         const unsupported = problem?.code === "unsupported_emoji";
-        const message = unsupported ? UNSUPPORTED_EMOJI_MESSAGE : "We couldn’t confirm delivery. Your draft is still here. Try sending it again.";
+        const correction = publicationCorrection(problem);
+        const message = unsupported ? UNSUPPORTED_EMOJI_MESSAGE
+          : correction?.message || "We couldn’t confirm delivery. Your draft is still here. Try sending it again.";
         if (error) {
           error.textContent = message;
           error.scrollIntoView?.({ block: "nearest" });
         }
-        if (onActionError) onActionError(message, { stage:unsupported ? "check" : "review", ...(unsupported ? {code:"unsupported_emoji"} : {}) });
-        else if (!error) toast(message);
-        if (button) button.textContent = unsupported ? "Send for review" : "Try sending again";
+        if (onActionError || !error) actionError(message, unsupported ? "check" : "review",
+          unsupported ? {code:"unsupported_emoji"} : correction ? {field:correction.field} : undefined);
+        if (button) button.textContent = unsupported || correction ? "Send for review" : "Try sending again";
         return false;
       }
       reviewDelivered = true;
       if (onReviewSubmitted) await onReviewSubmitted(submission);
       else toast(`${itemTitle} received for review. Track it in My submissions.`);
-    } finally { reviewSending = false; }
+    } finally { reviewSending = false; onProgress?.(null); }
   };
 
   const presentation = mediaUnavailable && !publicationUnconfirmed && result.category !== "server_enforcement_unavailable"

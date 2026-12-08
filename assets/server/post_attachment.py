@@ -13,6 +13,9 @@ SAMPLE_PHOTOS = {
     "clay": "/assets/images/clay-lines.jpg", "ball": "/assets/images/tennis-ball.jpg",
 }
 
+class PhotoDescriptionError(ValueError):
+    pass
+
 
 def _get(row, name, default=None):
     try:
@@ -56,7 +59,7 @@ def validate_post_attachment(metadata, receipt, media_lookup, *, allow_review=Fa
         raise ValueError("The photo attachment must be a supported image address.")
     alt = metadata.get("imageAlt") or ""
     if not isinstance(alt, str) or len(alt) > 300:
-        raise ValueError("Use a photo description of up to 300 characters.")
+        raise PhotoDescriptionError("Use a photo description of up to 300 characters.")
     if photo:
         if photo not in SAMPLE_PHOTOS or digest or image != SAMPLE_PHOTOS[photo]:
             raise ValueError("The sample photo does not match the approved attachment.")

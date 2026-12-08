@@ -75,9 +75,9 @@ async function restoreDeviceSocialPreferences() {
   } catch (_) { /* Sign-in still works and migration can retry later. */ }
 }
 
-export async function loginServerSession(userId, pin) {
+export async function loginServerSession(userId, pin, phoneCode) {
   const payload = await serverRequest("/api/auth/login", {
-    method:"POST", headers:{ "Content-Type":"application/json" }, body:JSON.stringify({ userId, pin }),
+    method:"POST", headers:{ "Content-Type":"application/json" }, body:JSON.stringify({ userId, pin, phoneCode }),
   });
   return acceptSession(payload);
 }
