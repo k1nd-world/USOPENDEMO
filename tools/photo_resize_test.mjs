@@ -76,6 +76,24 @@ test("unsupported native HEIC uses the app fallback with the original and accept
   await assert.rejects(resizeSelectedPhoto(source), /1.5 MB/);
 });
 
+test("signup HEIC fallback needs the invitation and sends it only to profile photo preparation", async t => {
+  browser(t, {decode:false});
+  const source = fixture("image/heic", 120_000, "IMG_1234.heic");
+  await assert.rejects(resizeSelectedPhoto(source, undefined, {purpose:"avatar", invitation:""}), /Enter your invitation code first/);
+  assert.equal(fetch.mock.callCount(), 0);
+
+  fetch.mock.mockImplementation(async (path, options) => {
+    assert.equal(path, "/api/profile/avatar/prepare-heic");
+    assert.equal(options.headers["X-K1ND-Profile-Form"], "invitation");
+    assert.equal(options.headers["X-K1ND-Profile-Invitation"], "fictional-code");
+    assert.equal(options.body, source);
+    return new Response(new Uint8Array(10_000), {headers:{"Content-Type":"image/jpeg"}});
+  });
+  const prepared = await resizeSelectedPhoto(source, undefined, {purpose:"avatar", invitation:"fictional-code"});
+  assert.equal(prepared.type, "image/jpeg");
+  assert.equal(fetch.mock.callCount(), 1);
+});
+
 test("small and animated GIF files keep their bytes while cancelled or oversized input fails safely", async t => {
   browser(t, {width:20_000,height:20_000});
   const gif = fixture("image/gif", 250_000, "animation.gif");

@@ -89,10 +89,17 @@ async function acceptSession(payload) {
   return payload;
 }
 
-export async function createPersonalProfile(invitation, handle, password, profile) {
+export async function createPersonalProfile(invitation, handle, password, profile, photo) {
+  const dataUrl = await new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(reader.result);
+    reader.onerror = reader.onabort = () => reject(Object.assign(
+      new Error("We couldn’t read this photo. Choose it again."), {code:"signup_photo"}));
+    reader.readAsDataURL(photo);
+  });
   const payload = await serverRequest("/api/profile/create", {
     method:"POST", headers:{ "Content-Type":"application/json", "X-K1ND-Profile-Form":"invitation" },
-    body:JSON.stringify({ invitation, handle, password, profile }),
+    body:JSON.stringify({ invitation, handle, password, profile, avatar:{type:photo.type, data:dataUrl.split(",", 2)[1]} }),
   });
   return acceptSession(payload);
 }

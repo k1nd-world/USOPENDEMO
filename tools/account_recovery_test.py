@@ -20,6 +20,7 @@ sys.path.insert(0,str(ROOT/'tools'))
 from account_recovery import AccountRecovery, RecoveryRateLimited, PUBLIC_FAILURE
 from evidence_store import EvidenceStore
 from owner_access import OwnerAccess, OWNER_PASSWORD_ROUNDS
+from personal_profile_test import signup_jpeg
 from platform_store import PlatformStore
 from server_contract_test import Client
 
@@ -32,7 +33,8 @@ CLEAN = lambda text: {'outcome':'clean'}
 
 def personal(store,handle):
     code = store.issue_profile_invitation({'id':'u_admin','role':'admin'},{'accountType':'publisher'})['code']
-    return store.create_personal_profile(code,handle,OLD,{'displayName':'Fictional '+handle},CLEAN)
+    return store.create_personal_profile(code,handle,OLD,{'displayName':'Fictional '+handle},CLEAN,
+                                         avatar_jpeg=signup_jpeg())
 
 
 def moderator_session(store):

@@ -9,7 +9,7 @@ import threading
 import unittest
 from unittest.mock import patch
 
-from personal_profile_test import InviteForm
+from personal_profile_test import InviteForm, signup_photo
 from server_contract_test import Client, enforcement
 
 
@@ -48,7 +48,7 @@ class CommentSubmissionsHTTPTest(unittest.TestCase):
         self.assertEqual(status, 201)
         client = InviteForm(self.base)
         status, created = client.call("/api/profile/create", {"invitation": invitation["code"], "handle": handle,
-            "password": ACCOUNT_PASSWORD, "profile": {"displayName": "Review Fixture"}})
+            "password": ACCOUNT_PASSWORD, "profile": {"displayName": "Review Fixture"}, "avatar": signup_photo()})
         self.assertEqual(status, 201)
         self.assertFalse(created["user"]["canPost"])
         client.csrf = created["csrfToken"]

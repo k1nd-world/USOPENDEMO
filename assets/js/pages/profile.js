@@ -12,6 +12,7 @@ import { hasUnsupportedEmoji, UNSUPPORTED_EMOJI_MESSAGE } from "../lib/unsupport
 import { PERSONAL_PILOT_ACCESS, PERSONAL_INVITATION_ACCESS, personalPilotHref } from "../lib/personalParticipation.js";
 import { getOwnerAccess } from "../lib/ownerAccess.js";
 import { mountProfilePhotoEditor } from "../lib/profilePhoto.js";
+import { mountSignupPhoto, signupPhotoFields } from "../lib/signupPhoto.js";
 import { conversationHref, visibleConversationComments } from "../lib/conversation.js";
 
 const photoEditors = new WeakMap();
@@ -262,15 +263,16 @@ function createProfileSection(includeAccess = true) {
   return `<section class="info-card stack">
     <h2>Your invitation</h2>
     <p ${includeAccess ? 'class="profile-access-note" data-profile-access' : ""}>${escapeHtml(PERSONAL_INVITATION_ACCESS)}</p>
-    <p>Enter the single-use code from your host and choose your own sign-in details. Your handle, display name and bio will be public.</p>
+    <p>Use the single-use code from your host. Your handle, display name and any bio you add appear on your public profile.</p>
     <form class="profile-edit-form" data-create-personal>
       <label class="field"><span>Invitation code</span><input name="invitation" autocomplete="off" autocapitalize="none" spellcheck="false" maxlength="32" required></label>
       <div class="form-grid two-col">
         <label class="field"><span>Public handle</span><input name="handle" autocomplete="username" autocapitalize="none" spellcheck="false" pattern="[A-Za-z][A-Za-z0-9]{2,23}" maxlength="24" required><small>3–24 letters and numbers, starting with a letter.</small></label>
         <label class="field"><span>Display name</span><input name="displayName" minlength="2" maxlength="40" required></label>
       </div>
-      <label class="field"><span>Bio (optional)</span><textarea name="bio" maxlength="180" rows="3"></textarea><small>Use a fictional profile for testing. Leave out contact details.</small></label>
+      ${signupPhotoFields()}
       <label class="field"><span>Your new password</span><input name="password" type="password" autocomplete="new-password" minlength="12" maxlength="128" required><small>At least 12 characters.</small></label>
+      <label class="field"><span>Bio (optional)</span><textarea name="bio" maxlength="180" rows="3"></textarea><small>Leave out contact details.</small></label>
       <div><button class="btn btn-teal" type="submit">Create my profile</button></div>
       <p class="form-error" role="alert" data-profile-error hidden></p>
     </form>
@@ -283,11 +285,23 @@ function attachProfileEdit(outlet) {
   });
   const create = outlet.querySelector("[data-create-personal]");
   if (create) {
+    const photo = mountSignupPhoto(create);
+    photoEditors.set(outlet, photo.cleanup);
     create.addEventListener("submit", (event) => submitProfile(event, async (data) => {
-      await createPersonalProfile(data.get("invitation").trim(), data.get("handle"), data.get("password"), {
-        displayName:data.get("displayName"), bio:data.get("bio"),
-      });
-      toast("Your profile is ready. You can join the pilot conversations.");
+      const selected = photo.getPhoto();
+      if (!selected) { photo.showError("Add a profile photo to continue.", true); return; }
+      photo.showError("");
+      photo.setSaving(true);
+      try {
+        await createPersonalProfile(data.get("invitation").trim(), data.get("handle"), data.get("password"), {
+          displayName:data.get("displayName"), bio:data.get("bio"),
+        }, selected).finally(() => photo.setSaving(false));
+        toast("Your profile is ready. Your photo is awaiting approval.");
+      } catch (problem) {
+        if (problem.code === "signup_photo") { photo.showError(problem.message, true); return; }
+        if (!problem.status) throw new Error("We couldn’t confirm signup. Try signing in with your new handle. If signup did not finish, you can retry here.");
+        throw problem;
+      }
     }));
     return;
   }

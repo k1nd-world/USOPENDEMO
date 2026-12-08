@@ -11,6 +11,7 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT/'assets'/'server'))
 from evidence_store import EvidenceStore
+from personal_profile_test import signup_jpeg
 from platform_store import PlatformStore, DEFAULT_DEMO_PINS
 from sample_seed import BATCH_ID
 
@@ -34,7 +35,9 @@ class SampleSeedTest(unittest.TestCase):
 
     def person(self,store,handle='fictionalrealmember'):
         invitation = store.issue_profile_invitation({'id':'u_admin','role':'admin'},{'accountType':'publisher'})['code']
-        return store.create_personal_profile(invitation,handle,'fictional private account password',{'displayName':'Fictional Real Member'},lambda text:{'outcome':'clean'})
+        return store.create_personal_profile(invitation,handle,'fictional private account password',
+                                             {'displayName':'Fictional Real Member'},lambda text:{'outcome':'clean'},
+                                             avatar_jpeg=signup_jpeg())
 
     def row(self,store,table,field,identifier):
         with store.connect() as db:

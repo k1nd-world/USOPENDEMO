@@ -1,5 +1,7 @@
 """Normalize profile photos to safe, bounded, metadata-free JPEGs."""
 
+import base64
+import binascii
 import io
 
 from post_attachment import IMAGE_TYPES, MAX_IMAGE_BYTES, validate_image_bytes
@@ -27,6 +29,23 @@ def avatar_url(version):
 
 def pending_avatar_url(version):
     return f"/api/profile/avatars/pending/{version}.jpg"
+
+
+def normalize_signup_avatar(avatar):
+    if not isinstance(avatar, dict) or set(avatar) != {"type", "data"}:
+        raise ValueError("Choose a profile photo to create your profile.")
+    image_type, encoded = avatar["type"], avatar["data"]
+    if image_type not in ("image/jpeg", "image/png", "image/webp"):
+        raise ValueError("Choose a JPEG, PNG, WebP or iPhone photo.")
+    if not isinstance(encoded, str) or not encoded:
+        raise ValueError("We couldn’t read this profile photo. Choose it again.")
+    if len(encoded) > ((MAX_AVATAR_INPUT_BYTES + 2) // 3) * 4:
+        raise ValueError("We couldn’t make this profile photo small enough. Choose another image.")
+    try:
+        data = base64.b64decode(encoded, validate=True)
+    except (ValueError, binascii.Error):
+        raise ValueError("We couldn’t read this profile photo. Choose it again.") from None
+    return normalize_avatar(data, image_type)
 
 
 def normalize_avatar(data, content_type):

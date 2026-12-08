@@ -10,7 +10,7 @@ import uuid
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from server_contract_test import Client, enforcement
-from personal_profile_test import InviteForm
+from personal_profile_test import InviteForm, signup_photo
 from issue_profile_invite import issue
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -43,6 +43,7 @@ class PersonalPilotHTTPTest(unittest.TestCase):
         status, result = client.call("/api/profile/create", {
             "invitation": issue(self.server.EVIDENCE.db_path), "handle":"Pilot" + uuid.uuid4().hex[:12],
             "password":"a fictional pilot member password", "profile":{"displayName":"Fictional Pilot Member", "bio":"Tennis conversations."},
+            "avatar":signup_photo(),
         })
         self.assertEqual(status, 201, result)
         client.csrf = result["csrfToken"]

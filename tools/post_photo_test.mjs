@@ -11,7 +11,9 @@ test("a posted photo keeps its description and can be expanded by a guest", () =
   assert.match(html, /<button[^>]*type="button"[^>]*data-action="view-photo"[^>]*aria-haspopup="dialog"/);
   assert.ok(html.includes('src="/sample.jpg?size=2&amp;view=full"'));
   assert.match(html, /alt="A &quot;centre court&quot; portrait"/);
-  assert.match(html, /Expand photo/);
+  assert.match(html, /aria-label="Expand photo: A &quot;centre court&quot; portrait"/);
+  assert.match(html, /class="post-photo-expand" aria-hidden="true">\s*<svg/);
+  assert.doesNotMatch(html, />Expand photo</);
   assert.equal(postPhotoHtml({}), "");
 });
 

@@ -8,7 +8,7 @@ import unittest
 from unittest.mock import patch
 
 from owner_access_test import owner_verifier
-from personal_profile_test import InviteForm
+from personal_profile_test import InviteForm, signup_photo
 from server_contract_test import Client
 
 
@@ -51,7 +51,8 @@ class OwnerControlsHTTPTest(unittest.TestCase):
             self.assertEqual(response[0], 201)
             member = InviteForm(base)
             status, created = member.call("/api/profile/create", {"invitation": response[1]["code"], "handle": handle,
-                "password": publisher_password, "profile": {"displayName": "Fixture " + handle}})
+                "password": publisher_password, "profile": {"displayName": "Fixture " + handle},
+                "avatar": signup_photo()})
             self.assertEqual(status, 201)
             member.csrf = created["csrfToken"]
             self.assertEqual(created["ownerAccess"]["eligible"], handle == "n1m")

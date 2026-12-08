@@ -6,7 +6,7 @@ import tempfile
 import threading
 import unittest
 
-from personal_profile_test import InviteForm
+from personal_profile_test import InviteForm, signup_photo
 from server_contract_test import Client, enforcement
 
 
@@ -47,7 +47,8 @@ class PublisherInvitationTest(unittest.TestCase):
             self.assertNotIn(invite["code"], str(admin.call(path)[1]))
             account = InviteForm(base)
             profile = {"invitation": invite["code"], "handle": "fixture" + account_type,
-                       "password": "fictional member password for test only", "profile": {"displayName": "Fixture " + account_type}}
+                       "password": "fictional member password for test only",
+                       "profile": {"displayName": "Fixture " + account_type}, "avatar": signup_photo()}
             status, created = account.call("/api/profile/create", profile)
             self.assertEqual(status, 201, created)
             self.assertEqual(created["user"]["role"], "observer")

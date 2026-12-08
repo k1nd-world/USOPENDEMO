@@ -5,6 +5,7 @@ import { beforeEach, mock, test } from "node:test";
 const pages = new URL("../assets/js/pages/", import.meta.url);
 const stub = (path, exports) => mock.module(new URL(path, pages), { exports });
 let user, state, authenticated, publicMode, outlet, guards, saves, creates, saveProblem, toasts, afterSave, frames;
+let photoPreparations, preparePhoto;
 const navigationListeners = new Set();
 stub("../store.js?v=4.24.1.brand1", {
   useCurrentUser:() => user, getState:() => state, isServerAuthenticated:() => authenticated,
@@ -18,12 +19,20 @@ stub("../serverPlatform.js?v=4.24.1.brand1", {
 stub("../lib/ui.js", { sealSvg:() => "", authorBadges:() => "", toast:message => toasts.push(message) });
 stub("../lib/publicExperience.js?v=4.24.1.brand1", { isPublicExperience:() => publicMode });
 stub("../lib/liveGuard.js?v=4.24.1.brand1", { attachLiveSafetyGuard:(field, options) => guards.push({ field, options }) });
+stub("../lib/photoResize.js", {
+  AVATAR_PHOTO_ACCEPT:"image/jpeg,image/png,image/webp,image/heic,image/heif,.heic,.heif",
+  resizeSelectedPhoto:async (file, signal, options) => {
+    photoPreparations.push({ file, signal, options });
+    return preparePhoto(file, signal, options);
+  },
+});
 const { renderProfile } = await import(new URL("profile.js", pages));
 const { setOwnerAccess } = await import(new URL("../lib/ownerAccess.js", pages));
 
 class Node {
-  constructor(value = "") { this.value = value; this.textContent = ""; this.hidden = false; this.disabled = false; this.events = new Map(); this.attrs = new Map(); }
+  constructor(value = "") { this.value = value; this.textContent = ""; this.hidden = false; this.disabled = false; this.isConnected = true; this.events = new Map(); this.attrs = new Map(); }
   setAttribute(key, value) { this.attrs.set(key, value); }
+  removeAttribute(key) { this.attrs.delete(key); if (key === "src") this.src = ""; }
   addEventListener(type, callback) { this.events.set(type, [...this.events.get(type) || [], callback]); }
   async fire(type) { for (const callback of this.events.get(type) || []) await callback({ preventDefault() {}, currentTarget:this, target:this }); }
   focus() { document.activeElement = this; }
@@ -34,6 +43,7 @@ class Form extends Node {
     const initial = edit ? { displayName:user.displayName, bio:user.bio || "", location:user.location || "", favouriteSport:user.favouriteSport || "" }
       : { invitation:"", handle:"", displayName:"", bio:"", password:"" };
     this.original = initial; this.elements = Object.fromEntries(Object.entries(initial).map(([name, value]) => [name, new Node(value)]));
+    this.elements.namedItem = name => this.elements[name] || null;
     this.error = new Node(); this.error.hidden = true; this.count = new Node(); this.count.textContent = String(initial.bio.length);
   }
   querySelector(selector) {
@@ -41,6 +51,7 @@ class Form extends Node {
     if (name) return this.elements[name] || null;
     if (selector === "[data-profile-error]") return this.error;
     if (selector === "[data-bio-count]") return this.count;
+    if (selector === 'button[type="submit"]') selector = "button[type=submit]";
     if (!this.nodes.has(selector)) this.nodes.set(selector, new Node());
     return this.nodes.get(selector);
   }
@@ -64,12 +75,35 @@ class Outlet {
 function render() { if (outlet?.member) outlet.member.isConnected = false; outlet = new Outlet(); renderProfile(outlet); return outlet.innerHTML; }
 function flush() { const ready = frames; frames = []; ready.forEach(callback => callback()); }
 
+function signupForm() {
+  authenticated = false;
+  render();
+  const form = outlet.create;
+  const details = {
+    invitation:"  FICTIONAL-CODE  ", handle:"FictionalPlayer", displayName:"Fictional Player",
+    password:"a fictional long password", bio:"A fictional tennis bio",
+  };
+  for (const [name, value] of Object.entries(details)) form.elements[name].value = value;
+  return { form, details };
+}
+
+async function chooseSignupPhoto(form, file) {
+  const input = form.querySelector("[data-signup-photo-file]");
+  input.files = [file];
+  await input.fire("change");
+}
+
 beforeEach(() => {
+  navigationListeners.forEach(listener => listener());
   user = { id:"fictional-member", handle:"fictionalplayer", displayName:"Fictional Player", bio:"Weekend tennis and thoughtful match talk.", avatarUrl:"", personalProfile:true, role:"observer", verificationStatus:"unverified", createdAt:"2026-12-01T12:00:00Z" };
   state = { moderationEvents:[], posts:[], comments:[], likes:[], reports:[], verificationEvents:[] };
   authenticated = true; publicMode = true; guards = []; saves = []; creates = []; toasts = []; saveProblem = null; afterSave = async () => {}; frames = [];
+  photoPreparations = []; preparePhoto = async () => new File(["prepared"], "avatar.jpg", { type:"image/jpeg" });
   setOwnerAccess(null, user);
-  globalThis.window ||= { addEventListener(type, listener) { if (type === "k1nd:navigate") navigationListeners.add(listener); } };
+  globalThis.window ||= {
+    addEventListener(type, listener) { if (type === "k1nd:navigate") navigationListeners.add(listener); },
+    removeEventListener(type, listener) { if (type === "k1nd:navigate") navigationListeners.delete(listener); },
+  };
   window.location = { pathname:"/profile", search:"", hash:"" };
   globalThis.document = { body:{}, documentElement:{}, getElementById:id => id === "outlet" ? outlet : null };
   document.activeElement = document.body;
@@ -171,6 +205,8 @@ test("guest invitation and validation/sign-in route stay intact", () => {
   assert.match(html, /name="invitation"[^>]*maxlength="32" required/);
   assert.match(html, /name="handle"[^>]*pattern="\[A-Za-z\]\[A-Za-z0-9\]\{2,23\}"/);
   assert.match(html, /name="password"[^>]*minlength="12" maxlength="128" required/);
+  assert.match(html, /<input(?=[^>]*type="file")(?=[^>]*\brequired\b)[^>]*data-signup-photo-file[^>]*>/);
+  assert.match(html, /(?:public|visible)[^.]*after[^.]*approv|until[^.]*approv/i);
   assert.doesNotMatch(html, /data-profile-account-activity|data-profile-participation/);
 });
 
@@ -199,13 +235,104 @@ test("profile save and its emoji/failure guards preserve the existing editable f
   assert.equal(form.error.hidden, true); assert.deepEqual(toasts, ["Profile updated"]);
 });
 
-test("invitation creation retains its code, credentials and profile payload contract", async () => {
-  authenticated = false; render(); const form = outlet.create;
-  Object.assign(form.elements.invitation, { value:"  FICTIONAL-CODE  " });
-  form.elements.handle.value = "FictionalPlayer"; form.elements.displayName.value = "Fictional Player";
-  form.elements.password.value = "a fictional long password"; form.elements.bio.value = "A fictional tennis bio";
+test("invitation creation sends the prepared photo with the existing account details", async () => {
+  const { form } = signupForm();
+  const original = new File(["source"], "phone.heic", { type:"image/heic" });
+  const prepared = new File(["resized"], "phone.jpg", { type:"image/jpeg" });
+  preparePhoto = async () => prepared;
+  await chooseSignupPhoto(form, original);
   await form.fire("submit");
-  assert.deepEqual(creates, [["FICTIONAL-CODE", "FictionalPlayer", "a fictional long password", { displayName:"Fictional Player", bio:"A fictional tennis bio" }]]);
+  assert.equal(photoPreparations[0].file, original);
+  assert.equal(photoPreparations[0].options.purpose, "avatar");
+  assert.equal(photoPreparations[0].options.invitation, "FICTIONAL-CODE");
+  assert.deepEqual(creates, [["FICTIONAL-CODE", "FictionalPlayer", "a fictional long password", { displayName:"Fictional Player", bio:"A fictional tennis bio" }, prepared]]);
+});
+
+test("missing signup photo keeps the form details and moves focus to the photo input", async () => {
+  const { form, details } = signupForm();
+  await form.fire("submit");
+  const input = form.querySelector("[data-signup-photo-file]");
+  const error = form.querySelector("[data-signup-photo-error]");
+  assert.deepEqual(creates, []);
+  assert.equal(input.attrs.get("aria-invalid"), "true");
+  assert.equal(document.activeElement, input);
+  assert.equal(error.hidden, false);
+  assert.match(error.textContent, /photo/i);
+  for (const [name, value] of Object.entries(details)) assert.equal(form.elements[name].value, value);
+});
+
+test("clearing the prepared signup photo requires another valid selection", async () => {
+  const { form } = signupForm();
+  const original = new File(["source"], "photo.jpg", { type:"image/jpeg" });
+  await chooseSignupPhoto(form, original);
+  const clear = form.querySelector("[data-signup-photo-clear]");
+  const selection = form.querySelector("[data-signup-photo-selection]");
+  const preview = form.querySelector("[data-signup-photo-preview]");
+  assert.equal(selection.hidden, false);
+  assert.equal(preview.hidden, false);
+  assert.match(preview.src, /^blob:/);
+  const firstPreview = preview.src;
+  await clear.fire("click");
+  assert.equal(selection.hidden, true);
+  assert.equal(preview.hidden, true);
+  assert.equal(preview.src, "");
+  await form.fire("submit");
+  assert.deepEqual(creates, []);
+  const replacement = new File(["source"], "replacement.png", { type:"image/png" });
+  const prepared = new File(["new photo"], "replacement.jpg", { type:"image/jpeg" });
+  preparePhoto = async () => prepared;
+  await chooseSignupPhoto(form, replacement);
+  assert.equal(preview.hidden, false);
+  assert.match(preview.src, /^blob:/);
+  assert.notEqual(preview.src, firstPreview);
+  await form.fire("submit");
+  assert.equal(creates.length, 1);
+  assert.equal(creates[0][4], prepared);
+});
+
+test("a failed signup request leaves the prepared photo and details ready to retry", async () => {
+  const { form, details } = signupForm();
+  const original = new File(["source"], "photo.png", { type:"image/png" });
+  const prepared = new File(["prepared"], "photo.jpg", { type:"image/jpeg" });
+  preparePhoto = async () => prepared;
+  await chooseSignupPhoto(form, original);
+  const preview = form.querySelector("[data-signup-photo-preview]");
+  const preparedPreview = preview.src;
+  saveProblem = new Error("Fictional signup temporarily unavailable.");
+  await form.fire("submit");
+  assert.deepEqual(creates, []);
+  assert.equal(form.error.hidden, false);
+  assert.match(form.error.textContent, /couldn’t confirm signup/i);
+  assert.match(form.error.textContent, /signing in|retry/i);
+  assert.equal(form.querySelector("[data-signup-photo-selection]").hidden, false);
+  assert.equal(preview.hidden, false);
+  assert.equal(preview.src, preparedPreview);
+  for (const [name, value] of Object.entries(details)) assert.equal(form.elements[name].value, value);
+  saveProblem = null;
+  await form.fire("submit");
+  assert.equal(photoPreparations.length, 1);
+  assert.equal(creates.length, 1);
+  assert.equal(creates[0][4], prepared);
+});
+
+test("a slow previous selection cannot replace a newer signup photo", async () => {
+  const { form } = signupForm();
+  const first = new File(["first source"], "first.heic", { type:"image/heic" });
+  const second = new File(["second source"], "second.png", { type:"image/png" });
+  const newest = new File(["resized second"], "second.jpg", { type:"image/jpeg" });
+  let resolveFirst;
+  preparePhoto = async file => file === first ? new Promise(resolve => { resolveFirst = resolve; }) : newest;
+  const previousSelection = chooseSignupPhoto(form, first);
+  assert.equal(form.querySelector('button[type="submit"]').disabled, true);
+  await chooseSignupPhoto(form, second);
+  assert.equal(photoPreparations[0].signal.aborted, true);
+  const preview = form.querySelector("[data-signup-photo-preview]");
+  const newestPreview = preview.src;
+  resolveFirst(new File(["late first"], "first.jpg", { type:"image/jpeg" }));
+  await previousSelection;
+  assert.equal(preview.src, newestPreview);
+  await form.fire("submit");
+  assert.equal(creates[0][4], newest);
 });
 
 test("staff/private operational verification details are preserved outside public mode", () => {

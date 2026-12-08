@@ -68,6 +68,18 @@ def _public_profile(row):
     return profile
 
 
+def _profile_invite_hash(invitation):
+    if not isinstance(invitation, str) or not re.fullmatch(r"[A-Za-z0-9_-]{32}", invitation):
+        raise PermissionError("The invitation is invalid, expired or already used.")
+    return hashlib.sha256(invitation.encode("ascii")).hexdigest()
+
+
+def _validate_avatar_jpeg(jpeg):
+    validate_image_bytes(jpeg, "image/jpeg")
+    if len(jpeg) > MAX_AVATAR_STORED_BYTES:
+        raise ValueError("The resized profile photo is too large.")
+
+
 def _profile_fields(fields, classify):
     limits = {"displayName": 40, "bio": 180, "location": 50, "favouriteSport": 30}
     if not isinstance(fields, dict) or set(fields) - limits.keys():
@@ -265,14 +277,16 @@ class PlatformStore:
             row = db.execute("SELECT * FROM profile_invitations WHERE public_id=?", (invite_id,)).fetchone()
             return {"code": token, "invitation": self._invitation_row(row)}
 
-    def create_personal_profile(self, invitation, handle, password, fields, classify, previous_session=None):
-        if not isinstance(invitation, str) or not re.fullmatch(r"[A-Za-z0-9_-]{32}", invitation):
-            raise PermissionError("The invitation is invalid, expired or already used.")
-        invite_hash = hashlib.sha256(invitation.encode("ascii")).hexdigest()
+    def check_profile_invitation(self, invitation):
+        invite_hash = _profile_invite_hash(invitation)
         with self.lock, self.connect() as db:
             if not db.execute("""SELECT 1 FROM profile_invitations
                     WHERE token_hash=? AND used_at IS NULL AND expires_at>?""", (invite_hash, now_iso())).fetchone():
                 raise PermissionError("The invitation is invalid, expired or already used.")
+
+    def create_personal_profile(self, invitation, handle, password, fields, classify, *, avatar_jpeg, previous_session=None):
+        invite_hash = _profile_invite_hash(invitation)
+        _validate_avatar_jpeg(avatar_jpeg)
         handle = handle.strip().lower() if isinstance(handle, str) else ""
         if not re.fullmatch(r"[a-z][a-z0-9]{2,23}", handle):
             raise ValueError("Use 3–24 letters and numbers for your handle, starting with a letter.")
@@ -305,7 +319,8 @@ class PlatformStore:
             db.execute("""INSERT INTO platform_users
                 (user_id,role,verification_status,can_post,pin_salt,pin_hash,profile_json)
                 VALUES (?,'observer','unverified',?,?,?,?)""", (user_id, int(profile["canPost"]), salt, verifier, json.dumps(profile)))
-            return self._new_session(db, profile)
+            review = self._queue_personal_avatar(db, user_id, avatar_jpeg)
+            return {**self._new_session(db, profile), "avatarReview": review}
 
     def save_personal_profile(self, user, fields, classify):
         if not user.get("personalProfile"):
@@ -350,11 +365,17 @@ class PlatformStore:
                 WHERE user_id=?""", (profile["id"],)).fetchone()
             return {"user": profile, "avatarReview": self._avatar_review(review)}
 
+    def _queue_personal_avatar(self, db, user_id, jpeg):
+        version, created = uuid.uuid4().hex, now_iso()
+        db.execute("""INSERT INTO profile_avatar_reviews (user_id,version,jpeg,status,created_at)
+            VALUES (?,?,?,'pending',?) ON CONFLICT (user_id) DO UPDATE SET version=excluded.version,
+            jpeg=excluded.jpeg,status='pending',created_at=excluded.created_at,decided_at=NULL,decided_by=NULL""",
+            (user_id, version, jpeg, created))
+        return self._avatar_review({"version": version, "status": "pending", "created_at": created, "decided_at": None})
+
     def save_personal_avatar(self, session, jpeg):
         if jpeg is not None:
-            validate_image_bytes(jpeg, "image/jpeg")
-            if len(jpeg) > MAX_AVATAR_STORED_BYTES:
-                raise ValueError("The resized profile photo is too large.")
+            _validate_avatar_jpeg(jpeg)
         with self.lock, self.connect() as db:
             db.execute("BEGIN IMMEDIATE")
             profile = self._avatar_personal_profile(db, session)
@@ -366,13 +387,7 @@ class PlatformStore:
                 db.execute("UPDATE platform_users SET profile_json=? WHERE user_id=?", (json.dumps(profile), user_id))
                 return {"user": profile, "avatarReview": None}
 
-            version, created = uuid.uuid4().hex, now_iso()
-            db.execute("""INSERT INTO profile_avatar_reviews (user_id,version,jpeg,status,created_at)
-                VALUES (?,?,?,'pending',?) ON CONFLICT (user_id) DO UPDATE SET version=excluded.version,
-                jpeg=excluded.jpeg,status='pending',created_at=excluded.created_at,decided_at=NULL,decided_by=NULL""",
-                (user_id, version, jpeg, created))
-            return {"user": profile, "avatarReview": self._avatar_review(
-                {"version": version, "status": "pending", "created_at": created, "decided_at": None})}
+            return {"user": profile, "avatarReview": self._queue_personal_avatar(db, user_id, jpeg)}
 
     def public_avatar(self, version):
         with self.lock, self.connect() as db:

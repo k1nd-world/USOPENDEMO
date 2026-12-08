@@ -18,6 +18,7 @@ import owner_access as owner_module
 from evidence_store import EvidenceStore
 from platform_store import PlatformStore
 from owner_access import OwnerAccess
+from personal_profile_test import signup_jpeg
 
 PROFILE_PASSWORD = 'fictional shared publisher password'
 STAFF_PASSWORD = 'fictional separate moderator password'
@@ -41,7 +42,8 @@ class OwnerAccessTest(unittest.TestCase):
 
     def personal(self,handle):
         code = self.store.issue_profile_invitation({'id':'u_admin','role':'admin'},{'accountType':'publisher'})['code']
-        return self.store.create_personal_profile(code,handle,PROFILE_PASSWORD,{'displayName':'Fictional Publisher'},lambda text:{'outcome':'clean'})
+        return self.store.create_personal_profile(code,handle,PROFILE_PASSWORD,{'displayName':'Fictional Publisher'},
+                                                  lambda text:{'outcome':'clean'},avatar_jpeg=signup_jpeg())
 
     def alternate(self):
         return OwnerAccess(PlatformStore(ROOT,EvidenceStore(ROOT)),self.env)

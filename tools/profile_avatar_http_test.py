@@ -14,7 +14,7 @@ from urllib.request import Request
 from PIL import Image, PngImagePlugin
 from pillow_heif import register_heif_opener
 
-from personal_profile_test import InviteForm
+from personal_profile_test import InviteForm, signup_photo
 from server_contract_test import Client
 
 
@@ -58,21 +58,26 @@ class ProfileAvatarHTTPTest(unittest.TestCase):
         self.guest, self.staff = Client(self.base), Client(self.base)
         self.assertEqual(self.staff.login("u_admin", MODERATOR_PASSWORD)[0], 200)
 
-    def member(self, handle):
+    def member(self, handle, *, without_photo=False):
         status, invitation = self.staff.call("/api/profile/invitations", {"accountType": "member"})
         self.assertEqual(status, 201)
         client = InviteForm(self.base)
         status, created = client.call("/api/profile/create", {"invitation": invitation["code"], "handle": handle,
-            "password": MEMBER_PASSWORD, "profile": {"displayName": "Photo Fixture"}})
-        self.assertEqual(status, 201)
+            "password": MEMBER_PASSWORD, "profile": {"displayName": "Photo Fixture"}, "avatar": signup_photo()})
+        self.assertEqual(status, 201, created)
         client.csrf = created["csrfToken"]
         self.assertFalse(created["user"]["canPost"])
+        if without_photo:
+            self.assertEqual(client.call(PHOTO, {"remove": True})[0], 200)
         return client
 
-    def request_binary(self, actor, path, data=None, *, mime="image/png", csrf=True):
+    def request_binary(self, actor, path, data=None, *, mime="image/png", csrf=True, invitation=None):
         headers = {"Content-Type": mime} if data is not None else {}
         if data is not None and csrf:
             headers["X-K1ND-CSRF"] = actor.csrf
+        if invitation is not None:
+            headers["X-K1ND-Profile-Form"] = "invitation"
+            headers["X-K1ND-Profile-Invitation"] = invitation
         request = Request(self.base + path, data=data, headers=headers)
         try:
             with actor.opener.open(request, timeout=10) as response:
@@ -96,9 +101,9 @@ class ProfileAvatarHTTPTest(unittest.TestCase):
         return next(row for row in response["profiles"] if row["handle"] == handle)
 
     def test_pending_photo_privacy_moderation_stale_decisions_and_removal(self):
-        member = self.member("photofixture")
-        owner = self.member("avatarowner")
-        ordinary = self.member("anotherfixture")
+        member = self.member("photofixture", without_photo=True)
+        owner = self.member("avatarowner", without_photo=True)
+        ordinary = self.member("anotherfixture", without_photo=True)
         self.assertEqual(self.avatar(member)["user"]["avatarUrl"], DEFAULT)
         self.assertIsNone(self.avatar(member)["avatarReview"])
         first = self.image_save(member, "red")
@@ -161,7 +166,7 @@ class ProfileAvatarHTTPTest(unittest.TestCase):
         self.assertEqual(self.staff.call(QUEUE, {"id": latest["id"], "decision": "approve"})[0], 409)
 
     def test_photo_requires_a_personal_cookie_csrf_and_valid_image(self):
-        member = self.member("photofixture")
+        member = self.member("photofixture", without_photo=True)
         image = fixture_photo("grey")
         self.assertEqual(self.guest.call(PHOTO)[0], 401)
         self.assertEqual(self.request_binary(self.staff, PHOTO, image)[0], 403)
@@ -179,6 +184,51 @@ class ProfileAvatarHTTPTest(unittest.TestCase):
         self.assertEqual((status, headers.get_content_type()), (200, "image/jpeg"))
         self.assertEqual(self.request_binary(member, PHOTO, jpeg, mime="image/jpeg")[0], 200)
         self.assertEqual(self.avatar(member)["avatarReview"]["status"], "pending")
+
+    def test_signup_heic_is_prepared_with_invite_and_reviewed_privately(self):
+        other = self.member("existingfixture")
+        existing_review = self.avatar(other)["avatarReview"]
+        self.assertEqual(self.staff.call(QUEUE, {"id": existing_review["id"], "decision": "approve"})[0], 200)
+        existing_avatar = self.avatar(other)
+
+        status, invitation = self.staff.call("/api/profile/invitations", {"accountType": "member"})
+        self.assertEqual(status, 201)
+        code = invitation["code"]
+        register_heif_opener()
+        heic = fixture_photo("blue", (1100, 700), image_format="HEIF")
+        prepare = PHOTO + "/prepare-heic"
+        self.assertEqual(self.request_binary(self.guest, prepare, heic, mime="image/heic")[0], 401)
+        self.assertEqual(self.request_binary(self.guest, prepare, heic, mime="image/heic",
+                                             invitation="invalid")[0], 403)
+        status, headers, jpeg = self.request_binary(self.guest, prepare, heic, mime="image/heic", invitation=code)
+        self.assertEqual((status, headers.get_content_type()), (200, "image/jpeg"))
+        self.assertFalse(self.guest.call("/api/auth/session")[1]["authenticated"])
+        self.assertEqual(self.staff.call(QUEUE)[1]["avatars"], [])
+
+        signup = InviteForm(self.base)
+        status, created = signup.call("/api/profile/create", {
+            "invitation": code, "handle": "newphotofixture", "password": MEMBER_PASSWORD,
+            "profile": {"displayName": "New Photo Fixture"}, "avatar": signup_photo(jpeg),
+        })
+        self.assertEqual(status, 201, created)
+        review = created["avatarReview"]
+        self.assertEqual((review["status"], self.public_profile("newphotofixture")["avatarUrl"]), ("pending", DEFAULT))
+        self.assertNotIn("avatarReview", self.public_profile("newphotofixture"))
+        self.assertEqual(self.avatar(signup)["avatarReview"], review)
+        self.assertEqual(self.request_binary(self.guest, review["previewUrl"])[0], 401)
+        self.assertEqual(self.request_binary(other, review["previewUrl"])[0], 404)
+        status, headers, preview = self.request_binary(signup, review["previewUrl"])
+        self.assertEqual((status, headers.get_content_type(), headers["Cache-Control"]), (200, "image/jpeg", "no-store"))
+        with Image.open(io.BytesIO(preview)) as image:
+            self.assertEqual(image.size, (512, 512))
+            self.assertFalse(image.getexif())
+        self.assertEqual(self.request_binary(self.guest, prepare, heic, mime="image/heic", invitation=code)[0], 403)
+
+        self.assertEqual(self.staff.call(QUEUE, {"id": review["id"], "decision": "approve"})[0], 200)
+        active = self.public_profile("newphotofixture")["avatarUrl"]
+        self.assertEqual(self.request_binary(self.guest, active)[0], 200)
+        self.assertEqual(self.request_binary(signup, review["previewUrl"])[0], 404)
+        self.assertEqual(self.avatar(other), existing_avatar)
 
 
 if __name__ == "__main__":

@@ -16,6 +16,7 @@ sys.path.insert(0, str(ROOT / 'assets' / 'server'))
 sys.path.insert(0, str(ROOT / 'tools'))
 import platform_store as platform_module
 from evidence_store import EvidenceStore
+from personal_profile_test import signup_jpeg
 from platform_store import PlatformStore
 from server_contract_test import Client
 
@@ -37,7 +38,8 @@ class PasswordChangeStoreTest(unittest.TestCase):
 
     def personal(self,handle):
         invite = self.store.issue_profile_invitation({'id':'u_admin','role':'admin'},{'accountType':'publisher'})['code']
-        return self.store.create_personal_profile(invite,handle,OLD,{'displayName':'Fictional Player'},CLEAN)
+        return self.store.create_personal_profile(invite,handle,OLD,{'displayName':'Fictional Player'},CLEAN,
+                                                  avatar_jpeg=signup_jpeg())
 
     def credentials(self,identifier=None):
         with self.store.connect() as db:
@@ -168,7 +170,8 @@ class PasswordChangeHttpTest(unittest.TestCase):
 
     def member(self,handle):
         invite = self.server.PLATFORM.issue_profile_invitation({'id':'u_admin','role':'admin'},{'accountType':'publisher'})['code']
-        created = self.server.PLATFORM.create_personal_profile(invite,handle,OLD,{'displayName':'Fictional Publisher'},CLEAN)
+        created = self.server.PLATFORM.create_personal_profile(invite,handle,OLD,{'displayName':'Fictional Publisher'},
+                                                             CLEAN,avatar_jpeg=signup_jpeg())
         client = Client(self.base); self.assertEqual(client.login(created['user']['id'],OLD)[0],200)
         return client,created['user']['id']
 

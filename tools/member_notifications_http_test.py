@@ -11,7 +11,7 @@ import sqlite3
 import uuid
 from unittest.mock import patch
 
-from personal_profile_test import InviteForm
+from personal_profile_test import InviteForm, signup_photo
 from server_contract_test import Client, enforcement
 
 
@@ -53,7 +53,7 @@ class MemberNotificationsHTTPTest(unittest.TestCase):
         client = InviteForm(self.base)
         status, session = client.call("/api/profile/create", {
             "invitation": invite["code"], "handle": handle, "password": PASSWORD,
-            "profile": {"displayName": handle.title()},
+            "profile": {"displayName": handle.title()}, "avatar": signup_photo(),
         })
         self.assertEqual(status, 201, session)
         client.csrf = session["csrfToken"]

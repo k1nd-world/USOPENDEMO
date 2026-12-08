@@ -388,12 +388,17 @@ body.public-experience-active {
 .post-photo-open .post-photo-expand {
   position: absolute;
   inset: auto 8px 8px auto;
-  padding: 5px 9px;
-  border-radius: 5px;
+  display: grid;
+  width: 34px;
+  height: 34px;
+  place-items: center;
+  border: 1px solid #ffffff40;
+  border-radius: 8px;
   color: #fff;
-  background: #131713;
-  font: 600 .75rem/1.25 var(--font-sans);
+  background: #131713ed;
+  pointer-events: none;
 }
+.post-photo-open:is(:hover, :focus-visible) .post-photo-expand { background: #131713; }
 .post-image .post-photo-open img {
   width: 100%;
   height: auto;
@@ -939,6 +944,25 @@ body.public-experience-active {
 .member-profile-page .profile-owner-card { border: 1px solid var(--brand-accent-ink); background: var(--brand-accent-tint); }
 .member-profile-page .profile-owner-card .eyebrow { display: block; margin-bottom: 5px; }
 .member-profile-page .profile-section-help { color: var(--muted); font-size: .9rem; line-height: 1.5; }
+.signup-photo { display: grid; gap: 10px; min-width: 0; padding: 14px; border: 1px solid var(--line); border-radius: 10px; background: #f8f8f4; }
+.signup-photo .field, .signup-photo p { margin: 0; }
+.signup-photo .field small { color: var(--muted); font-weight: 500; }
+.signup-photo input[type="file"] { width: 100%; min-width: 0; min-height: 44px; }
+.signup-photo input::file-selector-button {
+  min-height: 36px;
+  margin-inline-end: 10px;
+  padding-inline: 12px;
+  border: 1px solid var(--line-strong);
+  border-radius: 999px;
+  background: #fff;
+  color: var(--ink);
+  font: inherit;
+  cursor: pointer;
+}
+.signup-photo-selection { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+.signup-photo-selection img { width: 64px; height: 64px; border-radius: 50%; object-fit: cover; }
+.signup-photo-selection .btn { min-height: 44px; }
+.signup-photo [role="status"]:empty, .signup-photo [hidden] { display: none; }
 .member-profile-page .profile-owner-card .profile-section-help { margin-top: 6px; }
 .member-profile-page .profile-account-activity > h2 { margin-bottom: 12px; }
 .member-profile-page .profile-participation-home .profile-capability { font-weight: 600; }

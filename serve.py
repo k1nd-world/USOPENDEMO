@@ -36,7 +36,7 @@ from photo_resize import HEIC_TYPES, MAX_HEIC_BYTES, PhotoResizeError, prepare_h
 from post_attachment import MAX_IMAGE_BYTES, POST_JSON_LIMIT, validate_image_bytes, validate_post_attachment
 from post_link_removal import PostLinkRemoval
 from profile_avatar import (AVATAR_INPUT_TYPES, MAX_AVATAR_INPUT_BYTES, AvatarDecoderUnavailable,
-                            AvatarReviewChanged, normalize_avatar)
+                            AvatarReviewChanged, normalize_avatar, normalize_signup_avatar)
 from social_store import SocialStore
 from submission_store import SubmissionStore
 from pilot_operations import PilotOperations
@@ -79,11 +79,13 @@ MATCH_ROOM = LiveMatchRoom(EVIDENCE, SAFETY)
 AUDIENCE_ARENA = LiveAudienceArena(EVIDENCE, SAFETY)
 TOURNAMENT = TournamentOperations(EVIDENCE, AUDIENCE_ARENA, STARTUP_GATE, ROOT)
 JSON_LIMIT = 512 * 1024
+SIGNUP_JSON_LIMIT = ((MAX_AVATAR_INPUT_BYTES + 2) // 3) * 4 + 8 * 1024
 PHOTO_PREPARATION_SLOT = Lock()
 COOKIE_NAME = "k1nd_session"
 ARENA_COOKIE_NAME = "k1nd_arena_session"
-APP_MODULE_PREFIX = "/assets/december-2026-r22/js/"
+APP_MODULE_PREFIX = "/assets/december-2026-r23/js/"
 PREVIOUS_APP_MODULE_PREFIXES = (
+    "/assets/december-2026-r22/js/",
     "/assets/december-2026-r21/js/",
     "/assets/december-2026-r20/js/",
     "/assets/december-2026-r19/js/",
@@ -394,21 +396,58 @@ class SPAHandler(SimpleHTTPRequestHandler):
     def send_session(self, session, status=200):
         cookie = self.session_cookie(COOKIE_NAME, session["token"], 28800)
         user = session["user"]
-        return self.send_json(status, {"ok": True, "authenticated": True, "user": user, "csrfToken": session["csrfToken"], "expiresAt": session["expiresAt"],
-                                       "social": SOCIAL.snapshot(user["id"]), "myReports": MEMBER_SAFETY.reports_for(user),
-                                       "ownerAccess": OWNER_ACCESS.status(session)}, {"Set-Cookie": cookie})
+        payload = {"ok": True, "authenticated": True, "user": user, "csrfToken": session["csrfToken"],
+                   "expiresAt": session["expiresAt"], "social": SOCIAL.snapshot(user["id"]),
+                   "myReports": MEMBER_SAFETY.reports_for(user), "ownerAccess": OWNER_ACCESS.status(session)}
+        if "avatarReview" in session:
+            payload["avatarReview"] = session["avatarReview"]
+        return self.send_json(status, payload, {"Set-Cookie": cookie})
 
-    def handle_profile_create(self):
+    def profile_form_session(self):
+        if self.headers.get("Sec-Fetch-Site", "same-origin") != "same-origin":
+            raise Forbidden("Open the invitation form on this site to create your profile.")
         previous = self.current_session()
         if previous:
-            self.require_session()
-        elif self.headers.get("X-K1ND-Profile-Form") != "invitation":
+            return self.require_session()
+        if self.headers.get("X-K1ND-Profile-Form") != "invitation":
             raise Forbidden("Open the invitation form on this site to create your profile.")
-        data = self.read_json()
-        if not isinstance(data, dict) or set(data) != {"invitation", "handle", "password", "profile"}:
+        return None
+
+    def handle_profile_create(self):
+        self.close_connection = True
+        previous = self.profile_form_session()
+        content_type = self.headers.get("Content-Type", "").split(";", 1)[0].strip().lower()
+        length = int(self.headers.get("Content-Length", "0") or 0)
+        if content_type != "application/json" or length <= 0:
             raise ValueError("Provide your invitation, handle, password and public profile details.")
+        if length > SIGNUP_JSON_LIMIT:
+            return self.send_json(413, {"ok": False, "code": "signup_photo",
+                                       "error": "We couldn’t make this profile photo small enough. Choose another image."})
+        try:
+            data = json.loads(self.read_photo_bytes(length).decode("utf-8"))
+        except TimeoutError:
+            return self.send_json(408, {"ok": False, "code": "signup_photo",
+                                       "error": "The upload took too long. Try creating your profile again."})
+        if not isinstance(data, dict) or (data.keys() - {"avatar"}) != {"invitation", "handle", "password", "profile"}:
+            raise ValueError("Provide your invitation, handle, password and public profile details.")
+        if data.get("avatar") is None:
+            return self.send_json(400, {"ok": False, "code": "signup_photo",
+                                       "error": "Choose a profile photo to create your profile."})
+        # Reject invalid invitations before using the shared photo decoder.
+        PLATFORM.check_profile_invitation(data["invitation"])
+        if not PHOTO_PREPARATION_SLOT.acquire(blocking=False):
+            return self.send_json(503, {"ok": False, "code": "signup_photo",
+                                       "error": "Photo processing is busy. Try again in a moment."}, {"Retry-After": "2"})
+        try:
+            jpeg = normalize_signup_avatar(data["avatar"])
+        except ValueError as error:
+            return self.send_json(400, {"ok": False, "code": "signup_photo", "error": str(error)})
+        except AvatarDecoderUnavailable as error:
+            return self.send_json(503, {"ok": False, "code": "signup_photo", "error": str(error)})
+        finally:
+            PHOTO_PREPARATION_SLOT.release()
         session = PLATFORM.create_personal_profile(data["invitation"], data["handle"], data["password"], data["profile"],
-                                                  SAFETY.classify, previous_session=previous)
+                                                  SAFETY.classify, avatar_jpeg=jpeg, previous_session=previous)
         return self.send_session(session, 201)
 
     def handle_profile_save(self):
@@ -609,11 +648,18 @@ class SPAHandler(SimpleHTTPRequestHandler):
         # Close the connection if authentication or headers are rejected with
         # part of the request body unread.
         self.close_connection = True
-        session = self.require_session(csrf=True)
-        if avatar and session["user"].get("personalProfile") is not True:
-            raise Forbidden("Create your own profile to manage its photo.")
-        if not avatar and not session["user"].get("canPost"):
-            raise Forbidden("This profile needs publishing access to attach photos.")
+        invitation = self.headers.get("X-K1ND-Profile-Invitation") if avatar else None
+        if invitation is not None:
+            if self.headers.get("X-K1ND-Profile-Form") != "invitation":
+                raise Forbidden("Open the invitation form on this site to prepare your profile photo.")
+            self.profile_form_session()
+            PLATFORM.check_profile_invitation(invitation)
+        else:
+            session = self.require_session(csrf=True)
+            if avatar and session["user"].get("personalProfile") is not True:
+                raise Forbidden("Create your own profile to manage its photo.")
+            if not avatar and not session["user"].get("canPost"):
+                raise Forbidden("This profile needs publishing access to attach photos.")
         content_type = self.headers.get("Content-Type", "").split(";", 1)[0].strip().lower()
         if content_type not in HEIC_TYPES:
             return self.send_json(415, {"ok": False, "error": "Choose a HEIC or HEIF photo."})

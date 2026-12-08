@@ -80,13 +80,19 @@ async function canvasJpeg(image, signal, maxEdge) {
   }
 }
 
-async function prepareHeifOnServer(file, signal, avatar) {
+async function prepareHeifOnServer(file, signal, avatar, invitation) {
   const endpoint = avatar ? "/api/profile/avatar/prepare-heic" : "/api/media/prepare-heic";
+  const headers = {"Content-Type":file.type, "X-K1ND-CSRF":getCsrfToken()};
+  if (typeof invitation === "string") {
+    if (!invitation) throw new PhotoAttachmentError("Enter your invitation code first, then choose your iPhone photo again.");
+    headers["X-K1ND-Profile-Form"] = "invitation";
+    headers["X-K1ND-Profile-Invitation"] = invitation;
+  }
   let response;
   try {
     response = await fetch(endpoint, {
       method:"POST", credentials:"same-origin", signal, body:file,
-      headers:{"Content-Type":file.type, "X-K1ND-CSRF":getCsrfToken()},
+      headers,
     });
   } catch {
     checkCancelled(signal);
@@ -99,7 +105,7 @@ async function prepareHeifOnServer(file, signal, avatar) {
   return response.blob();
 }
 
-export async function resizeSelectedPhoto(original, signal, {purpose = "post"} = {}) {
+export async function resizeSelectedPhoto(original, signal, {purpose = "post", invitation} = {}) {
   const type = photoType(original);
   const avatar = purpose === "avatar";
   if (avatar && (!type || type === "image/gif")) throw new PhotoAttachmentError("Choose a JPEG, PNG, WebP or iPhone HEIC or HEIF photo.");
@@ -123,7 +129,7 @@ export async function resizeSelectedPhoto(original, signal, {purpose = "post"} =
       if (!heif) throw error;
       native = false;
     }
-    ready = native ? await canvasJpeg(image, signal, avatar ? AVATAR_MAX_EDGE : POST_MAX_EDGE) : await prepareHeifOnServer(file, signal, avatar);
+    ready = native ? await canvasJpeg(image, signal, avatar ? AVATAR_MAX_EDGE : POST_MAX_EDGE) : await prepareHeifOnServer(file, signal, avatar, invitation);
   } finally {
     image.removeAttribute("src");
     URL.revokeObjectURL(url);
