@@ -337,15 +337,18 @@ function renderPost(p, viewer, s, publicMode, request) {
         <a class="avatar-link" data-link href="${profilePath(a)}" aria-label="View ${escapeHtml(a.displayName)}'s profile">
           <img class="avatar" src="${a.avatarUrl}" alt="">
         </a>
-        <div class="col post-author-block">
-          <div class="row gap-8 post-author-row">
+        <div class="post-author-block">
+          <div class="post-author-row">
             <a class="post-author user-link" data-link href="${profilePath(a)}">${escapeHtml(a.displayName)}</a>
-            ${authorBadges(a, { hideRole: publicMode })}
-            ${miniFollowButton(viewer, a, p.id)}
+            ${feedFollowButton(viewer, a, p.id)}
           </div>
-          <div class="post-time post-metadata"><span>@${escapeHtml(a.handle || a.id)}</span>${postDateHtml(p.sampleDisplayAt || p.createdAt)}<span>${escapeHtml(p.sport)}${p.sampleDisplayAt ? " · Sample post" : ""}${isPersonalPilotConversation(p.id) ? " · Pilot conversation" : ""}</span></div>
+          <div class="post-time post-metadata">
+            <span>@${escapeHtml(a.handle || a.id)}</span>
+            ${postDateHtml(p.sampleDisplayAt || p.createdAt)}
+            <span>${escapeHtml(p.sport)}${p.sampleDisplayAt ? " · Sample post" : ""}${isPersonalPilotConversation(p.id) ? " · Pilot conversation" : ""}</span>
+            ${authorBadges(a, { hideRole: publicMode })}
+          </div>
         </div>
-        <div class="topbar-spacer"></div>
         ${publicMode ? "" : `<button class="trust-icon-btn" data-action="trust" data-type="post" data-id="${p.id}" title="Open K1ND.WORLD Trust Trail">🛡</button>`}
         ${reportControl(viewer, "post", p.id)}
       </header>
@@ -394,11 +397,11 @@ function reportControl(viewer, type, id) {
     `data-action="report" data-type="${type}" data-id="${escapeHtml(id)}" aria-haspopup="dialog"${reported ? ' data-reported="true"' : ""}`);
 }
 
-function miniFollowButton(viewer, author, postId) {
+function feedFollowButton(viewer, author, postId) {
   if (!author?.id || viewer?.id === author.id) return "";
   const following = !!viewer && isFollowing(viewer.id, author.id);
-  const label = (following ? "Unfollow " : "Follow ") + author.displayName;
-  return memberControl(viewer, label, "mini-follow" + (following ? " is-following" : ""),
+  const label = following ? `Following ${author.displayName}. Unfollow` : `Follow ${author.displayName}`;
+  return memberControl(viewer, label, "follow-action follow-action--feed" + (following ? " is-following" : ""),
     following ? "Following" : "Follow",
     `data-action="follow" data-user="${escapeHtml(author.id)}" aria-pressed="${following}"`, "", postId);
 }

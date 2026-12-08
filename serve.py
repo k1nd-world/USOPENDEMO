@@ -82,8 +82,9 @@ JSON_LIMIT = 512 * 1024
 PHOTO_PREPARATION_SLOT = Lock()
 COOKIE_NAME = "k1nd_session"
 ARENA_COOKIE_NAME = "k1nd_arena_session"
-APP_MODULE_PREFIX = "/assets/december-2026-r21/js/"
+APP_MODULE_PREFIX = "/assets/december-2026-r22/js/"
 PREVIOUS_APP_MODULE_PREFIXES = (
+    "/assets/december-2026-r21/js/",
     "/assets/december-2026-r20/js/",
     "/assets/december-2026-r19/js/",
     "/assets/december-2026-r18/js/",

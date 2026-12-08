@@ -985,16 +985,6 @@ textarea.guard-blocked {
 .user-link { color: inherit; text-decoration: none; }
 .user-link:hover { color: var(--teal-dark, #5c6257); text-decoration: underline; text-underline-offset: 3px; }
 .post-author-block { min-width: 0; }
-.post-author-row { flex-wrap: wrap; }
-.mini-follow {
-  appearance: none; border: 1px solid color-mix(in srgb, var(--teal) 38%, var(--line));
-  background: var(--teal-tint, #f5f5f0); color: var(--teal-dark, #5c6257);
-  border-radius: 999px; padding: 2px 9px; font: inherit; font-size: .72rem;
-  font-weight: 700; line-height: 1.35; cursor: pointer; transition: .15s ease;
-}
-.mini-follow:hover { transform: translateY(-1px); border-color: var(--ink); background: #fff; }
-.mini-follow.is-following { color: var(--ink-soft); border-color: var(--line); background: var(--paper); }
-.mini-follow.is-following:hover { color: var(--danger); border-color: #e7bdb7; background: var(--danger-tint); }
 
 .public-profile-wrap { max-width: 780px; margin: 0 auto; }
 .public-profile-cover {
@@ -1067,7 +1057,6 @@ textarea.guard-blocked {
   .public-profile-name-row h1 { font-size: 1.55rem; }
   .profile-about-grid { grid-template-columns: 1fr; }
   .profile-tab { flex: 1; padding-inline: 8px; }
-  .mini-follow { font-size: .68rem; padding: 2px 7px; }
 }
 
 /* Feed discovery/following switch */
@@ -1378,7 +1367,6 @@ h1,h2,h3,h4 { font-weight: 690; }
 .comment { padding: 13px 0; }
 .cc-input textarea { background: #F7F7F4; border-radius: 2px; border-color: var(--line); }
 .cc-input textarea:focus { background: #fff; border-color: var(--ink); box-shadow: 0 0 0 2px rgba(16,17,16,.12); }
-.mini-follow { border-radius: 2px; box-shadow: none; }
 .observer-banner { background: #f5f5f0; border-style: solid; border-color: var(--teal-line); box-shadow: none; }
 
 /* Profiles */

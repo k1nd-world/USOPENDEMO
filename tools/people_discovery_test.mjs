@@ -45,10 +45,11 @@ test("renders a signed-in saved Follow toggle and guest sign-in links to exact p
   const html = peopleDiscoveryHtml(view, {...data, isFollowing:() => true}, true);
   assert.match(html, /data-people-discovery open>/);
   assert.match(html, /href="\/user\/k1ndworldhq"/);
-  assert.match(html, /<button[^>]+data-action="discover-follow" data-user="real-hq"[^>]+aria-pressed="true">Following<\/button>/);
+  assert.match(html, /<button type="button" class="follow-action follow-action--directory is-following" data-action="discover-follow" data-user="real-hq" aria-label="Following K1ND\.WORLD HQ\. Unfollow" aria-pressed="true">Following<\/button>/);
+  assert.match(peopleDiscoveryHtml(view, data, true), /class="follow-action follow-action--directory"[^>]+aria-label="Follow K1ND\.WORLD HQ" aria-pressed="false">Follow<\/button>/);
   const guestHtml = peopleDiscoveryHtml(view, {...data, viewer:null}, false);
   assert.doesNotMatch(guestHtml, /data-people-discovery open/);
-  assert.match(guestHtml, /\/sign-in\?next=public-profile&amp;profile=k1ndworldhq/);
+  assert.match(guestHtml, /<a class="follow-action follow-action--directory" data-link href="\/sign-in\?next=public-profile&amp;profile=k1ndworldhq" aria-label="Sign in to follow K1ND\.WORLD HQ">Follow<\/a>/);
   assert.doesNotMatch(guestHtml, /<button/);
   assert.match(peopleDiscoveryHtml({open:true, query:'"><script>'}, data, false), /value="&quot;&gt;&lt;script&gt;"/);
 });

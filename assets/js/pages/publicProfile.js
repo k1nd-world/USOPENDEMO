@@ -74,17 +74,13 @@ export function renderPublicProfile(outlet, params = {}) {
       <div class="public-profile-cover ${profile.isAthlete ? "athlete-cover-variant" : ""}"></div>
       <section class="public-profile-header">
         <img class="avatar public-profile-avatar" src="${profile.avatarUrl}" alt="">
-        <div class="public-profile-actions">
-          ${ownProfile
-            ? `<a class="btn btn-ghost" data-link href="/profile">Manage my profile</a>`
-            : followButton(viewer, profile, tab)}
-        </div>
-        <p class="form-error social-action-error" data-social-error role="alert" hidden></p>
+        ${ownProfile ? '<div class="public-profile-actions"><a class="btn btn-ghost" data-link href="/profile">Manage my profile</a></div>' : ""}
         <div class="public-profile-name-row">
           <h1>${escapeHtml(profile.displayName)}</h1>
-          ${authorBadges(profile, { hideRole: publicMode })}
+          ${ownProfile ? "" : followButton(viewer, profile, tab)}
         </div>
-        <div class="public-profile-handle">@${escapeHtml(profile.handle || profile.id)}</div>
+        <div class="public-profile-handle"><span>@${escapeHtml(profile.handle || profile.id)}</span>${authorBadges(profile, { hideRole: publicMode })}</div>
+        <p class="form-error social-action-error" data-social-error role="alert" hidden></p>
         ${profile.bio ? `<p class="public-profile-bio">${escapeHtml(profile.bio)}</p>` : ""}
         <div class="public-profile-meta">
           ${profile.location ? `<span>⌖ ${escapeHtml(profile.location)}</span>` : ""}
@@ -122,15 +118,11 @@ function tabButton(id, label, count, active) {
 
 function followButton(viewer, profile, tab) {
   if (!isServerAuthenticated()) {
-    return `<a class="btn btn-teal" data-link href="${escapeHtml(profileSocialSignIn(profilePath(profile), tab))}" aria-label="Sign in to follow ${escapeHtml(profile.displayName)}">Follow</a>`;
+    return `<a class="follow-action follow-action--profile" data-link href="${escapeHtml(profileSocialSignIn(profilePath(profile), tab))}" aria-label="Sign in to follow ${escapeHtml(profile.displayName)}">Follow</a>`;
   }
   const following = isFollowing(viewer.id, profile.id);
-  const label = escapeHtml((following ? "Unfollow " : "Follow ") + profile.displayName);
-  return following
-    ? `<button type="button" class="btn btn-ghost btn-follow-on" data-follow-user="${escapeHtml(profile.id)}" aria-pressed="true" aria-label="${label}">
-         <span class="lbl-following">Following ✓</span><span class="lbl-unfollow">Unfollow</span>
-       </button>`
-    : `<button type="button" class="btn btn-teal" data-follow-user="${escapeHtml(profile.id)}" aria-pressed="false" aria-label="${label}">Follow</button>`;
+  const label = escapeHtml(following ? `Following ${profile.displayName}. Unfollow` : `Follow ${profile.displayName}`);
+  return `<button type="button" class="follow-action follow-action--profile${following ? " is-following" : ""}" data-follow-user="${escapeHtml(profile.id)}" aria-pressed="${following}" aria-label="${label}">${following ? "Following" : "Follow"}</button>`;
 }
 
 function renderTab(tab, profile, viewer, state, posts, replies, publicMode) {
@@ -156,7 +148,7 @@ function renderPosts(posts, viewer, state, profile) {
       <div class="post-actions conversation-share-actions">
         ${signedIn ? `<button type="button" class="act ${liked ? "act-on" : ""}" data-profile-like="${escapeHtml(post.id)}" aria-pressed="${liked}" aria-label="Like post, ${likeCount} likes">${heartIcon(liked)} <span>${likeCount}</span></button>`
           : `<a class="act" data-link href="${escapeHtml(profileSocialSignIn(profilePath(profile), "posts", post.id))}" aria-label="Sign in to like post, ${likeCount} likes">${heartIcon(false)} <span>${likeCount}</span></a>`}
-        <a class="act" data-link href="${escapeHtml(href)}" aria-label="View conversation, ${commentCount} ${commentCount === 1 ? "comment" : "comments"}">${commentIcon()} <span>${commentCount}</span><span>View conversation</span></a>
+        <a class="act" data-link href="${escapeHtml(href)}" aria-label="View conversation, ${commentCount} ${commentCount === 1 ? "comment" : "comments"}">${commentIcon()} <span>${commentCount}</span></a>
         ${conversationShareButton(post.id)}
       </div>
       <p class="form-error social-action-error" data-social-error role="alert" hidden></p>

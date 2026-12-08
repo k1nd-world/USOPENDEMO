@@ -56,13 +56,14 @@ function discoveryResults(data, query) {
       const path = profilePath(person);
       const name = escapeHtml(person.displayName);
       const following = !!viewer && isFollowing(viewer.id, person.id);
-      const followClass = `btn btn-sm ${following ? "btn-ghost" : "btn-teal"}`;
+      const followClass = `follow-action follow-action--directory${following ? " is-following" : ""}`;
+      const followLabel = following ? `Following ${name}. Unfollow` : `Follow ${name}`;
       return `<li class="people-discovery-row" data-people-row>
         <a class="people-discovery-profile" href="${escapeHtml(path)}" data-link>
           ${person.avatarUrl ? `<img class="avatar" src="${escapeHtml(person.avatarUrl)}" alt="">` : ""}
           <span><strong>${name}</strong><small>@${escapeHtml(person.handle)}</small></span>
         </a>
-        ${viewer ? `<button type="button" class="${followClass}" data-action="discover-follow" data-user="${escapeHtml(person.id)}" aria-label="Follow ${name}" aria-pressed="${following}">${following ? "Following" : "Follow"}</button>`
+        ${viewer ? `<button type="button" class="${followClass}" data-action="discover-follow" data-user="${escapeHtml(person.id)}" aria-label="${followLabel}" aria-pressed="${following}">${following ? "Following" : "Follow"}</button>`
           : `<a class="${followClass}" data-link href="${escapeHtml(profileSocialSignIn(path))}" aria-label="Sign in to follow ${name}">Follow</a>`}
         <p class="form-error social-action-error" data-social-error role="alert" hidden></p>
       </li>`;
