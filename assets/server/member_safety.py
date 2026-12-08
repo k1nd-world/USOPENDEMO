@@ -2,6 +2,7 @@
 import uuid
 
 from evidence_store import now_iso
+from member_notifications import record_decision_notification
 
 
 REPORT_REASONS = {"Personal abuse", "Hate or discrimination", "Threat or safety concern", "Spam or off-topic"}
@@ -152,6 +153,7 @@ class MemberSafetyStore:
                 VALUES (?,?,?,?,?,?,?)""", (identifier, appeal["appeal_id"], admin["id"], decision, category, reason, created))
             db.execute("UPDATE appeals SET status=?,resolved_at=?,resolved_by=? WHERE appeal_id=?", (decision, created, admin["id"], appeal["appeal_id"]))
             db.execute("INSERT INTO appeal_author_reasons(appeal_id,reason,created_at) VALUES (?,?,?)", (appeal["appeal_id"], reason, created))
+            record_decision_notification(db, appeal["user_id"], admin["id"], "appeal", appeal["appeal_id"], decision, created_at=created)
         return {"adjudicationId": identifier, "createdAt": created, "idempotent": False}
 
     @staticmethod

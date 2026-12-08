@@ -155,6 +155,9 @@ test("in-progress sign-in announces busy state and prevents mode changes/duplica
 test("continuations are restricted to existing paths and validated conversation identifiers", () => {
   assert.equal(signInDestination("?next=appeals"), "/appeals");
   assert.equal(signInDestination("?next=submissions"), "/submissions");
+  assert.equal(signInDestination("?next=submissions&case=sub_focused"),"/submissions?case=sub_focused");
+  assert.equal(signInDestination("?next=appeals&case=ap_focused"),"/appeals?case=ap_focused");
+  assert.equal(signInDestination("?next=appeals&case=%00bad"),"/appeals");
   assert.equal(signInDestination("?next=https://example.invalid"), "/feed");
   assert.equal(signInDestination("?next=conversation&post=//example.invalid"), "/feed");
   assert.equal(signInDestination("?next=conversation&post=p2&reply=c7&from=https://example.invalid&tab=admin"), "/feed?post=p2&reply=c7&tab=posts");

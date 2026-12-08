@@ -19,7 +19,7 @@ class Node {
   getAttribute(name) {return this.attrs.get(name) ?? null;}
   hasAttribute(name) {return this.attrs.has(name);}
   addEventListener(name,callback) {this.events.set(name,[...this.events.get(name) || [],callback]);}
-  async fire(name) {for (const callback of this.events.get(name) || []) await callback({preventDefault(){},target:this});}
+  async fire(name,extra={}) {for (const callback of this.events.get(name) || []) await callback({preventDefault(){},target:this,...extra});}
   focus(options) {document.activeElement = this;focuses.push({target:this,options});}
   querySelector(selector) {if (!this.nodes.has(selector)) this.nodes.set(selector,new Node(selector === "h1" ? "H1" : "DIV"));return this.nodes.get(selector);}
 }
@@ -134,7 +134,7 @@ test("invalid external, notification-loop, missing and unrecognized return metad
 
 test("empty, error and in-flight Notifications retain a close action and late results cannot steal return focus", async () => {
   clickBell();await settle();
-  assert.match(outlet.innerHTML,/Mentions and replies will appear here/);
+  assert.match(outlet.innerHTML,/Mentions, replies and review decisions will appear here/);
   assert.equal(node("intro-text").hidden,true);assert.equal(node("empty").hidden,false);assert.equal(node("more").hidden,true);
   request = async () => {throw new Error("Fictional unavailable service");};
   await node("refresh").fire("click");assert.equal(node("error").hidden,false);
@@ -149,6 +149,32 @@ test("closing scroll restoration is cancelled by later navigation or a new keybo
   window.scrollY = 800;clickBell();await node("close").fire("click");
   const chosen = new Node("BUTTON");chosen.focus();scrolls = [];flush();assert.deepEqual(scrolls,[]);
   clickBell();await node("close").fire("click");router.navigate("/arena");scrolls = [];flush();assert.deepEqual(scrolls,[]);
+});
+
+test("private decision rows use fixed wording and exact own-case links without originals or reviewer identity",async()=>{
+  request=async()=>({ok:true,unread:5,nextCursor:null,notifications:[
+    {id:51,kind:"submission_approved",caseType:"submission",caseId:"sub_reply",contentKind:"reply",actorName:"PRIVATE-REVIEWER",originalText:"RESTRICTED-ORIGINAL",url:"https://fictional-external.invalid/"},
+    {id:50,kind:"submission_declined",caseType:"submission",caseId:"sub_comment",contentKind:"comment"},
+    {id:49,kind:"appeal_upheld",caseType:"appeal",caseId:"ap_upheld"},
+    {id:48,kind:"appeal_overturned",caseType:"appeal",caseId:"ap_overturned"},
+    {id:47,kind:"appeal_corrected",caseType:"appeal",caseId:"ap_corrected"},
+    {id:46,kind:"mention",actorName:"Fictional Reader",postId:"p1",replyId:"c7"},
+  ]});
+  router.navigate("/notifications");await settle();const html=node("list").innerHTML;
+  assert.match(html,/Your reply was approved and published/);assert.match(html,/Your comment was not approved for publication/);
+  assert.match(html,/original decision was upheld/);assert.match(html,/original decision was overturned/);assert.match(html,/decision category was corrected/);
+  assert.match(html,/href="\/submissions\?case=sub_reply"/);assert.match(html,/href="\/appeals\?case=ap_corrected"/);
+  assert.match(html,/Fictional Reader<\/b> mentioned you/);assert.match(html,/href="\/feed\?post=p1&amp;reply=c7"/);
+  assert.doesNotMatch(html,/PRIVATE-REVIEWER|RESTRICTED-ORIGINAL|fictional-external/);
+});
+
+test("opening an unread decision marks only its own notification then follows the private case link",async()=>{
+  let assigned;
+  request=async(path)=>path.endsWith("/read")?{ok:true,unread:0}:{ok:true,unread:1,nextCursor:null,notifications:[{id:41,kind:"submission_declined",caseType:"submission",caseId:"sub_own",contentKind:"post"}]};
+  router.navigate("/notifications");await settle();window.location.assign=href=>{assigned=href;};
+  const link=new Node("A");link.dataset={notificationId:"41"};link.classList={contains:name=>name==="notification-unread"};link.closest=()=>link;link.setAttribute("href","/submissions?case=sub_own");
+  await node("list").fire("click",{target:link,button:0});
+  assert.deepEqual(JSON.parse(calls.at(-1).options.body),{id:41});assert.equal(assigned,"/submissions?case=sub_own");
 });
 
 test("explicit route navigation sets the heading title and focus while deep links own their focus", () => {

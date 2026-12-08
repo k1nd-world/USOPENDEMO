@@ -18,6 +18,7 @@ from post_attachment import validate_image_bytes, validate_post_attachment
 from profile_avatar import (AvatarReviewChanged, DEFAULT_AVATAR_URL, MAX_AVATAR_STORED_BYTES,
                             avatar_url, pending_avatar_url)
 from public_emoji import validate_public_emoji
+from sample_seed import apply_sample_seed
 
 
 DEFAULT_DEMO_PINS = {
@@ -183,6 +184,7 @@ class PlatformStore:
                 self._seed(db)
             elif SHARED_DEMO_PIN:
                 self._apply_hosted_demo_pin(db)
+            apply_sample_seed(db, self.seed)
             if staff_password_required():
                 db.execute("UPDATE platform_users SET pin_salt=NULL,pin_hash=NULL WHERE user_id='u_admin'")
                 db.execute("UPDATE auth_sessions SET revoked_at=? WHERE user_id='u_admin' AND revoked_at IS NULL", (now_iso(),))
@@ -517,7 +519,7 @@ class PlatformStore:
     def feed(self):
         with self.lock, self.connect() as db:
             posts = []
-            for row in db.execute("SELECT * FROM platform_posts WHERE moderation_status <> 'removed' ORDER BY created_at DESC"):
+            for row in db.execute("SELECT * FROM platform_posts WHERE moderation_status <> 'removed' ORDER BY created_at DESC, content_id DESC"):
                 posts.append({
                     "id": row["content_id"], "publicationId": row["publication_id"], "authorId": row["author_id"],
                     "content": row["content"], "sport": row["sport"], "imageUrl": row["image_url"],
@@ -557,7 +559,28 @@ class PlatformStore:
                     "createdAt": row["created_at"],
                     **_sample_display_date(row, self.sample_comments),
                 })
-            return {"posts": posts, "comments": comments}
+            cursor = next((post["id"] for post in posts if post["publicationId"]), None)
+            return {"posts": posts, "comments": comments, "feedCursor": cursor}
+
+    def feed_updates(self, after=None, following_user=None):
+        """Check for recently published posts without returning their bodies or photos."""
+        with self.lock, self.connect() as db:
+            anchor = db.execute("SELECT created_at,content_id FROM platform_posts WHERE content_id=?",
+                                (after,)).fetchone() if after else None
+            where = ["p.publication_id IS NOT NULL", "p.moderation_status <> 'removed'", "u.active=1"]
+            params = []
+            if anchor:
+                where.append("(p.created_at,p.content_id) > (?,?)")
+                params.extend(anchor)
+            if following_user:
+                where.append("""(p.author_id=? OR EXISTS (
+                    SELECT 1 FROM social_follows f WHERE f.actor=? AND f.target=p.author_id AND f.active=1
+                ))""")
+                params.extend((following_user, following_user))
+            rows = db.execute("""SELECT p.content_id FROM platform_posts p
+                JOIN platform_users u ON u.user_id=p.author_id
+                WHERE """ + " AND ".join(where) + " ORDER BY p.created_at DESC,p.content_id DESC LIMIT 51", params).fetchall()
+            return {"postIds": [row["content_id"] for row in rows[:50]], "hasMore": len(rows) > 50}
 
     @staticmethod
     def _conversation_post(db, post_id):

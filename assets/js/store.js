@@ -456,8 +456,26 @@ export function hydrateServerPlatform(payload = {}) {
   }
   if (Array.isArray(payload.posts)) state.posts = payload.posts;
   if (Array.isArray(payload.comments)) state.comments = payload.comments;
+  if (payload.feedCursor === null || typeof payload.feedCursor === "string") state.feedCursor = payload.feedCursor;
   if (payload.social) serverSocial = payload.social;
   emit();
+}
+
+export function appendServerFeedPosts(payload) {
+  const known = new Set(state.posts.map(post => post.id));
+  const posts = payload.posts.filter(post => post.publicationId && !known.has(post.id));
+  const ids = new Set(posts.map(post => post.id));
+  const profiles = new Set(state.profiles.map(profile => profile.id));
+  state.profiles.push(...payload.profiles.filter(profile => !profiles.has(profile.id)));
+  state.posts.push(...posts);
+  state.comments.push(...payload.comments.filter(comment => ids.has(comment.postId)));
+  state.feedCursor = payload.feedCursor;
+  const actor = serverAuthenticated ? currentUserId : null;
+  if (payload.social?.viewerId === actor
+      && (serverSocial?.viewerId !== actor || serverSocial.revision <= payload.social.revision)) {
+    serverSocial = payload.social;
+  }
+  return posts;
 }
 
 export function hydrateServerIdentity(user = null, social = null) {

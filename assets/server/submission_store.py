@@ -8,7 +8,7 @@ from urllib.parse import urlencode
 import uuid
 
 from evidence_store import now_iso
-from member_notifications import record_publication_notifications
+from member_notifications import record_publication_notifications, record_decision_notification
 from public_emoji import validate_public_emoji
 
 
@@ -240,4 +240,7 @@ class SubmissionStore:
             db.execute("UPDATE decisions SET status=? WHERE receipt_id=?", ("review_" + decision, row["receipt_id"]))
             db.execute("UPDATE moderation_cases SET status='resolved',updated_at=? WHERE receipt_id=?", (now_iso(), row["receipt_id"]))
             updated = db.execute(f"SELECT * FROM {table} WHERE submission_id=?", (row["submission_id"],)).fetchone()
-            return self._safe(updated, content_type), True
+            safe = self._safe(updated, content_type)
+            record_decision_notification(db, row["user_id"], admin["id"], "submission", row["submission_id"], decision,
+                                         content_kind=safe["kind"], created_at=updated["resolved_at"])
+            return safe, True

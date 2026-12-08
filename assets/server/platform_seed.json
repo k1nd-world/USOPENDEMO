@@ -236,6 +236,114 @@
       "baseFollowers": 11,
       "createdAt": "2026-08-31T00:02:58.454Z",
       "isAthlete": false
+    },
+    {
+      "id": "u_sample_niarowan",
+      "displayName": "Nia Rowan (Sample)",
+      "avatarUrl": "data:image/svg+xml;utf8,%3Csvg%20xmlns%3D'http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg'%20width%3D'96'%20height%3D'96'%20viewBox%3D'0%200%2096%2096'%3E%3Crect%20width%3D'96'%20height%3D'96'%20rx%3D'48'%20fill%3D'hsl%2842%2034%25%2092%25%29'%2F%3E%3Ctext%20x%3D'50%25'%20y%3D'50%25'%20dy%3D'.35em'%20text-anchor%3D'middle'%20font-family%3D'-apple-system%2CSegoe%20UI%2CRoboto%2Csans-serif'%20font-size%3D'38'%20font-weight%3D'600'%20fill%3D'hsl%2842%2044%25%2030%25%29'%3ENR%3C%2Ftext%3E%3C%2Fsvg%3E",
+      "role": "observer",
+      "verificationStatus": "unverified",
+      "canPost": false,
+      "personalProfile": false,
+      "sampleBatch": "women-tennis-20261208",
+      "trustScore": 0,
+      "handle": "sampleniarowan",
+      "bio": "Fictional women’s singles player. Practising patient point construction and a calm reset between rallies. Sample profile.",
+      "location": "Fictional tennis community",
+      "favouriteSport": "Tennis",
+      "baseFollowers": 0,
+      "createdAt": "2026-09-01T08:00:00.000Z",
+      "isAthlete": true
+    },
+    {
+      "id": "u_sample_leahvale",
+      "displayName": "Leah Vale (Sample)",
+      "avatarUrl": "data:image/svg+xml;utf8,%3Csvg%20xmlns%3D'http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg'%20width%3D'96'%20height%3D'96'%20viewBox%3D'0%200%2096%2096'%3E%3Crect%20width%3D'96'%20height%3D'96'%20rx%3D'48'%20fill%3D'hsl%28174%2034%25%2092%25%29'%2F%3E%3Ctext%20x%3D'50%25'%20y%3D'50%25'%20dy%3D'.35em'%20text-anchor%3D'middle'%20font-family%3D'-apple-system%2CSegoe%20UI%2CRoboto%2Csans-serif'%20font-size%3D'38'%20font-weight%3D'600'%20fill%3D'hsl%28174%2044%25%2030%25%29'%3ELV%3C%2Ftext%3E%3C%2Fsvg%3E",
+      "role": "observer",
+      "verificationStatus": "unverified",
+      "canPost": false,
+      "personalProfile": false,
+      "sampleBatch": "women-tennis-20261208",
+      "trustScore": 0,
+      "handle": "sampleleahvale",
+      "bio": "Fictional tennis coach. Simple practice ideas, doubles teamwork and making women’s tennis welcoming. Sample profile.",
+      "location": "Fictional tennis community",
+      "favouriteSport": "Tennis",
+      "baseFollowers": 0,
+      "createdAt": "2026-09-01T08:00:00.000Z",
+      "isAthlete": false
+    },
+    {
+      "id": "u_sample_imogenhart",
+      "displayName": "Imogen Hart (Sample)",
+      "avatarUrl": "data:image/svg+xml;utf8,%3Csvg%20xmlns%3D'http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg'%20width%3D'96'%20height%3D'96'%20viewBox%3D'0%200%2096%2096'%3E%3Crect%20width%3D'96'%20height%3D'96'%20rx%3D'48'%20fill%3D'hsl%28268%2034%25%2092%25%29'%2F%3E%3Ctext%20x%3D'50%25'%20y%3D'50%25'%20dy%3D'.35em'%20text-anchor%3D'middle'%20font-family%3D'-apple-system%2CSegoe%20UI%2CRoboto%2Csans-serif'%20font-size%3D'38'%20font-weight%3D'600'%20fill%3D'hsl%28268%2044%25%2030%25%29'%3EIH%3C%2Ftext%3E%3C%2Fsvg%3E",
+      "role": "observer",
+      "verificationStatus": "unverified",
+      "canPost": false,
+      "personalProfile": false,
+      "sampleBatch": "women-tennis-20261208",
+      "trustScore": 0,
+      "handle": "sampleimogenhart",
+      "bio": "Fictional club captain. Welcoming women’s sessions, clear plans and making room for new players. Sample profile.",
+      "location": "Fictional tennis community",
+      "favouriteSport": "Tennis",
+      "baseFollowers": 0,
+      "createdAt": "2026-09-01T08:00:00.000Z",
+      "isAthlete": false
+    },
+    {
+      "id": "u_sample_zaraellis",
+      "displayName": "Zara Ellis (Sample)",
+      "avatarUrl": "data:image/svg+xml;utf8,%3Csvg%20xmlns%3D'http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg'%20width%3D'96'%20height%3D'96'%20viewBox%3D'0%200%2096%2096'%3E%3Crect%20width%3D'96'%20height%3D'96'%20rx%3D'48'%20fill%3D'hsl%28340%2034%25%2092%25%29'%2F%3E%3Ctext%20x%3D'50%25'%20y%3D'50%25'%20dy%3D'.35em'%20text-anchor%3D'middle'%20font-family%3D'-apple-system%2CSegoe%20UI%2CRoboto%2Csans-serif'%20font-size%3D'38'%20font-weight%3D'600'%20fill%3D'hsl%28340%2044%25%2030%25%29'%3EZE%3C%2Ftext%3E%3C%2Fsvg%3E",
+      "role": "observer",
+      "verificationStatus": "unverified",
+      "canPost": false,
+      "personalProfile": false,
+      "sampleBatch": "women-tennis-20261208",
+      "trustScore": 0,
+      "handle": "samplezaraellis",
+      "bio": "Fictional women’s tennis fan and weekend doubles learner. Curious about the choices behind each point. Sample profile.",
+      "location": "Fictional tennis community",
+      "favouriteSport": "Tennis",
+      "baseFollowers": 0,
+      "createdAt": "2026-09-01T08:00:00.000Z",
+      "isAthlete": false
+    },
+    {
+      "id": "u_sample_tessabrook",
+      "displayName": "Tessa Brook (Sample)",
+      "avatarUrl": "data:image/svg+xml;utf8,%3Csvg%20xmlns%3D'http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg'%20width%3D'96'%20height%3D'96'%20viewBox%3D'0%200%2096%2096'%3E%3Crect%20width%3D'96'%20height%3D'96'%20rx%3D'48'%20fill%3D'hsl%28210%2034%25%2092%25%29'%2F%3E%3Ctext%20x%3D'50%25'%20y%3D'50%25'%20dy%3D'.35em'%20text-anchor%3D'middle'%20font-family%3D'-apple-system%2CSegoe%20UI%2CRoboto%2Csans-serif'%20font-size%3D'38'%20font-weight%3D'600'%20fill%3D'hsl%28210%2044%25%2030%25%29'%3ETB%3C%2Ftext%3E%3C%2Fsvg%3E",
+      "role": "observer",
+      "verificationStatus": "unverified",
+      "canPost": false,
+      "personalProfile": false,
+      "sampleBatch": "women-tennis-20261208",
+      "trustScore": 0,
+      "handle": "sampletessabrook",
+      "bio": "Fictional tennis reporter. Thoughtful questions, tactical observations and the stories behind practice. Sample profile.",
+      "location": "Fictional tennis community",
+      "favouriteSport": "Tennis",
+      "baseFollowers": 0,
+      "createdAt": "2026-09-01T08:00:00.000Z",
+      "isAthlete": false
+    },
+    {
+      "id": "u_sample_adafinch",
+      "displayName": "Ada Finch (Sample)",
+      "avatarUrl": "data:image/svg+xml;utf8,%3Csvg%20xmlns%3D'http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg'%20width%3D'96'%20height%3D'96'%20viewBox%3D'0%200%2096%2096'%3E%3Crect%20width%3D'96'%20height%3D'96'%20rx%3D'48'%20fill%3D'hsl%2880%2034%25%2092%25%29'%2F%3E%3Ctext%20x%3D'50%25'%20y%3D'50%25'%20dy%3D'.35em'%20text-anchor%3D'middle'%20font-family%3D'-apple-system%2CSegoe%20UI%2CRoboto%2Csans-serif'%20font-size%3D'38'%20font-weight%3D'600'%20fill%3D'hsl%2880%2044%25%2030%25%29'%3EAF%3C%2Ftext%3E%3C%2Fsvg%3E",
+      "role": "observer",
+      "verificationStatus": "unverified",
+      "canPost": false,
+      "personalProfile": false,
+      "sampleBatch": "women-tennis-20261208",
+      "trustScore": 0,
+      "handle": "sampleadafinch",
+      "bio": "Fictional volunteer tennis official. Calm communication and clear routines for friendly club sessions. Sample profile.",
+      "location": "Fictional tennis community",
+      "favouriteSport": "Tennis",
+      "baseFollowers": 0,
+      "createdAt": "2026-09-01T08:00:00.000Z",
+      "isAthlete": false
     }
   ],
   "posts": [
@@ -330,6 +438,60 @@
       "sport": "motorsport",
       "moderationStatus": "clean",
       "createdAt": "2026-08-30T06:02:58.455Z"
+    },
+    {
+      "id": "p_sample_niarowan",
+      "authorId": "u_sample_niarowan",
+      "content": "Sample practice note: I am working on recovering to a balanced position after a wide ball. What cue helps you reset before the next shot?",
+      "sport": "tennis",
+      "moderationStatus": "clean",
+      "createdAt": "2026-09-01T09:50:00.000Z",
+      "sampleBatch": "women-tennis-20261208"
+    },
+    {
+      "id": "p_sample_leahvale",
+      "authorId": "u_sample_leahvale",
+      "content": "Sample coaching discussion: In a women’s doubles practice, how do you make the first two shots more predictable for your partner?",
+      "sport": "tennis",
+      "moderationStatus": "clean",
+      "createdAt": "2026-09-01T09:40:00.000Z",
+      "sampleBatch": "women-tennis-20261208"
+    },
+    {
+      "id": "p_sample_imogenhart",
+      "authorId": "u_sample_imogenhart",
+      "content": "Sample club idea: A welcoming women’s hit can pair new players with a regular for the first ten minutes. What makes a session feel easy to join?",
+      "sport": "tennis",
+      "moderationStatus": "clean",
+      "createdAt": "2026-09-01T09:30:00.000Z",
+      "sampleBatch": "women-tennis-20261208"
+    },
+    {
+      "id": "p_sample_zaraellis",
+      "authorId": "u_sample_zaraellis",
+      "content": "Sample fan question: When watching women’s tennis, I like noticing the point construction before the winner. Which patterns do you look for?",
+      "sport": "tennis",
+      "moderationStatus": "clean",
+      "createdAt": "2026-09-01T09:20:00.000Z",
+      "sampleBatch": "women-tennis-20261208"
+    },
+    {
+      "id": "p_sample_tessabrook",
+      "authorId": "u_sample_tessabrook",
+      "content": "Sample reporting notebook: A good match question asks what a player noticed, not what we assume they felt. What would you ask about a change in tactics?",
+      "sport": "tennis",
+      "moderationStatus": "clean",
+      "createdAt": "2026-09-01T09:10:00.000Z",
+      "sampleBatch": "women-tennis-20261208"
+    },
+    {
+      "id": "p_sample_adafinch",
+      "authorId": "u_sample_adafinch",
+      "content": "Sample rules discussion: In a friendly doubles session, agreeing who calls each line before starting can prevent confusion. What other routines help?",
+      "sport": "tennis",
+      "moderationStatus": "clean",
+      "createdAt": "2026-09-01T09:00:00.000Z",
+      "sampleBatch": "women-tennis-20261208"
     }
   ],
   "comments": [
@@ -398,6 +560,76 @@
       "content": "Exactly. Tough analysis without turning it into an attack on the player.",
       "moderationStatus": "clean",
       "createdAt": "2026-08-30T08:02:58.455Z"
+    },
+    {
+      "id": "c_sample_leahvale_niarowan",
+      "postId": "p_sample_niarowan",
+      "parentId": null,
+      "authorId": "u_sample_leahvale",
+      "content": "Sample reply: I use a quiet “split, recover, breathe” cue in drills, then choose one small adjustment at a time.",
+      "moderationStatus": "clean",
+      "createdAt": "2026-09-01T10:00:00.000Z",
+      "sampleBatch": "women-tennis-20261208"
+    },
+    {
+      "id": "c_sample_imogenhart_leahvale",
+      "postId": "p_sample_leahvale",
+      "parentId": null,
+      "authorId": "u_sample_imogenhart",
+      "content": "Sample reply: Our fictional club would start with a short chat about the return target and who covers the middle.",
+      "moderationStatus": "clean",
+      "createdAt": "2026-09-01T10:05:00.000Z",
+      "sampleBatch": "women-tennis-20261208"
+    },
+    {
+      "id": "c_sample_zaraellis_imogenhart",
+      "postId": "p_sample_imogenhart",
+      "parentId": null,
+      "authorId": "u_sample_zaraellis",
+      "content": "Sample reply: A clear welcome, a partner introduction and permission to ask basic questions would help me feel included.",
+      "moderationStatus": "clean",
+      "createdAt": "2026-09-01T10:10:00.000Z",
+      "sampleBatch": "women-tennis-20261208"
+    },
+    {
+      "id": "c_sample_niarowan_zaraellis",
+      "postId": "p_sample_zaraellis",
+      "parentId": null,
+      "authorId": "u_sample_niarowan",
+      "content": "Sample reply: I watch the recovery step after the first wide shot. It often explains the next choice.",
+      "moderationStatus": "clean",
+      "createdAt": "2026-09-01T10:15:00.000Z",
+      "sampleBatch": "women-tennis-20261208"
+    },
+    {
+      "id": "c_sample_adafinch_tessabrook",
+      "postId": "p_sample_tessabrook",
+      "parentId": null,
+      "authorId": "u_sample_adafinch",
+      "content": "Sample reply: I would ask which options the player could see at that stage of the rally.",
+      "moderationStatus": "clean",
+      "createdAt": "2026-09-01T10:20:00.000Z",
+      "sampleBatch": "women-tennis-20261208"
+    },
+    {
+      "id": "c_sample_tessabrook_adafinch",
+      "postId": "p_sample_adafinch",
+      "parentId": null,
+      "authorId": "u_sample_tessabrook",
+      "content": "Sample reply: A quick conversation about the format and a calm way to pause for questions makes the session clearer.",
+      "moderationStatus": "clean",
+      "createdAt": "2026-09-01T10:25:00.000Z",
+      "sampleBatch": "women-tennis-20261208"
+    },
+    {
+      "id": "c_sample_nia_followup",
+      "postId": "p_sample_niarowan",
+      "parentId": "c_sample_leahvale_niarowan",
+      "authorId": "u_sample_niarowan",
+      "content": "Sample follow-up: One cue at a time sounds useful. I would start with the recovery step in the next practice drill.",
+      "moderationStatus": "clean",
+      "createdAt": "2026-09-01T10:35:00.000Z",
+      "sampleBatch": "women-tennis-20261208"
     }
   ]
 }

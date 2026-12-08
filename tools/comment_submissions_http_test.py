@@ -109,7 +109,11 @@ class CommentSubmissionsHTTPTest(unittest.TestCase):
         self.assertEqual(item["url"], "/feed?post=p1&reply=" + item["commentId"])
         self.assertEqual(item["contentId"], item["commentId"])
         self.assertEqual(owner.call(RESOLVE, request)[1]["changed"], False)
-        self.assertEqual(self.totals(), tuple(count + 1 for count in before))
+        self.assertEqual(self.totals(), (before[0] + 1, before[1] + 1, before[2] + 2))
+        self.assertEqual([(entry["kind"], entry["caseId"]) for entry in author.call("/api/notifications")[1]["notifications"]],
+                         [("submission_approved", pending["id"])])
+        self.assertEqual([(entry["kind"], entry["replyId"]) for entry in recipient.call("/api/notifications")[1]["notifications"]],
+                         [("mention", item["commentId"])])
         row = next(item_row for item_row in self.feed() if item_row["id"] == item["commentId"])
         self.assertEqual((row["postId"], row["parentId"], row["authorId"], row["content"]), ("p1", parent, "member_fixturemember", text))
         self.assertEqual(row["moderationStatus"], "approved_after_review")
@@ -156,7 +160,7 @@ class CommentSubmissionsHTTPTest(unittest.TestCase):
         with self.app["PLATFORM"].connect() as db:
             db.execute("DROP TRIGGER fixture_abort_comment_review")
         self.assertEqual(self.staff.call(RESOLVE, request)[1]["submission"]["status"], "approved")
-        self.assertEqual(self.totals(), tuple(count + 1 for count in before))
+        self.assertEqual(self.totals(), (before[0] + 1, before[1] + 1, before[2] + 2))
 
 
 if __name__ == "__main__":

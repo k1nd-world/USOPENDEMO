@@ -82,8 +82,9 @@ JSON_LIMIT = 512 * 1024
 PHOTO_PREPARATION_SLOT = Lock()
 COOKIE_NAME = "k1nd_session"
 ARENA_COOKIE_NAME = "k1nd_arena_session"
-APP_MODULE_PREFIX = "/assets/december-2026-r20/js/"
+APP_MODULE_PREFIX = "/assets/december-2026-r21/js/"
 PREVIOUS_APP_MODULE_PREFIXES = (
+    "/assets/december-2026-r20/js/",
     "/assets/december-2026-r19/js/",
     "/assets/december-2026-r18/js/",
     "/assets/december-2026-r17/js/",
@@ -172,6 +173,8 @@ class SPAHandler(SimpleHTTPRequestHandler):
         return str(self.client_address[0])[:120]
 
     def end_headers(self):
+        if self.path.partition("?")[0] == "/index.html":
+            self.send_header("Cache-Control", "no-cache")
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("X-Frame-Options", "DENY")
         self.send_header("Referrer-Policy", "no-referrer")
@@ -1054,6 +1057,13 @@ class SPAHandler(SimpleHTTPRequestHandler):
                     "ownerAccess": OWNER_ACCESS.status(session),
                     "myReports": MEMBER_SAFETY.reports_for(user) if user else [],
                     "session": {"authenticated": bool(session), "user": user, "csrfToken": session["csrfToken"] if session else None, "expiresAt": session["expiresAt"] if session else None}})
+            if clean == "/api/feed/updates":
+                after = query.get("after", [None])[0]
+                view = query.get("view", ["community"])[0]
+                if view not in ("community", "following") or (after and not re.fullmatch(r"[A-Za-z0-9_.-]{1,160}", after)):
+                    raise ValueError("Choose a valid feed update position.")
+                following_user = self.require_session(csrf=False)["user"]["id"] if view == "following" else None
+                return self.send_json(200, {"ok": True, **PLATFORM.feed_updates(after, following_user)})
             if clean == "/api/profile/invitations":
                 admin = self.require_admin()["user"]
                 return self.send_json(200, {"ok": True, "invitations": PLATFORM.recent_profile_invitations(admin)})

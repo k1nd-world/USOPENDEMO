@@ -31,6 +31,7 @@ stub("../store.js?v=4.24.1.brand1", {
   profilePath:person => "/user/" + (person.handle || person.id),
   addComment:() => ({ ok:true }), addReport:() => {}, logModerationEvent:() => {},
   getConversationEnvelope:() => ({ conversationHistory:[] }),
+  appendServerFeedPosts:() => [],
 });
 stub("../serverPlatform.js?v=4.24.1.brand1", {
   updateSocialPreference:async (kind, id, active) => {
@@ -197,6 +198,9 @@ test("guest deep link opens and focuses an exact nested reply, without another f
   assert.match(outlet.root.html, /id="thread-p1" >/);
   assert.match(outlet.root.html, /next=conversation/);
   assert.match(outlet.root.html, /tab=replies#activity-reply-c3/);
+  assert.match(outlet.root.html, /data-share-post="p1" data-share-kind="post"/);
+  assert.match(outlet.root.html, /data-share-post="p1" data-share-reply="c1" data-share-kind="comment"/);
+  assert.match(outlet.root.html, /data-share-post="p1" data-share-reply="c3" data-share-kind="reply"/);
   assert.equal(scrollCalls.length, 1);
   remount(); flush();
   assert.equal(scrollCalls.length, 1);
@@ -269,10 +273,12 @@ test("known tags link in feed posts, comments, nested replies and public profile
   window.location.search = "?tab=posts";
   renderPublicProfile(profileOutlet, {id:"a"});
   assert.equal(tagLinks(profileOutlet.innerHTML).length, 1);
+  assert.match(profileOutlet.innerHTML, /data-share-post="p1" data-share-kind="post"/);
   window.location.search = "?tab=replies";
   renderPublicProfile(profileOutlet, {id:"a"});
   assert.equal(tagLinks(profileOutlet.innerHTML).length, 6, "three replies each include the original post");
   assert.match(profileOutlet.innerHTML, /and @missing &lt;b&gt;/);
+  assert.match(profileOutlet.innerHTML, /data-share-post="p1" data-share-reply="c3" data-share-kind="reply"/);
 });
 
 test("following discovery shows saved follow state, restores its focus and keeps existing posts in sync", async () => {

@@ -6,6 +6,9 @@ import runpy
 import tempfile
 from threading import Thread
 import unittest
+import json
+import sqlite3
+import uuid
 from unittest.mock import patch
 
 from personal_profile_test import InviteForm
@@ -143,6 +146,118 @@ class MemberNotificationsHTTPTest(unittest.TestCase):
         self.assertEqual(self.inbox(client)["notifications"], [])
         self.assertEqual(client.call("/api/notifications?before=invalid")[0], 400)
         self.assertEqual(client.call("/api/notifications/read", {"id": True})[0], 400)
+
+    def held(self, author, kind="post", post_id=None, parent_id=None):
+        request = self.checked_content(author, "A private fictional tennis observation for owner review.", kind,
+                                       post_id=post_id, parent_id=parent_id, outcome="review")
+        status, result = author.call("/api/submissions", request)
+        self.assertEqual(status, 201, result)
+        return result["submission"]
+
+    def decide(self, submission, decision="approved"):
+        request = {"submissionId": submission["id"], "decision": decision,
+                   "reason": "The fictional contribution was reviewed with its sporting context."}
+        status, result = self.staff.call("/api/submissions/resolve", request)
+        self.assertEqual(status, 200, result)
+        return request, result
+
+    def test_post_decisions_are_private_case_alerts_with_durable_read_and_exact_dedupe(self):
+        author = self.create_account("decisionwriter", "publisher")
+        other = self.create_account("decisionother")
+        approved = self.held(author)
+        self.assertEqual(self.inbox(author)["unread"], 0)
+        request, _ = self.decide(approved)
+        self.assertFalse(self.staff.call("/api/submissions/resolve", request)[1]["changed"])
+        first = self.inbox(author)["notifications"][0]
+        self.assertEqual((first["kind"], first["caseType"], first["caseId"], first["contentKind"]),
+                         ("submission_approved", "submission", approved["id"], "post"))
+        self.assertEqual(first["url"], "/submissions?case=" + approved["id"])
+        self.assertEqual(first["actorName"], "Moderation team")
+        self.assertNotIn("private fictional", json.dumps(first))
+        self.assertNotIn("Jordan", json.dumps(first))
+        self.assertNotIn("receiptId", first)
+        self.assertNotIn(approved["id"], json.dumps(self.inbox(other)))
+        other.call("/api/notifications/read", {"id": first["id"]})
+        self.assertIsNone(self.inbox(author)["notifications"][0]["readAt"])
+        author.call("/api/notifications/read", {"id": first["id"]})
+        reopened = Client(self.base)
+        self.assertEqual(reopened.login("member_decisionwriter", PASSWORD)[0], 200)
+        self.assertTrue(self.inbox(reopened)["notifications"][0]["readAt"])
+        declined = self.held(author)
+        self.decide(declined, "declined")
+        result = self.inbox(author)
+        self.assertEqual(len(result["notifications"]), 2)
+        self.assertEqual(result["unread"], 1)
+        self.assertEqual(result["notifications"][0]["kind"], "submission_declined")
+
+    def test_comment_and_reply_decisions_have_own_case_links_without_originals(self):
+        author = self.create_account("decisioncommenter")
+        comment = self.held(author, "comment", "p1")
+        self.decide(comment)
+        parent = self.publish(author, self.checked_content(author, "A composed thought about this rally.", "comment", post_id="p1"))
+        reply = self.held(author, "comment", "p1", parent["id"])
+        self.decide(reply, "declined")
+        rows = self.inbox(author)["notifications"]
+        self.assertEqual([(row["kind"], row["contentKind"]) for row in rows],
+                         [("submission_declined", "reply"), ("submission_approved", "comment")])
+        self.assertEqual(rows[0]["url"], "/submissions?case=" + reply["id"])
+        self.assertEqual(rows[1]["url"], "/submissions?case=" + comment["id"])
+        self.assertNotIn("private fictional", json.dumps(rows))
+
+    def appeal_case(self, author):
+        checked = self.checked_content(author, "A private fictional appeal decision fixture.", "comment", post_id="p1", outcome="review")
+        identifier = "ap_" + uuid.uuid4().hex
+        status, result = author.call("/api/appeals", {"appealId": identifier, "receiptId": checked["receiptId"],
+            "statement": "Please reconsider the context of this private fictional appeal."})
+        self.assertEqual(status, 201, result)
+        return identifier
+
+    def test_each_appeal_outcome_alerts_only_its_personal_author_once(self):
+        author = self.create_account("decisionappellant")
+        other = self.create_account("otherappellant")
+        for decision in ("upheld", "overturned", "corrected"):
+            identifier = self.appeal_case(author)
+            request = {"appealId": identifier, "decision": decision,
+                       "notes": "The moderation decision was reviewed in its complete sporting context."}
+            if decision == "corrected":
+                request["correctedCategory"] = "context_error"
+            self.assertEqual(self.staff.call("/api/appeals/adjudicate", request)[0], 200)
+            self.assertTrue(self.staff.call("/api/appeals/adjudicate", request)[1]["idempotent"])
+            newest = self.inbox(author)["notifications"][0]
+            self.assertEqual((newest["kind"], newest["caseId"], newest["url"]),
+                             ("appeal_" + decision, identifier, "/appeals?case=" + identifier))
+            self.assertNotIn(identifier, json.dumps(self.inbox(other)))
+        rows = self.inbox(author)["notifications"]
+        self.assertEqual(len(rows), 3)
+        self.assertNotIn("private fictional appeal", json.dumps(rows))
+        self.assertNotIn("moderation decision was reviewed", json.dumps(rows))
+
+    def test_notification_failure_rolls_back_submission_publication_and_appeal_decision(self):
+        author = self.create_account("decisionatomic", "publisher")
+        held = self.held(author)
+        appeal = self.appeal_case(author)
+        platform, submissions, safety = self.app["PLATFORM"], self.app["SUBMISSIONS"], self.app["MEMBER_SAFETY"]
+        admin = platform.get_user("u_admin")
+        with platform.connect() as db:
+            baseline = db.execute("SELECT COUNT(*) FROM platform_posts").fetchone()[0]
+            db.execute("""CREATE TRIGGER fixture_fail_decision_notification BEFORE INSERT ON member_notifications
+                WHEN NEW.case_type IS NOT NULL BEGIN SELECT RAISE(ABORT,'fictional decision interruption'); END""")
+        clean = lambda _: {"outcome": "clean"}
+        with self.assertRaises(sqlite3.IntegrityError):
+            submissions.resolve(admin, {"submissionId": held["id"], "decision": "approved",
+                "reason": "A safe fictional reason for the contribution author."}, clean, lambda _: False)
+        with self.assertRaises(sqlite3.IntegrityError):
+            safety.adjudicate(admin, {"appealId": appeal, "decision": "upheld",
+                "notes": "A safe fictional reason for the appealing member."}, clean)
+        with platform.connect() as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM platform_posts").fetchone()[0], baseline)
+            self.assertEqual(db.execute("SELECT status FROM post_submissions WHERE submission_id=?", (held["id"],)).fetchone()[0], "pending")
+            self.assertEqual(db.execute("SELECT status FROM appeals WHERE appeal_id=?", (appeal,)).fetchone()[0], "pending")
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM adjudications WHERE appeal_id=?", (appeal,)).fetchone()[0], 0)
+            db.execute("DROP TRIGGER fixture_fail_decision_notification")
+        self.assertEqual(self.inbox(author)["notifications"], [])
+        self.decide(held)
+        self.assertEqual(len(self.inbox(author)["notifications"]), 1)
 
 
 if __name__ == "__main__":

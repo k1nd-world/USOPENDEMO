@@ -48,6 +48,8 @@ test("member form has short host/code guidance and only safe sign-in continuatio
   assert.match(outlet.innerHTML,/autocomplete="new-password" minlength="12" maxlength="128"/);assert.match(outlet.innerHTML,/name="code"[^>]*autocomplete="off"/);
   assert.equal(recoveryHref("?next=conversation&post=p2&reply=c7&from=u_coach&tab=replies&code=SECRET"),"/recover-account?next=conversation&post=p2&reply=c7&from=u_coach&tab=replies");
   assert.equal(recoverySignInHref("?next=appeals"),"/sign-in?next=appeals&account=personal");
+  assert.equal(recoveryHref("?next=appeals&case=ap_focused&code=SECRET"),"/recover-account?next=appeals&case=ap_focused");
+  assert.equal(recoverySignInHref("?next=submissions&case=sub_focused"),"/sign-in?next=submissions&case=sub_focused&account=personal");
   assert.equal(recoveryHref("?next=https://fictional.invalid&code=SECRET&password=SECRET"),"/recover-account");
   assert.equal(recoveryHref("?next=conversation&post=//fictional.invalid"),"/recover-account");
 });

@@ -49,8 +49,13 @@ class List extends Node {
 class ReviewPanel extends Node {
   querySelector(selector) { if (selector === "[data-submission-review-list]" && !this.nodes.has(selector)) this.nodes.set(selector, new List()); return super.querySelector(selector); }
 }
+class Results extends Node {
+  set innerHTML(html){this.html=html;this.cards=[...html.matchAll(/data-submission-id="([^"]+)"/g)].map(match=>Object.assign(new Node(),{dataset:{submissionId:match[1]},scrollIntoView(){this.scrolled=true;}}));}
+  get innerHTML(){return this.html;}
+  querySelectorAll(selector){return selector==="[data-submission-id]"?this.cards:[];}
+}
 class Outlet extends Node {
-  constructor() { super(); this.section = new Node(); }
+  constructor() { super(); this.section = new Node();this.section.nodes.set("[data-submission-results]",new Results()); }
   querySelector(selector) { return selector === ".submissions-wrap" ? this.section : null; }
 }
 const settle = async () => { for (let i = 0; i < 18; i++) await Promise.resolve(); };
@@ -115,6 +120,22 @@ test("author errors persist and refresh recovers without allowing stale other-ac
   user = {id:"different-fictional-account"};
   finish({ok:true,submissions:[row("other",{reason:"OTHER-ACCOUNT-REASON",status:"declined"})]}); await pending;
   assert.doesNotMatch(results.innerHTML, /OTHER-ACCOUNT-REASON/);
+});
+
+test("decision case links focus only the exact returned submission and missing/guest targets stay private",async()=>{
+  window.location.search="?case=sub_chosen";request=async()=>({ok:true,submissions:[row("sub_other"),row("sub_chosen",{status:"approved",kind:"reply",parentId:"c7",commentId:"c8"})]});
+  let outlet=await mine(),results=node(outlet.section,"submission-results");
+  assert.equal(document.activeElement.dataset.submissionId,"sub_chosen");assert.equal(document.activeElement.scrolled,true);
+  assert.match(node(outlet.section,"submission-feedback").textContent,/Reply decision: Published/);
+  window.location.search="?case=sub_not_mine";document.activeElement=document.body;outlet=await mine();
+  assert.match(node(outlet.section,"submission-feedback").textContent,/not available to this account/);assert.doesNotMatch(node(outlet.section,"submission-results").innerHTML,/sub_not_mine/);
+  authenticated=false;outlet=await mine();assert.match(outlet.innerHTML,/next=submissions&amp;case=sub_not_mine/);
+});
+
+test("a later keyboard choice wins over delayed submission-case focus",async()=>{
+  window.location.search="?case=sub_chosen";let finish;request=()=>new Promise(resolve=>{finish=resolve;});
+  const outlet=new Outlet();renderSubmissions(outlet);const chosen=new Node();chosen.focus();
+  finish({ok:true,submissions:[row("sub_chosen",{status:"declined"})]});await settle();assert.equal(document.activeElement,chosen);
 });
 
 test("owner queue shows comment/reply context and approving one preserves another reason draft and focus", async () => {

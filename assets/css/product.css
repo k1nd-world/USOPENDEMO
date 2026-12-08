@@ -212,6 +212,12 @@ body:not(.public-experience-active) .workspace-enter,
 .product-join-banner .btn { flex: none; white-space: nowrap; }
 .feed-samples > h2 { margin: 20px 0 10px; color: var(--muted); font-size: .94rem; font-weight: 650; }
 .feed-samples:first-child > h2 { margin-top: 0; }
+.feed-updates { position: sticky; top: 82px; z-index: 8; display: grid; justify-items: center; height: 0; }
+.feed-updates-control { display: grid; justify-items: center; max-width: 100%; }
+.feed-updates [hidden] { display: none; }
+.feed-updates-control .btn { min-height: 44px; border-color: var(--brand-accent-ink); border-radius: 999px; box-shadow: 0 3px 12px #11141230; }
+.feed-updates-control .action-error { max-width: min(280px, 100%); background: #fff2ef; }
+@media (max-width: 720px) { .feed-updates { top: 68px; } }
 .product-feed .post { border-radius: 12px; border-color: #d9dbd2; padding: 17px 18px 13px; }
 .product-feed .post-image { margin-inline: -18px; }
 .product-feed .post-body { font-size: 1.08rem; }
@@ -1085,3 +1091,21 @@ body.public-experience-active {
 .people-discovery-profile span { min-width: 0; overflow-wrap: anywhere; }
 .people-discovery-profile small { display: block; color: var(--muted); font-size: .84rem; }
 .people-discovery-profile:hover strong { text-decoration: underline; }
+
+.conversation-share-actions { flex-wrap: wrap; }
+.conversation-share-comment-actions,
+.conversation-share-profile-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 0 8px; }
+.conversation-share-profile-actions { margin-top: 4px; }
+.conversation-share-profile-actions .text-link { display: inline-flex; align-items: center; min-height: 44px; margin: 0; }
+.conversation-share-comment-actions .reply-action { min-height: 44px; padding-block: 0; }
+.conversation-share-button {
+  min-height: 44px;
+  min-width: 44px;
+  max-width: 100%;
+  text-align: start;
+}
+.conversation-share-button svg { flex: none; }
+.conversation-share-comment-actions .conversation-share-button { padding-inline: 6px; font-size: .8rem; }
+.conversation-share-dialog label { display: grid; gap: 6px; }
+.conversation-share-dialog input { min-width: 0; width: 100%; min-height: 44px; font-size: 1rem; }
+.conversation-share-dialog p { margin: 12px 0 0; }

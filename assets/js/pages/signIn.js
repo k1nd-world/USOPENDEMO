@@ -7,6 +7,7 @@ import { conversationHref, conversationRequest } from "../lib/conversation.js";
 import { returnToSocialProfile } from "../lib/socialPresentation.js";
 import { staffPasswordRequired } from "../lib/staffAccess.js";
 import { recoveryHref } from "../lib/recoveryNavigation.js";
+import { privateCaseId, privateCaseHref } from "../lib/privateCase.js";
 
 const PREVIEW_ACCOUNTS = [
   { id:"u_adult", name:"Priya Anand" },
@@ -19,7 +20,8 @@ const PREVIEW_ACCOUNTS = [
 export function signInDestination(search = window.location.search) {
   const params = new URLSearchParams(search);
   const next = params.get("next");
-  if (["submissions", "appeals", "notifications"].includes(next)) return "/" + next;
+  if (["submissions", "appeals"].includes(next)) return privateCaseHref(next === "submissions" ? "submission" : "appeal",privateCaseId(search)) || "/" + next;
+  if (next === "notifications") return "/notifications";
   if (next === "public-profile") return returnToSocialProfile(params);
   const request = conversationRequest(search);
   return next === "conversation" && request.postId ? conversationHref(request.postId, request) : "/feed";

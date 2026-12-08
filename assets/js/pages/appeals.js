@@ -3,6 +3,7 @@ import { escapeHtml, timeAgo } from "../lib/util.js";
 import { persistAppealOnServer } from "../serverEvidence.js?v=4.24.1.brand1";
 import { moderationReason } from "../lib/moderationCopy.js";
 import { getMemberAppeals, pendingMemberAppeals, keepPendingMemberAppeal, forgetPendingMemberAppeal } from "../lib/memberSafety.js";
+import { privateCaseId, privateCaseSignInHref } from "../lib/privateCase.js";
 
 const renders = new WeakMap();
 const sending = new Set();
@@ -31,12 +32,14 @@ export async function renderAppeals(outlet) {
   const token = {};
   renders.set(outlet,token);
   if (!isServerAuthenticated()) {
-    outlet.innerHTML = `<div class="appeals-wrap"><section class="product-access-card"><h1>Your appeals</h1><p>Sign in to view your moderation decisions and track your appeals.</p><a class="btn btn-teal" data-link href="/sign-in?next=appeals">Sign in</a></section></div>`;
+    outlet.innerHTML = `<div class="appeals-wrap"><section class="product-access-card"><h1>Your appeals</h1><p>Sign in to view your moderation decisions and track your appeals.</p><a class="btn btn-teal" data-link href="${escapeHtml(privateCaseSignInHref("appeal",window.location.search))}">Sign in</a></section></div>`;
     return;
   }
   const owner = useCurrentUser().id;
   const current = () => renders.get(outlet) === token && outlet.isConnected !== false && isServerAuthenticated() && useCurrentUser().id === owner && window.location.pathname === "/appeals";
   let data = {appeals:[],decisions:[]};
+  const requestedCase = new URLSearchParams(window.location.search).has("case"), caseId = privateCaseId(window.location.search);
+  let historyLoaded = false, caseFocusPending = requestedCase;
   let pageError = "";
   outlet.innerHTML = '<div class="appeals-wrap"><section class="info-card" role="status"><h1>Your appeals</h1><p>Loading your account’s moderation decisions and appeals…</p></section></div>';
 
@@ -55,6 +58,10 @@ export async function renderAppeals(outlet) {
 
   function paint() {
     if (!current()) return;
+    const priorFocus = globalThis.document?.activeElement;
+    const mayFocusCase = !priorFocus || !priorFocus.isConnected || priorFocus === document.body || priorFocus === document.documentElement || (priorFocus.tagName === "H1" && outlet.contains?.(priorFocus));
+    const selectedCase = caseId && data.appeals.find(item => item.id === caseId);
+    if (historyLoaded && requestedCase && !selectedCase && !pageError) pageError = "This appeal is not available to this account. Your other history is below.";
     const pending = attempts();
     const used = new Set([...data.appeals,...pending].map(item => item.receiptId));
     const events = data.decisions.filter(item => !used.has(item.receiptId));
@@ -94,6 +101,11 @@ export async function renderAppeals(outlet) {
       await deliver(item,outlet.querySelector("[data-appeals-error]"),keepPendingMemberAppeal(owner,item));
       if (button.isConnected) button.disabled = false;
     }));
+    if (historyLoaded && caseFocusPending) {
+      caseFocusPending = false;
+      const target = selectedCase && [...outlet.querySelectorAll("[data-appeal-id]")].find(node => node.dataset.appealId === caseId);
+      if (target && mayFocusCase) { target.focus({preventScroll:true}); target.scrollIntoView?.({block:"center"}); }
+    }
   }
 
   async function deliver(attempt,errorNode,persisted) {
@@ -110,7 +122,7 @@ export async function renderAppeals(outlet) {
         const latest = await getMemberAppeals();
         if (current() && latest.appeals?.some(row => row.receiptId === attempt.receiptId)) {
           forgetPendingMemberAppeal(owner,attempt.id);
-          data = latest; pageError = ""; paint(); focusHistory(latest.appeals.find(row => row.receiptId === attempt.receiptId).id); reconciled = true;
+          data = latest; historyLoaded = true; pageError = ""; paint(); focusHistory(latest.appeals.find(row => row.receiptId === attempt.receiptId).id); reconciled = true;
         }
       } catch { /* Keep the immutable attempt for Retry delivery. */ }
       if (!reconciled && current()) {
@@ -124,7 +136,7 @@ export async function renderAppeals(outlet) {
   }
 
   async function refresh() {
-    try { const latest = await getMemberAppeals(); if (!current()) return; data = latest; pageError = ""; paint(); }
+    try { const latest = await getMemberAppeals(); if (!current()) return; data = latest; historyLoaded = true; pageError = ""; paint(); }
     catch { if (!current()) return; pageError = "We couldn’t load your account’s appeal history. Choose Refresh history to try again. Nothing was submitted."; paint(); }
   }
   await refresh();

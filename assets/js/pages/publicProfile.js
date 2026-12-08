@@ -9,6 +9,7 @@ import { authorBadges, heartIcon, commentIcon } from "../lib/ui.js";
 import { navigate } from "../lib/router.js";
 import { isPublicExperience } from "../lib/publicExperience.js?v=4.24.1.brand1";
 import { conversationHref, visibleConversationComments } from "../lib/conversation.js";
+import { conversationShareButton, conversationShareStatusHtml, shareConversation } from "../lib/conversationShare.js";
 import { postDateHtml, profileSocialSignIn, showSocialError } from "../lib/socialPresentation.js";
 import { renderMentions } from "../lib/mentions.js";
 import { openPostPhoto, postPhotoHtml } from "../lib/postPhoto.js";
@@ -69,6 +70,7 @@ export function renderPublicProfile(outlet, params = {}) {
 
   outlet.innerHTML = `
     <div class="public-profile-wrap" data-profile-id="${escapeHtml(profile.id)}">
+      ${conversationShareStatusHtml}
       <div class="public-profile-cover ${profile.isAthlete ? "athlete-cover-variant" : ""}"></div>
       <section class="public-profile-header">
         <img class="avatar public-profile-avatar" src="${profile.avatarUrl}" alt="">
@@ -151,10 +153,11 @@ function renderPosts(posts, viewer, state, profile) {
       <div class="post-time post-metadata">${postDateHtml(post.sampleDisplayAt || post.createdAt)}<a data-link href="${escapeHtml(href)}" aria-label="View this post and conversation">${escapeHtml(post.sport || "sport")}${post.sampleDisplayAt ? " · Sample post" : ""}</a></div>
       <div class="post-body">${renderMentions(post.content, state.profiles, profilePath)}</div>
       ${postPhotoHtml(post)}
-      <div class="post-actions">
+      <div class="post-actions conversation-share-actions">
         ${signedIn ? `<button type="button" class="act ${liked ? "act-on" : ""}" data-profile-like="${escapeHtml(post.id)}" aria-pressed="${liked}" aria-label="Like post, ${likeCount} likes">${heartIcon(liked)} <span>${likeCount}</span></button>`
           : `<a class="act" data-link href="${escapeHtml(profileSocialSignIn(profilePath(profile), "posts", post.id))}" aria-label="Sign in to like post, ${likeCount} likes">${heartIcon(false)} <span>${likeCount}</span></a>`}
         <a class="act" data-link href="${escapeHtml(href)}" aria-label="View conversation, ${commentCount} ${commentCount === 1 ? "comment" : "comments"}">${commentIcon()} <span>${commentCount}</span><span>View conversation</span></a>
+        ${conversationShareButton(post.id)}
       </div>
       <p class="form-error social-action-error" data-social-error role="alert" hidden></p>
     </article>`;
@@ -170,7 +173,10 @@ function renderReplies(replies, state, profile) {
       <div class="post-time">Replying on ${postAuthor ? `<a data-link href="${profilePath(postAuthor)}">${escapeHtml(postAuthor.displayName)}</a>` : "a post"} · ${timeAgo(reply.sampleDisplayAt || reply.createdAt)} ago</div>
       <div class="profile-reply-text">${renderMentions(reply.content, state.profiles, profilePath)}</div>
       ${post ? `<div class="quoted-post">${renderMentions(post.content, state.profiles, profilePath)}</div>` : ""}
-      <a class="text-link" data-link href="${escapeHtml(conversationHref(reply.postId, { replyId:reply.id, from:profile.id, tab:"replies" }))}">View conversation</a>
+      <div class="conversation-share-profile-actions">
+        <a class="text-link" data-link href="${escapeHtml(conversationHref(reply.postId, { replyId:reply.id, from:profile.id, tab:"replies" }))}">View conversation</a>
+        ${conversationShareButton(reply.postId, reply.id)}
+      </div>
     </article>`;
   }).join("")}</div>`;
 }
@@ -221,6 +227,8 @@ function attachProfileHandlers(root, profile, viewer) {
   root.addEventListener("click", (event) => {
     const photo = event.target.closest('[data-action="view-photo"]');
     if (photo) { openPostPhoto(photo); return; }
+    const share = event.target.closest('[data-action="share-conversation"]');
+    if (share) { shareConversation(share); return; }
 
     const follow = event.target.closest("[data-follow-user]");
     if (follow) {

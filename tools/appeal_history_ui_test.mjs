@@ -14,7 +14,7 @@ class Outlet {
   isConnected=true;
   set innerHTML(html) {
     this.html=html;
-    const listen=()=>({listeners:{},addEventListener(type,fn){this.listeners[type]=fn;},focus(){this.focused=true;}});
+    const listen=()=>({listeners:{},isConnected:true,addEventListener(type,fn){this.listeners[type]=fn;},focus(){this.focused=true;if(globalThis.document)document.activeElement=this;},scrollIntoView(){this.scrolled=true;}});
     this.error={hidden:true,textContent:''};this.button={disabled:false,isConnected:false};
     this.form=html.includes('data-appeal-form')?{...listen(),values:{eventId:decision.id,statement:'Please reconsider this private quotation 🐒 in its sporting context.'},querySelector:selector=>selector.includes('error')?this.error:this.button}:null;
     this.refresh=listen();this.context={innerHTML:''};this.select=listen();
@@ -28,6 +28,7 @@ class Outlet {
 beforeEach(()=>{
   user={id:'fictional-a'};authenticated=true;pending=[];calls=[];persisted=true;
   globalThis.window={location:{pathname:'/appeals'}};
+  globalThis.document={body:{},documentElement:{},activeElement:null};document.activeElement=document.body;
   globalThis.FormData=class{constructor(form){this.values=form.values;}get(key){return this.values[key];}};
   history={appeals:[],decisions:[decision]};load=async()=>history;
   send=async payload=>{assert.equal(pending[0].id,payload.appealId);history={...history,appeals:[{id:payload.appealId,receiptId:payload.receiptId,statement:payload.statement,status:'pending',durableStatus:'stored',createdAt:decision.createdAt}]};return {durable:true,appealId:payload.appealId};};
@@ -66,4 +67,20 @@ test('storage failure is honest and account change cannot paint a late private r
   let finish;load=()=>new Promise(resolve=>{finish=resolve;});
   const other=new Outlet();const loading=renderAppeals(other);user={id:'fictional-b'};finish(history);await loading;
   assert.doesNotMatch(other.innerHTML,/private quotation|personal contact details/);
+});
+
+test('notification case opens the exact confirmed appeal, with generic missing-case and guest continuation',async()=>{
+  history.appeals=[{id:'ap_first',receiptId:'rcpt_first',statement:'Another private appeal.',status:'upheld',durableStatus:'stored',createdAt:decision.createdAt},{id:'ap_chosen',receiptId:'rcpt_chosen',statement:'Chosen private appeal.',status:'overturned',durableStatus:'stored',createdAt:decision.createdAt}];
+  window.location.search='?case=ap_chosen';let outlet=new Outlet();await renderAppeals(outlet);
+  assert.equal(document.activeElement.dataset.appealId,'ap_chosen');assert.equal(document.activeElement.scrolled,true);
+  window.location.search='?case=ap_other_account';document.activeElement=document.body;outlet=new Outlet();await renderAppeals(outlet);
+  assert.match(outlet.innerHTML,/This appeal is not available to this account/);assert.doesNotMatch(outlet.innerHTML,/data-appeal-id="ap_other_account"/);
+  authenticated=false;outlet=new Outlet();await renderAppeals(outlet);assert.match(outlet.innerHTML,/next=appeals&amp;case=ap_other_account/);
+});
+
+test('a later keyboard focus choice is not stolen when the appeal case loads',async()=>{
+  window.location.search='?case=ap_delayed';let finish;load=()=>new Promise(resolve=>{finish=resolve;});
+  const outlet=new Outlet(),pendingRender=renderAppeals(outlet),chosen={isConnected:true,tagName:'TEXTAREA'};document.activeElement=chosen;
+  finish({appeals:[{id:'ap_delayed',receiptId:'rcpt_delayed',statement:'A private appeal fixture.',status:'upheld',durableStatus:'stored',createdAt:decision.createdAt}],decisions:[]});await pendingRender;
+  assert.equal(document.activeElement,chosen);assert.notEqual(outlet.articles[0].focused,true);
 });

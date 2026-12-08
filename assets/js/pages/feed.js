@@ -4,6 +4,7 @@ import {
   useCurrentUser, getState, getProfile, canComment, canPublish, isServerAuthenticated,
   addComment, hasLiked, getLikeCount, commitSocialSnapshot,
   isFollowing, profilePath, toggleRepost, getConversationEnvelope,
+  appendServerFeedPosts,
 } from "../store.js?v=4.24.1.brand1";
 import { timeAgo, escapeHtml } from "../lib/util.js";
 import { heartIcon, commentIcon, flagIcon, authorBadges, toast } from "../lib/ui.js";
@@ -14,13 +15,15 @@ import { openTrustTrail } from "../lib/trustTrail.js?v=4.24.1.brand1";
 import { navigate, render as renderRoute } from "../lib/router.js";
 import { isPublicExperience } from "../lib/publicExperience.js?v=4.24.1.brand1";
 import { conversationRequest, conversationSignInHref, visibleConversationComments } from "../lib/conversation.js";
+import { conversationShareButton, conversationShareStatusHtml, shareConversation } from "../lib/conversationShare.js";
 import { feedWelcomeHtml, attachFeedWelcome } from "../lib/feedWelcome.js";
 import { isPersonalPilotConversation, personalPilotHref } from "../lib/personalParticipation.js";
 import { postDateHtml, showSocialError } from "../lib/socialPresentation.js";
 import { attachMentionSuggestions, renderMentions } from "../lib/mentions.js";
 import { attachPeopleDiscovery, peopleDiscoveryHtml } from "../lib/peopleDiscovery.js";
 import { openPostPhoto, postPhotoHtml } from "../lib/postPhoto.js";
-import { updateSocialPreference } from "../serverPlatform.js?v=4.24.1.brand1";
+import { serverRequest, updateSocialPreference } from "../serverPlatform.js?v=4.24.1.brand1";
+import { feedUpdatesHtml, mountFeedUpdates } from "../lib/feedUpdates.js";
 
 // In-progress comment text, preserved across store-driven re-renders.
 let commentDrafts = {};
@@ -34,6 +37,7 @@ let conversationNavigationReady = false;
 let conversationFocusVersion = 0;
 let pendingActionFocus = null;
 let focusActionVersion = 0;
+let stopFeedUpdates = () => {};
 
 function focusUrl() {
   return window.location.pathname + window.location.search + window.location.hash;
@@ -63,6 +67,7 @@ function watchConversationNavigation() {
   if (conversationNavigationReady || !window.addEventListener) return;
   conversationNavigationReady = true;
   window.addEventListener("k1nd:navigate", (event) => {
+    stopFeedUpdates();
     linkedConversationShown = null;
     conversationFocusVersion++;
     if (pendingActionFocus?.url !== event.detail.url) {
@@ -70,6 +75,52 @@ function watchConversationNavigation() {
       focusActionVersion++;
     }
   });
+}
+
+function comparePostDates(a, b) {
+  return String(b.sampleDisplayAt || b.createdAt || "").localeCompare(String(a.sampleDisplayAt || a.createdAt || ""))
+    || b.id.localeCompare(a.id);
+}
+
+function visibleInFollowing(post, viewer) {
+  return viewer && (post.authorId === viewer.id || isFollowing(viewer.id, post.authorId));
+}
+
+function addNewCards(root, payload, viewer, mode, request) {
+  if ((payload.session?.user?.id || null) !== (viewer?.id || null)
+      || !(payload.feedCursor === null || typeof payload.feedCursor === "string")
+      || !["profiles", "posts", "comments"].every(key => Array.isArray(payload[key]))) {
+    throw new Error("Feed update could not be confirmed.");
+  }
+  const feed = root.querySelector(".feed");
+  const cards = new Map([...feed.children].filter(node => node.matches("article.post")).map(node => [node.id, node]));
+  const headerBottom = document.querySelector(".product-topbar")?.getBoundingClientRect().bottom || 0;
+  const anchor = feed.getBoundingClientRect().top < headerBottom &&
+    [...feed.querySelectorAll("article.post")].find(node => node.getBoundingClientRect().bottom > headerBottom);
+  const previousTop = anchor ? anchor.getBoundingClientRect().top : null;
+  const added = appendServerFeedPosts(payload);
+  const visible = added.filter(post => !post.sampleDisplayAt && (mode === "all" || visibleInFollowing(post, viewer)));
+  const newIds = new Set(visible.map(post => post.id));
+  if (!newIds.size) return { count:0, focusTarget:anchor || root.querySelector('[data-action="feed-mode"][aria-pressed="true"]') };
+  const state = getState();
+  const template = document.createElement("template");
+  const ordered = state.posts.filter(post => newIds.has(post.id) || cards.has(`post-${post.id}`)).sort(comparePostDates).reverse();
+  let next = feed.querySelector(".feed-samples"), firstAdded = null;
+  for (const post of ordered) {
+    if (newIds.has(post.id)) {
+      template.innerHTML = renderPost(post, viewer, state, true, request);
+      const card = template.content.firstElementChild;
+      feed.insertBefore(card, next);
+      attachCommentDrafts(card);
+      firstAdded = card;
+      next = card;
+    } else {
+      next = cards.get(`post-${post.id}`);
+    }
+  }
+  feed.querySelector(":scope > .activity-empty")?.remove();
+  if (anchor) window.scrollBy({top:anchor.getBoundingClientRect().top - previousTop, behavior:"instant"});
+  return { count:newIds.size, focusTarget:anchor || firstAdded };
 }
 
 function backToProfile(request) {
@@ -121,6 +172,7 @@ function restoreFeedActionFocus(outlet, viewer) {
 }
 
 export function renderFeed(outlet) {
+  stopFeedUpdates();
   watchConversationNavigation();
   const user = useCurrentUser();
   const s = getState();
@@ -136,15 +188,17 @@ export function renderFeed(outlet) {
   }
   const allPosts = [...s.posts].filter((p) => p.moderationStatus !== "removed")
     .sort((a, b) => (publicMode ? Number(Boolean(a.sampleDisplayAt)) - Number(Boolean(b.sampleDisplayAt)) : 0)
-      || new Date(b.sampleDisplayAt || b.createdAt) - new Date(a.sampleDisplayAt || a.createdAt));
+      || comparePostDates(a, b));
   const request = conversationRequest(window.location.search);
   const displayMode = request.requested ? "all" : feedMode;
   let posts = allPosts;
   if (displayMode === "following") {
-    posts = allPosts.filter((post) => viewer && (post.authorId === viewer.id || isFollowing(viewer.id, post.authorId)));
+    posts = allPosts.filter(post => visibleInFollowing(post, viewer));
   } else if (displayMode === "people") {
     posts = [];
   }
+  const updatesAvailable = publicMode && s.feedCursor !== undefined && !request.requested
+    && (displayMode === "all" || (displayMode === "following" && viewer));
   const communityPosts = publicMode ? posts.filter((post) => !post.sampleDisplayAt) : posts;
   const samplePosts = publicMode ? posts.filter((post) => post.sampleDisplayAt) : [];
   const renderCard = (post) => renderPost(post, viewer, s, publicMode, request);
@@ -163,6 +217,7 @@ export function renderFeed(outlet) {
 
   outlet.innerHTML = `
     <div class="feed-wrap ${publicMode ? "product-feed" : ""}">
+      ${conversationShareStatusHtml}
       <section class="product-timeline" aria-labelledby="feed-title">
         <div class="page-head feed-page-head">
           <h1 id="feed-title">The feed<span class="feed-period" aria-hidden="true">.</span></h1>
@@ -175,6 +230,7 @@ export function renderFeed(outlet) {
           <button class="feed-filter-btn ${displayMode === "following" ? "active" : ""}" data-action="feed-mode" data-mode="following" aria-pressed="${displayMode === "following"}">Following</button>
           ${publicMode ? `<button class="feed-filter-btn ${displayMode === "people" ? "active" : ""}" data-action="feed-mode" data-mode="people" aria-pressed="${displayMode === "people"}">People</button>` : ""}
         </div>
+        ${updatesAvailable ? feedUpdatesHtml() : ""}
         ${signedIn && !canComment(user) && displayMode === "all" && !request.requested ? observerBanner(user) : ""}
         ${displayMode === "all" ? feedWelcomeHtml({signedIn, readingConversation:request.requested}) : ""}
         ${displayMode === "following" && !viewer ? '<div class="activity-empty feed-empty"><b>See posts from people you follow</b><a class="btn btn-primary btn-sm" data-link href="/sign-in">Sign in to view Following</a></div>' : ""}
@@ -194,6 +250,16 @@ export function renderFeed(outlet) {
   const root = outlet.querySelector(".feed-wrap");
   attachHandlers(root, viewer);
   attachFeedWelcome(root);
+  if (updatesAvailable) stopFeedUpdates = mountFeedUpdates(root, {
+    checkForUpdates: signal => {
+      const params = new URLSearchParams({ view: displayMode === "following" ? "following" : "community" });
+      if (getState().feedCursor) params.set("after", getState().feedCursor);
+      return serverRequest("/api/feed/updates?" + params, { signal });
+    },
+    loadUpdates: signal => serverRequest("/api/platform/bootstrap", { signal }),
+    knownPost: id => getState().posts.some(post => post.id === id),
+    applyUpdates: payload => addNewCards(root, payload, viewer, displayMode, request),
+  });
   if (discovery) attachPeopleDiscovery(root?.querySelector("[data-people-discovery]"), discoveryView, discovery);
   const restoringActionFocus = restoreFeedActionFocus(outlet, viewer);
 
@@ -287,7 +353,7 @@ function renderPost(p, viewer, s, publicMode, request) {
       <div class="post-body">${renderMentions(p.content, s.profiles, profilePath)}</div>
       ${postPhotoHtml(p)}
 
-      <div class="post-actions">
+      <div class="post-actions conversation-share-actions">
         ${memberControl(viewer, "Like post", `act ${liked ? "act-on" : ""}`,
           `${heartIcon(liked)} <span>${likeCount}</span>`,
           `data-action="like" data-id="${escapeHtml(p.id)}" aria-pressed="${liked}"`, `${likeCount} likes`, p.id)}
@@ -295,6 +361,7 @@ function renderPost(p, viewer, s, publicMode, request) {
         ${viewer && !canComment(viewer) ? `<span class="act" aria-label="${repostCount} reposts">${repeatIcon()} <span>${repostCount}</span></span>` : memberControl(viewer, "Repost", `act ${reposted ? "act-on" : ""}`,
           `${repeatIcon()} <span>${repostCount}</span>`,
           `data-action="repost" data-id="${escapeHtml(p.id)}" aria-pressed="${reposted}"`, `${repostCount} reposts`)}
+        ${conversationShareButton(p.id)}
       </div>
       <p class="form-error social-action-error" data-social-error role="alert" hidden></p>
 
@@ -352,7 +419,10 @@ function renderComment(c, comments, user, publicMode, profiles) {
             <span class="c-time">· ${timeAgo(c.sampleDisplayAt || c.createdAt)} ago</span>
           </div>
           <div class="c-text">${renderMentions(c.content, profiles, profilePath)}</div>
-          ${canComment(user, c.postId, c.id) ? `<button class="reply-action" data-action="reply" data-id="${c.id}" data-post="${c.postId}" data-author="${c.authorId}">Reply</button>` : ""}
+          <div class="conversation-share-comment-actions">
+            ${canComment(user, c.postId, c.id) ? `<button class="reply-action" data-action="reply" data-id="${c.id}" data-post="${c.postId}" data-author="${c.authorId}">Reply</button>` : ""}
+            ${conversationShareButton(c.postId, c.id, "comment")}
+          </div>
         </div>
         ${publicMode ? "" : `<button class="trust-icon-btn" data-action="trust" data-type="comment" data-id="${c.id}" title="Open K1ND.WORLD Trust Trail">🛡</button>`}
         ${reportControl(user, "comment", c.id)}
@@ -366,7 +436,9 @@ function renderReply(c, user, publicMode, comments, profiles) {
   const replies = comments.filter(reply => reply.parentId === c.id);
   return `<div class="comment-reply-branch"><div class="comment reply-comment" id="comment-${escapeHtml(c.id)}" tabindex="-1">
     <a class="avatar-link" data-link href="${profilePath(a)}"><img class="avatar avatar-sm" src="${a.avatarUrl}" alt=""></a>
-    <div class="body"><div class="c-top"><a class="c-name user-link" data-link href="${profilePath(a)}">${escapeHtml(a.displayName)}</a>${authorBadges(a, { hideRole: publicMode })}<span class="c-time">· ${timeAgo(c.sampleDisplayAt || c.createdAt)} ago</span></div><div class="c-text">${renderMentions(c.content, profiles, profilePath)}</div></div>
+    <div class="body"><div class="c-top"><a class="c-name user-link" data-link href="${profilePath(a)}">${escapeHtml(a.displayName)}</a>${authorBadges(a, { hideRole: publicMode })}<span class="c-time">· ${timeAgo(c.sampleDisplayAt || c.createdAt)} ago</span></div><div class="c-text">${renderMentions(c.content, profiles, profilePath)}</div>
+      <div class="conversation-share-comment-actions">${conversationShareButton(c.postId, c.id)}</div>
+    </div>
     ${publicMode ? "" : `<button class="trust-icon-btn" data-action="trust" data-type="comment" data-id="${c.id}" title="Open K1ND.WORLD Trust Trail">🛡</button>`}
     ${reportControl(user, "comment", c.id)}
   </div>${replies.length ? `<div class="comment-replies">${replies.map(reply => renderReply(reply, user, publicMode, comments, profiles)).join("")}</div>` : ""}</div>`;
@@ -407,9 +479,7 @@ function commentComposer(p, user, publicMode) {
 
 function autoGrow(ta) { ta.style.height = "auto"; ta.style.height = ta.scrollHeight + "px"; }
 
-function attachHandlers(root, user) {
-  if (!root) return;
-
+function attachCommentDrafts(root) {
   // Preserve drafts, auto-grow and stop hard-block content on the keystroke
   // that would complete it. The submit gate still re-checks everything.
   root.querySelectorAll("[data-comment-input]").forEach((ta) => {
@@ -424,12 +494,18 @@ function attachHandlers(root, user) {
     attachMentionSuggestions(ta, () => getState().profiles);
     if (ta.value) autoGrow(ta);
   });
+}
+
+function attachHandlers(root, user) {
+  if (!root) return;
+  attachCommentDrafts(root);
 
   root.addEventListener("click", (e) => {
     const btn = e.target.closest("[data-action]");
     if (!btn) return;
     const { action, id, type } = btn.dataset;
     if (action === "view-photo") { openPostPhoto(btn); return; }
+    if (action === "share-conversation") { shareConversation(btn); return; }
 
     if (!["feed-mode", "thread"].includes(action) && (!user || !isServerAuthenticated() || useCurrentUser().id !== user.id)) return;
 

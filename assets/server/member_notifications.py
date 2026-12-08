@@ -1,8 +1,9 @@
-"""Private inbox for activity on published posts and conversations."""
+"""Private inbox for published activity and author-owned review decisions."""
 
 import re
 import unicodedata
 from contextlib import closing
+from urllib.parse import urlencode
 
 from evidence_store import now_iso
 
@@ -36,24 +37,84 @@ def mentioned_handles(text):
 
 
 def init_notifications(db):
-    db.executescript("""
-        CREATE TABLE IF NOT EXISTS member_notifications (
+    def create_table(name):
+        db.execute(f"""CREATE TABLE {name} (
             notification_id INTEGER PRIMARY KEY AUTOINCREMENT,
             recipient_id TEXT NOT NULL REFERENCES platform_users(user_id),
             actor_id TEXT NOT NULL REFERENCES platform_users(user_id),
-            post_id TEXT NOT NULL REFERENCES platform_posts(content_id),
+            post_id TEXT REFERENCES platform_posts(content_id),
             comment_id TEXT REFERENCES platform_comments(content_id),
-            kind TEXT NOT NULL CHECK (kind IN ('mention', 'comment', 'reply')),
+            kind TEXT NOT NULL CHECK (kind IN ('mention','comment','reply',
+                'submission_approved','submission_declined','appeal_upheld','appeal_overturned','appeal_corrected')),
+            case_type TEXT CHECK (case_type IN ('submission','appeal')),
+            case_id TEXT,
+            content_kind TEXT CHECK (content_kind IN ('post','comment','reply')),
             created_at TEXT NOT NULL,
-            read_at TEXT
-        );
-        CREATE UNIQUE INDEX IF NOT EXISTS idx_member_notifications_source
-            ON member_notifications(recipient_id, post_id, COALESCE(comment_id, ''));
-        CREATE INDEX IF NOT EXISTS idx_member_notifications_recipient
-            ON member_notifications(recipient_id, notification_id DESC);
-        CREATE INDEX IF NOT EXISTS idx_member_notifications_unread
-            ON member_notifications(recipient_id, notification_id) WHERE read_at IS NULL;
-    """)
+            read_at TEXT,
+            CHECK ((case_type IS NULL AND case_id IS NULL AND post_id IS NOT NULL
+                    AND kind IN ('mention','comment','reply'))
+                OR (case_type IS NOT NULL AND case_type='submission' AND case_id IS NOT NULL AND post_id IS NULL AND comment_id IS NULL
+                    AND content_kind IS NOT NULL AND kind IN ('submission_approved','submission_declined'))
+                OR (case_type IS NOT NULL AND case_type='appeal' AND case_id IS NOT NULL AND post_id IS NULL AND comment_id IS NULL
+                    AND kind IN ('appeal_upheld','appeal_overturned','appeal_corrected')))
+        )""")
+
+    # A savepoint also works when initialization is inside another transaction.
+    # Copy IDs, read markers and the AUTOINCREMENT high-water mark, including
+    # deleted old rows. Old app versions can still write/read public activity.
+    own_transaction = not db.in_transaction
+    if own_transaction:
+        db.execute("BEGIN IMMEDIATE")
+    db.execute("SAVEPOINT member_notification_schema")
+    try:
+        columns = {row[1] for row in db.execute("PRAGMA table_info(member_notifications)")}
+        if not columns:
+            create_table("member_notifications")
+        elif "case_type" not in columns:
+            sequence = db.execute("SELECT seq FROM sqlite_sequence WHERE name='member_notifications'").fetchone()
+            high_water = sequence[0] if sequence else 0
+            create_table("member_notifications_upgrade")
+            db.execute("""INSERT INTO member_notifications_upgrade
+                (notification_id,recipient_id,actor_id,post_id,comment_id,kind,created_at,read_at)
+                SELECT notification_id,recipient_id,actor_id,post_id,comment_id,kind,created_at,read_at FROM member_notifications""")
+            db.execute("DROP TABLE member_notifications")
+            db.execute("ALTER TABLE member_notifications_upgrade RENAME TO member_notifications")
+            updated = db.execute("UPDATE sqlite_sequence SET seq=MAX(seq,?) WHERE name='member_notifications'", (high_water,))
+            if not updated.rowcount:
+                db.execute("INSERT INTO sqlite_sequence(name,seq) VALUES ('member_notifications',?)", (high_water,))
+        db.execute("""CREATE UNIQUE INDEX IF NOT EXISTS idx_member_notifications_source
+            ON member_notifications(recipient_id,post_id,COALESCE(comment_id,'')) WHERE case_id IS NULL""")
+        db.execute("""CREATE UNIQUE INDEX IF NOT EXISTS idx_member_notifications_case
+            ON member_notifications(recipient_id,case_type,case_id) WHERE case_id IS NOT NULL""")
+        db.execute("CREATE INDEX IF NOT EXISTS idx_member_notifications_recipient ON member_notifications(recipient_id,notification_id DESC)")
+        db.execute("CREATE INDEX IF NOT EXISTS idx_member_notifications_unread ON member_notifications(recipient_id,notification_id) WHERE read_at IS NULL")
+        db.execute("RELEASE member_notification_schema")
+        if own_transaction:
+            db.commit()
+    except Exception:
+        db.execute("ROLLBACK TO member_notification_schema")
+        db.execute("RELEASE member_notification_schema")
+        if own_transaction:
+            db.rollback()
+        raise
+
+
+def record_decision_notification(db, recipient_id, actor_id, case_type, case_id, outcome, *, content_kind=None, created_at=None):
+    """Write a minimal alert inside the caller's authoritative resolution transaction."""
+    allowed = {"submission": {"approved", "declined"}, "appeal": {"upheld", "overturned", "corrected"}}
+    if case_type not in allowed or outcome not in allowed[case_type] or not isinstance(case_id, str) or not case_id:
+        raise ValueError("Choose a valid private decision notification.")
+    if case_type == "submission" and content_kind not in {"post", "comment", "reply"}:
+        raise ValueError("Choose a valid submission kind.")
+    recipient = db.execute("""SELECT 1 FROM platform_users WHERE user_id=? AND active=1
+        AND json_extract(profile_json,'$.personalProfile')=1""", (recipient_id,)).fetchone()
+    if not recipient:
+        return False
+    result = db.execute("""INSERT INTO member_notifications
+        (recipient_id,actor_id,kind,case_type,case_id,content_kind,created_at)
+        VALUES (?,?,?,?,?,?,?) ON CONFLICT DO NOTHING""",
+        (recipient_id, actor_id, case_type + "_" + outcome, case_type, case_id, content_kind, created_at or now_iso()))
+    return result.rowcount == 1
 
 
 def record_publication_notifications(db, author_id, text, post_id, *, comment_id=None, parent_id=None):
@@ -95,9 +156,10 @@ def record_publication_notifications(db, author_id, text, post_id, *, comment_id
 # hides its replies as well. UNION terminates even for invalid cyclic data.
 _VISIBLE = """
     FROM member_notifications n
-    JOIN platform_users actor ON actor.user_id=n.actor_id AND actor.active=1
-    JOIN platform_posts post ON post.content_id=n.post_id AND post.moderation_status<>'removed'
-    WHERE n.recipient_id=? AND (n.comment_id IS NULL OR EXISTS (
+    LEFT JOIN platform_users actor ON actor.user_id=n.actor_id
+    LEFT JOIN platform_posts post ON post.content_id=n.post_id
+    WHERE n.recipient_id=? AND (n.case_type IS NOT NULL OR (
+        actor.active=1 AND post.moderation_status<>'removed' AND (n.comment_id IS NULL OR EXISTS (
         WITH RECURSIVE parents(content_id, parent_id) AS (
             SELECT content_id, parent_id FROM platform_comments
             WHERE content_id=n.comment_id AND post_id=n.post_id AND moderation_status<>'removed'
@@ -107,7 +169,7 @@ _VISIBLE = """
             WHERE c.post_id=n.post_id AND c.moderation_status<>'removed'
         )
         SELECT 1 FROM parents WHERE parent_id IS NULL
-    ))
+    ))))
 """
 
 
@@ -139,15 +201,19 @@ class MemberNotifications:
             """ + _VISIBLE + boundary + " ORDER BY n.notification_id DESC LIMIT ?", (*params, PAGE_SIZE + 1)).fetchall()
             page = rows[:PAGE_SIZE]
             return {
-                "notifications": [{
-                    "id": row["notification_id"], "kind": row["kind"],
-                    "actorName": row["actor_name"] or "A community member",
-                    "postId": row["post_id"], "replyId": row["comment_id"],
-                    "createdAt": row["created_at"], "readAt": row["read_at"],
-                } for row in page],
+                "notifications": [self._item(row) for row in page],
                 "unread": self._unread(db, recipient_id),
                 "nextCursor": page[-1]["notification_id"] if len(rows) > PAGE_SIZE else None,
             }
+
+    @staticmethod
+    def _item(row):
+        item = {"id": row["notification_id"], "kind": row["kind"], "createdAt": row["created_at"], "readAt": row["read_at"]}
+        if row["case_type"]:
+            page = "submissions" if row["case_type"] == "submission" else "appeals"
+            return {**item, "actorName": "Moderation team", "caseType": row["case_type"], "caseId": row["case_id"],
+                    "contentKind": row["content_kind"], "url": "/" + page + "?" + urlencode({"case": row["case_id"]})}
+        return {**item, "actorName": row["actor_name"] or "A community member", "postId": row["post_id"], "replyId": row["comment_id"]}
 
     def mark_read(self, recipient_id, payload):
         if not isinstance(payload, dict):

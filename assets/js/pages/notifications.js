@@ -3,16 +3,24 @@ import { conversationHref } from "../lib/conversation.js";
 import { applyNotificationCount } from "../lib/notificationBadge.js";
 import { escapeHtml, timeAgo } from "../lib/util.js";
 import { closeNotifications } from "../lib/router.js";
+import { privateCaseHref } from "../lib/privateCase.js";
 
 const MESSAGE = {
   mention:"mentioned you",
   comment:"commented on your post",
   reply:"replied to your comment",
 };
+const DECISIONS = {
+  submission_approved:{type:"submission",message:kind => `Your ${kind} was approved and published.`},
+  submission_declined:{type:"submission",message:kind => `Your ${kind} was not approved for publication.`},
+  appeal_upheld:{type:"appeal",message:() => "Your appeal was reviewed. The original decision was upheld."},
+  appeal_overturned:{type:"appeal",message:() => "Your appeal was reviewed. The original decision was overturned."},
+  appeal_corrected:{type:"appeal",message:() => "Your appeal was reviewed. The decision category was corrected."},
+};
 
 function heading(authenticated) {
   return `<div class="notifications-heading">
-    <div class="notifications-intro"><h1 id="notifications-title" tabindex="-1">Notifications</h1><p data-notifications-intro-text>${authenticated ? "Mentions and replies appear here." : "Sign in to see mentions and replies."}</p></div>
+    <div class="notifications-intro"><h1 id="notifications-title" tabindex="-1">Notifications</h1><p data-notifications-intro-text>${authenticated ? "Mentions, replies and review decisions appear here." : "Sign in to see mentions, replies and review decisions."}</p></div>
     <button class="btn btn-ghost notifications-close" type="button" aria-label="Close notifications" title="Close notifications" data-notifications-close>
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg>
     </button>
@@ -29,11 +37,16 @@ function attachClose(section) {
 
 function renderItem(item) {
   const label = Object.hasOwn(MESSAGE, item.kind) ? MESSAGE[item.kind] : "joined a conversation";
-  const href = conversationHref(item.postId, {replyId:item.replyId});
+  const decision = Object.hasOwn(DECISIONS,item.kind) ? DECISIONS[item.kind] : null;
+  const href = decision ? (decision.type === item.caseType && privateCaseHref(decision.type,item.caseId)) : conversationHref(item.postId, {replyId:item.replyId});
+  if (!href) return "";
+  const kind = ["post","comment","reply"].includes(item.contentKind) ? item.contentKind : "contribution";
+  const message = decision ? `${escapeHtml(decision.message(kind))} <span class="text-link">View ${decision.type === "appeal" ? "appeal " : ""}decision</span>`
+    : `<b>${escapeHtml(item.actorName)}</b> ${label}.`;
   const date = new Date(item.createdAt);
   const time = item.createdAt && Number.isFinite(date.getTime()) ? timeAgo(item.createdAt) : "";
   return `<li><a class="notification-item${item.readAt ? "" : " notification-unread"}" href="${escapeHtml(href)}" data-notification-id="${item.id}">
-    <span><b>${escapeHtml(item.actorName)}</b> ${label}.</span>
+    <span>${message}</span>
     <span class="notification-meta">${item.readAt ? "" : '<span class="notification-new">Unread</span>'}
       ${time ? `<time datetime="${escapeHtml(item.createdAt)}" title="${escapeHtml(date.toLocaleString())}">${escapeHtml(time)} ago</time>` : ""}
     </span>
@@ -54,7 +67,7 @@ export function renderNotifications(outlet) {
     <p role="status" data-notifications-status></p>
     <p role="alert" class="action-error" data-notifications-error hidden></p>
     <div data-notifications-results aria-busy="true">
-      <p data-notifications-empty hidden>Mentions and replies will appear here.</p>
+      <p data-notifications-empty hidden>Mentions, replies and review decisions will appear here.</p>
       <ul class="notification-list" data-notifications-list aria-label="Recent notifications"></ul>
     </div>
     <button class="btn btn-ghost" type="button" data-notifications-more hidden>Load older notifications</button>

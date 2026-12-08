@@ -1,10 +1,15 @@
 import { conversationRequest } from "./conversation.js";
 import { returnToSocialProfile } from "./socialPresentation.js";
+import { privateCaseId } from "./privateCase.js";
 
 function continuation(search) {
   const source = new URLSearchParams(search), result = new URLSearchParams();
   const next = source.get("next");
-  if (["appeals", "submissions", "notifications"].includes(next)) result.set("next", next);
+  if (["appeals", "submissions", "notifications"].includes(next)) {
+    result.set("next", next);
+    const id = privateCaseId(search);
+    if (id && next !== "notifications") result.set("case",id);
+  }
   else if (next === "conversation") {
     const request = conversationRequest(search);
     if (request.postId) {
