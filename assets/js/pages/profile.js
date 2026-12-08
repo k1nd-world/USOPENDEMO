@@ -260,21 +260,26 @@ export function renderProfile(outlet) {
 }
 
 function createProfileSection(includeAccess = true) {
-  return `<section class="info-card stack">
-    <h2>Your invitation</h2>
-    <p ${includeAccess ? 'class="profile-access-note" data-profile-access' : ""}>${escapeHtml(PERSONAL_INVITATION_ACCESS)}</p>
-    <p>Use the single-use code from your host. Your handle, display name and any bio you add appear on your public profile.</p>
+  return `<section class="info-card stack" aria-labelledby="signup-invitation-title">
+    <h2 id="signup-invitation-title">Start with your invitation</h2>
     <form class="profile-edit-form" data-create-personal>
-      <label class="field"><span>Invitation code</span><input name="invitation" autocomplete="off" autocapitalize="none" spellcheck="false" maxlength="32" required></label>
+      <label class="field"><span>Invitation code</span>
+        <input name="invitation" autocomplete="off" autocapitalize="none" spellcheck="false" maxlength="64" pattern="\\s*(?:[A-Za-z0-9_]|-){32}\\s*" required aria-describedby="signup-invitation-help signup-invitation-error">
+      </label>
+      <p class="profile-section-help" id="signup-invitation-help">Ask your K1ND.WORLD host for a single-use profile code. Matchday room passes are issued separately.</p>
+      <p class="form-error" id="signup-invitation-error" data-signup-invitation-error role="alert" hidden></p>
+      <p ${includeAccess ? 'class="profile-access-note" data-profile-access' : ""}>${escapeHtml(PERSONAL_INVITATION_ACCESS)}</p>
       <div class="form-grid two-col">
         <label class="field"><span>Public handle</span><input name="handle" autocomplete="username" autocapitalize="none" spellcheck="false" pattern="[A-Za-z][A-Za-z0-9]{2,23}" maxlength="24" required><small>3–24 letters and numbers, starting with a letter.</small></label>
-        <label class="field"><span>Display name</span><input name="displayName" minlength="2" maxlength="40" required></label>
+        <label class="field"><span>Display name</span><input name="displayName" minlength="2" maxlength="40" required><small>Shown on your public profile.</small></label>
       </div>
       ${signupPhotoFields()}
       <label class="field"><span>Your new password</span><input name="password" type="password" autocomplete="new-password" minlength="12" maxlength="128" required><small>At least 12 characters.</small></label>
-      <label class="field"><span>Bio (optional)</span><textarea name="bio" maxlength="180" rows="3"></textarea><small>Leave out contact details.</small></label>
-      <div><button class="btn btn-teal" type="submit">Create my profile</button></div>
       <p class="form-error" role="alert" data-profile-error hidden></p>
+      <div><button class="btn btn-teal" type="submit">Create my profile</button></div>
+      <details class="profile-invitation-secondary"><summary>Add a bio (optional)</summary>
+        <label class="field"><span>Public bio</span><textarea name="bio" maxlength="180" rows="3"></textarea><small>Leave out contact details.</small></label>
+      </details>
     </form>
   </section>`;
 }
@@ -285,19 +290,44 @@ function attachProfileEdit(outlet) {
   });
   const create = outlet.querySelector("[data-create-personal]");
   if (create) {
-    const photo = mountSignupPhoto(create);
+    const invitation = create.elements.namedItem("invitation");
+    const invitationError = create.querySelector("[data-signup-invitation-error]");
+    function showInvitationError(message, focus = false) {
+      invitationError.hidden = !message;
+      invitationError.textContent = message;
+      if (message) invitation.setAttribute("aria-invalid", "true");
+      else invitation.removeAttribute("aria-invalid");
+      if (focus && create.isConnected) invitation.focus();
+    }
+    invitation.addEventListener("input", () => showInvitationError(""));
+    invitation.addEventListener("invalid", () => showInvitationError(invitation.value.trim()
+      ? "Enter the full 32-character code from your host."
+      : "Enter the profile invitation code from your host."));
+    const invalidInvitation = "This code is invalid, expired or already used. Ask your host for a new one.";
+    const photo = mountSignupPhoto(create, () => showInvitationError(invitation.value.trim()
+      ? invalidInvitation : "Enter the profile invitation code from your host.", true));
     photoEditors.set(outlet, photo.cleanup);
     create.addEventListener("submit", (event) => submitProfile(event, async (data) => {
-      const selected = photo.getPhoto();
-      if (!selected) { photo.showError("Add a profile photo to continue.", true); return; }
+      showInvitationError("");
+      const code = data.get("invitation").trim();
+      const retryingPhoto = photo.needsInvitation();
+      const selected = retryingPhoto ? await photo.prepareSelected() : photo.getPhoto();
+      if (!selected) {
+        if (!retryingPhoto) photo.showError("Add a profile photo to continue.", true);
+        return;
+      }
       photo.showError("");
       photo.setSaving(true);
       try {
-        await createPersonalProfile(data.get("invitation").trim(), data.get("handle"), data.get("password"), {
+        await createPersonalProfile(code, data.get("handle"), data.get("password"), {
           displayName:data.get("displayName"), bio:data.get("bio"),
         }, selected).finally(() => photo.setSaving(false));
         toast("Your profile is ready. Your photo is awaiting approval.");
       } catch (problem) {
+        if (problem.code === "signup_invitation") {
+          if (invitation.value.trim() === code) showInvitationError(invalidInvitation, true);
+          return;
+        }
         if (problem.code === "signup_photo") { photo.showError(problem.message, true); return; }
         if (!problem.status) throw new Error("We couldn’t confirm signup. Try signing in with your new handle. If signup did not finish, you can retry here.");
         throw problem;

@@ -5,12 +5,19 @@ import { beforeEach, mock, test } from "node:test";
 // Exercise the public page lifecycle with a small DOM double. Browser QA checks
 // actual layout/virtual keyboards; these checks catch accidental composer
 // remounts, duplicate handlers and stale network callbacks without a service.
-let path, outlet, latest, summary, send, timers, sources, messages, joined, previewRequest, joinRequest, leaveRequest, rewriteSuggestion;
+let path, outlet, latest, summary, send, timers, sources, messages, joined, previewRequest, joinRequest, leaveRequest, rewriteSuggestion, hiddenReactions, crossTabVisibility;
 const pages = new URL("../assets/js/pages/", import.meta.url);
 function stub(path, exports) { mock.module(new URL(path, pages), { exports }); }
 stub("../store.js?v=4.24.1.brand1", { isAdmin:() => false, useCurrentUser:() => ({}) });
 stub("../lib/moderationCopy.js", {
   moderationGuidance:() => "Edit the reaction.",
+});
+stub("../lib/safetyVisibility.js", {
+  isSafetyHiddenReaction:id => hiddenReactions.has(id),
+  subscribeSafetyVisibility(listener) {
+    crossTabVisibility = listener;
+    return () => { crossTabVisibility = null; };
+  },
 });
 stub("../moderation.js?v=4.24.1.brand1", { moderateContent:() => ({rewrite:{suggestion:rewriteSuggestion}}) });
 stub("../intentRewrite.js?v=4.24.1.brand1", { refineRewrite:() => null });
@@ -19,8 +26,8 @@ stub("../lib/router.js", { current:() => path });
 stub("../arenaPlatform.js?v=4.24.1.brand1", {
   audienceArenaEventsUrl:() => "/fictional-events",
   getArenaPublicPreview:() => previewRequest(),
-  getArenaSessionState:() => ({authenticated:joined, displayName:"River", badge:"Event verified",roomCode:"K1ND23"}),
-  getAudienceArenaSummary:() => summary(),
+  getArenaSessionState:() => ({authenticated:joined, participantId:"fictional-self", displayName:"River", badge:"Event verified",roomCode:"K1ND23"}),
+  getAudienceArenaSummary:(...args) => summary(...args),
   hydrateArenaSession:async () => {},
   joinAudienceArena:(...args) => joinRequest(...args),
   leaveAudienceArena:() => leaveRequest(),
@@ -91,7 +98,7 @@ class Outlet {
     this.nodes={}; this._html=value;
     if (value.includes("data-matchday-retry")) this.nodes.pageRetry=new Node(this,"pageRetry");
     if (value.includes("data-matchday-scores>")) {
-      for (const name of ["scoresPanel","scoresDisclosure","scoresSummary","scoresLabel","scoresFrame"]) this.nodes[name]=new Node(this,name);
+      for (const name of ["scoresPanel","scoresDisclosure","scoresSummary","scoresFrame"]) this.nodes[name]=new Node(this,name);
       this.nodes.scoresDisclosure.open=false;
       this.nodes.scoresDisclosure.children.summary=this.nodes.scoresSummary;
     }
@@ -105,7 +112,7 @@ class Outlet {
     }
     if (!value.includes("data-arena-message>")) return;
     this.mounts++;
-    for (const name of ["input","form","submit","stream","score","court","intro","status","decision","leave","jump"]) this.nodes[name]=new Node(this,name);
+    for (const name of ["input","form","submit","stream","score","court","intro","status","decision","leave","jump","notices","focusStatus"]) this.nodes[name]=new Node(this,name);
     this.nodes.input.value=value.match(/<textarea[^>]*>([\s\S]*?)<\/textarea>/)?.[1] || "";
     for (const action of ["sync","send","rewrite","leave"]) {
       const region=new Node(this,`${action}Error`); region.hidden=true;
@@ -129,8 +136,9 @@ class Outlet {
       '[data-join-error-copy]':"joinErrorCopy", '[data-join-retry]':"joinRetry",
       '[name="displayName"]':"name", '[name="roomCode"]':"roomCode",
       '[data-matchday-scores-panel]':"scoresPanel", '[data-matchday-scores]':"scoresDisclosure",
-      '[data-matchday-scores-label]':"scoresLabel", '[data-matchday-scores-frame]':"scoresFrame",
+      '[data-matchday-scores-frame]':"scoresFrame",
       '[data-matchday-scores-jump]':"scoresJump",
+      '[data-arena-safety-notices]':"notices", '[data-focused-reaction-status]':"focusStatus",
     }[selector];
     const action=selector.match(/^\[data-fan-error="(\w+)"\]$/)?.[1];
     return this.nodes[key || (action && `${action}Error`)] || null;
@@ -151,7 +159,7 @@ beforeEach(t => {
   previewRequest=async () => ({arena:latest});
   joinRequest=async () => { joined=true; return {arena:latest}; };
   leaveRequest=async () => { joined=false; };
-  timers=[]; sources=[]; messages=[];
+  timers=[]; sources=[]; messages=[]; hiddenReactions = new Set();
   const viewport={location:{search:""},scrollX:0,scrollY:600,innerHeight:900,EventSource:Source,
     scrollTo({left,top}) { this.scrollX=left; this.scrollY=top; }};
   t.mock.property(globalThis,"window",viewport);
@@ -171,8 +179,9 @@ beforeEach(t => {
 test("guests can jump to real scores before joining and only load Sportmicro after opening", async () => {
   joined=false;
   await renderAudienceArena(outlet);
-  const { scoresPanel, scoresDisclosure, scoresSummary, scoresLabel, scoresFrame, scoresJump, roomCode }=outlet.nodes;
-  assert.match(outlet.innerHTML,/See live tennis scores<\/button>[\s\S]*<form class="arena-join-card"/);
+  const { scoresPanel, scoresDisclosure, scoresSummary, scoresFrame, scoresJump, roomCode }=outlet.nodes;
+  assert.match(outlet.innerHTML,/See live tour scores<\/button>[\s\S]*<form class="arena-join-card"/);
+  assert.match(outlet.innerHTML,/Get the room code from your event host\. It’s separate from a profile invitation\./);
   assert.match(outlet.innerHTML,/href="https:\/\/sportmicro\.com\/embed\/livescore\?sport=tennis" target="_blank" rel="noopener noreferrer">Open scoreboard on Sportmicro/);
   assert.doesNotMatch(outlet.innerHTML,/<iframe/);
   roomCode.value="UNSENT";
@@ -183,11 +192,9 @@ test("guests can jump to real scores before joining and only load Sportmicro aft
   assert.equal(roomCode.value,"UNSENT");
   await scoresDisclosure.fire("toggle");
   assert.match(scoresFrame.innerHTML,/<iframe src="https:\/\/sportmicro\.com\/embed\/livescore\?sport=tennis" title="Live tennis scores by Sportmicro" loading="lazy" sandbox="allow-scripts allow-same-origin" referrerpolicy="no-referrer">/);
-  assert.equal(scoresLabel.textContent,"Hide scoreboard");
   scoresDisclosure.open=false;
   await scoresDisclosure.fire("toggle");
   assert.equal(scoresFrame.innerHTML,"");
-  assert.equal(scoresLabel.textContent,"Show scoreboard");
   assert.equal(document.activeElement,scoresSummary);
 });
 
@@ -195,7 +202,7 @@ test("SSE updates score, stream and room status without replacing the focused co
   await renderAudienceArena(outlet);
   const input=outlet.nodes.input, form=outlet.nodes.form;
   const { scoresDisclosure, scoresFrame }=outlet.nodes;
-  assert.match(outlet.innerHTML,/Sample score[\s\S]*<h2 id="matchday-live-scores-title">Live tennis scores/);
+  assert.match(outlet.innerHTML,/Sample score[\s\S]*Match conversation[\s\S]*Your reaction[\s\S]*<summary>Tour scores<\/summary>/);
   assert.doesNotMatch(outlet.innerHTML,/<iframe/);
   scoresDisclosure.open=true;
   await scoresDisclosure.fire("toggle");
@@ -221,6 +228,47 @@ test("SSE updates score, stream and room status without replacing the focused co
   assert.match(outlet.nodes.status.innerHTML,/paused/);
   sources[0].emit(snapshot(2,0));
   assert.equal(outlet.nodes.stream.rows.length,2,"older SSE snapshot cannot roll the room back");
+});
+
+test("a report links only to the exact public reaction and reporter hiding survives a live snapshot", async () => {
+  const other = "arena_msg_0123456789abcdef0123456789abcdef";
+  const own = "arena_msg_9876543210abcdef9876543210abcdef";
+  const privateId = "arena_msg_1234567890abcdef1234567890abcdef";
+  const initial = snapshot(1, 3);
+  Object.assign(initial.roomStream[0], {messageId:other, participantId:"fictional-other"});
+  Object.assign(initial.roomStream[1], {messageId:own, participantId:"fictional-self"});
+  Object.assign(initial.roomStream[2], {messageId:privateId, participantId:"fictional-self", deliveredToAthlete:false});
+  latest = initial;
+  await renderAudienceArena(outlet);
+  assert.match(outlet.nodes.stream.innerHTML, new RegExp(`href="/safety\\?reaction=${other}"`));
+  assert.doesNotMatch(outlet.nodes.stream.innerHTML, new RegExp(`(?:reaction=${own}|reaction=${privateId}|K1ND23)`));
+  hiddenReactions.add(other);
+  crossTabVisibility();
+  assert.doesNotMatch(outlet.nodes.stream.innerHTML, new RegExp(other));
+  sources[0].emit({...initial, revision:2, reactionSafetyNotices:[{
+    reactionId:own, state:"held", changedAt:"2026-12-08T16:30:00Z",
+  }]});
+  assert.doesNotMatch(outlet.nodes.stream.innerHTML, new RegExp(other));
+  assert.match(outlet.nodes.notices.innerHTML,/The safety team hid one of your reactions/);
+  assert.match(outlet.nodes.stream.innerHTML, new RegExp(own));
+  closeMatchdayView();
+  assert.equal(crossTabVisibility,null);
+});
+
+test("a linked older reaction uses the joined room’s exact result and receives focus", async () => {
+  const reactionId = "arena_msg_abcdef0123456789abcdef0123456789";
+  window.location.search = `?reaction=${reactionId}`;
+  summary = async (view, room, reaction) => {
+    assert.deepEqual([view, room, reaction], ["fan", "", reactionId]);
+    const focusedReaction = {...snapshot(1, 1).roomStream[0], messageId:reaction, safePreview:"Earlier sporting point"};
+    return {arena:{...snapshot(1), focusedReaction}};
+  };
+  await renderAudienceArena(outlet);
+  assert.equal(document.activeElement.dataset.arenaMessageId, reactionId);
+  assert.match(outlet.nodes.stream.innerHTML,/Earlier sporting point/);
+  assert.deepEqual(document.activeElement.scrollRequest,{block:"center"});
+  sources[0].emit(snapshot(2));
+  assert.match(outlet.nodes.focusStatus.innerHTML,/isn’t available in your current match room/);
 });
 
 test("polling fallback preserves input identity and ignores an older in-flight response", async () => {
@@ -334,6 +382,7 @@ test("invalid room code stays beside its input and clears when edited", async ()
   assert.equal(outlet.nodes.joinError.hidden,false);
   assert.match(outlet.nodes.joinErrorCopy.textContent,/code isn’t active/);
   assert.equal(outlet.nodes.roomCode.attributes["aria-invalid"],"true");
+  assert.equal(document.activeElement,outlet.nodes.roomCode);
   assert.equal(outlet.nodes.name.attributes["aria-invalid"],undefined);
   assert.match(outlet.innerHTML,/name="roomCode"[^>]*aria-describedby="[^"]*matchday-join-error/);
   assert.match(outlet.innerHTML,/id="matchday-join-error" role="alert"/);
@@ -444,14 +493,11 @@ test("sync failure has local recovery and a paused room is not reported as expir
 
 test("entry explains closed room access and offers the community feed", async () => {
   joined=false; await renderAudienceArena(outlet);
-  assert.match(outlet.innerHTML,/event host or organizer supplies this code/);
-  assert.match(outlet.innerHTML,/Signing in to the main site or receiving a profile invitation does not supply a room code/);
-  assert.match(outlet.innerHTML,/Ask your event host about access/);
-  assert.match(outlet.innerHTML,/href="\/feed">browse the community feed/);
+  assert.match(outlet.innerHTML,/id="matchday-room-code-help">Get the room code from your event host\. It’s separate from a profile invitation/);
+  assert.match(outlet.innerHTML,/href="\/feed">Browse the community feed/);
   assert.match(outlet.innerHTML,/aria-describedby="matchday-room-code-help matchday-join-error"/);
   assert.equal((outlet.innerHTML.match(/<h1\b/g) || []).length, 1);
   assert.ok(outlet.innerHTML.indexOf('name="roomCode"') < outlet.innerHTML.indexOf('name="displayName"'));
-  assert.match(outlet.innerHTML, /<details class="matchday-pass-details"><summary>How match access works<\/summary>/);
 });
 
 test("Jump to reaction focuses the existing input without changing draft or selection", async () => {

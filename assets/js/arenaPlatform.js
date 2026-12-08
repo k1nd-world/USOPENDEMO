@@ -58,15 +58,17 @@ export function sendAudienceArenaMessage(text, sourceKind="fan_message") {
   });
 }
 
-export function getAudienceArenaSummary(view="fan", code="") {
+export function getAudienceArenaSummary(view="fan", code="", reaction="") {
   const params = new URLSearchParams({ view });
   if (code) params.set("code", code);
+  if (reaction && view === "fan") params.set("reaction", reaction);
   return arenaRequest(`/api/audience-arena/summary?${params}`);
 }
 
-export function audienceArenaEventsUrl(view="fan", code="", since=0) {
+export function audienceArenaEventsUrl(view="fan", code="", since=0, reaction="") {
   const params = new URLSearchParams({ view, since:String(since || 0) });
   if (code) params.set("code", code);
+  if (reaction && view === "fan") params.set("reaction", reaction);
   return `/api/audience-arena/events?${params}`;
 }
 

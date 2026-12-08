@@ -48,6 +48,7 @@ stub("../lib/ui.js", { heartIcon:() => "", commentIcon:() => "", flagIcon:() => 
 stub("../lib/moderationFlow.js?v=4.24.1.brand1", { submitWithModeration:async () => {} });
 stub("../lib/liveGuard.js?v=4.24.1.brand1", { attachLiveSafetyGuard:(input, options) => { input.safeInput = options.onSafeInput; }, getLiveGuardIncident:() => null });
 stub("../lib/modal.js", { openModal:() => {} });
+stub("../lib/postActions.js", {postActionStatusHtml:"", postActionsButton:() => "", openPostActions:(_control, _options, action) => action.onClick()});
 stub("../lib/trustTrail.js?v=4.24.1.brand1", { openTrustTrail:() => {} });
 stub("../lib/router.js", { render:() => renderFeed(outlet), navigate:path => {
   const url = new URL(path, "https://fictional.invalid");
@@ -77,7 +78,7 @@ class Post extends Target {
   constructor(post) {
     super("post-" + post.id);
     this.controls = [new Control({ action:"follow", user:post.authorId }, this),
-      ...["like", "thread", "repost", "comment"].map(action => new Control({ action, id:post.id }, this)),
+      ...["like", "thread", "post-actions", "comment"].map(action => new Control({ action, id:post.id }, this)),
       new Control({ id:post.id, input:true }, this)];
   }
   querySelectorAll(selector) { return this.controls.filter(item => selector === "[data-comment-input]" ? item.dataset.input : item.dataset.action); }
@@ -144,7 +145,7 @@ beforeEach(() => {
   activate(outlet.root.filters[0]); flush(); focusCalls = [];
 });
 
-for (const action of ["like", "follow", "repost"]) {
+for (const action of ["like", "follow", "post-actions"]) {
   test(`${action} returns focus to the same control in the same post after remount`, async () => {
     const original = control(action); activate(original); await Promise.resolve(); flush();
     assert.notEqual(document.activeElement, original);
@@ -157,6 +158,13 @@ test("feed filters keep focus on their logical filter", () => {
   assert.equal(document.activeElement, outlet.root.filters[1]);
   activate(outlet.root.filters[0]); flush();
   assert.equal(document.activeElement, outlet.root.filters[0]);
+});
+test("the guest post menu keeps the exact post when sending a guest to sign in to repost", () => {
+  signedIn = false;
+  remount();
+  activate(control("post-actions", "p2"));
+  assert.equal(window.location.pathname, "/sign-in");
+  assert.equal(new URLSearchParams(window.location.search).get("post"), "p2");
 });
 
 test("Community leads with real posts and groups visibly labelled sample conversations after them", () => {
@@ -193,7 +201,7 @@ test("navigation, background updates and a later focus choice are not stolen", a
   assert.equal(focusCalls.length, 0);
   window.location.pathname = "/feed";
   remount(); flush(); assert.equal(focusCalls.length, 0);
-  activate(control("repost"));
+  activate(control("post-actions"));
   const userChoice = outlet.root.filters[1]; document.activeElement = userChoice; flush();
   assert.equal(document.activeElement, userChoice);
   assert.equal(focusCalls.length, 0);

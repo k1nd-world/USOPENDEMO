@@ -5,11 +5,11 @@ import { escapeHtml } from "./util.js";
 
 const TYPE_LABELS = {
   "community-standards":"Community standards report",
-  illegal:"Suspected illegal content", "child-safety":"Child safety concern",
+  illegal:"Suspected illegal content", "child-safety":"Child safety concern", "immediate-safety":"Immediate safety concern",
   "intimate-image":"Intimate image report", complaint:"Safety complaint", "intimate-complaint":"Intimate image complaint",
 };
-const URGENT = new Set(["intimate-image", "intimate-complaint"]);
-const OUTCOMES = new Set(["reviewing", "closed", "remove"]);
+const URGENT = new Set(["child-safety", "immediate-safety", "intimate-image", "intimate-complaint"]);
+const OUTCOMES = new Set(["reviewing", "closed", "hold", "restore", "remove"]);
 const DATE = new Intl.DateTimeFormat("en-GB", {
   day:"numeric", month:"short", year:"numeric", hour:"2-digit", minute:"2-digit",
   timeZone:"Europe/London", timeZoneName:"short",
@@ -19,6 +19,10 @@ function localTarget(value) {
   if (typeof value !== "string" || !/^\/(?!\/)/.test(value) || /[\\\u0000-\u0020\u007f]/.test(value)) return "";
   const url = new URL(value, "https://k1nd.invalid");
   if (value.startsWith("/user/") && /^\/user\/[A-Za-z0-9_.-]{1,160}$/.test(url.pathname)) return url.pathname;
+  if (url.pathname === "/arena") {
+    const reaction = url.searchParams.get("reaction");
+    return reaction && /^arena_msg_[0-9a-f]{32}$/.test(reaction) ? "/arena?reaction=" + reaction : "/arena";
+  }
   if (!["/", "/feed"].includes(url.pathname)) return "";
   const post = url.searchParams.get("post"), reply = url.searchParams.get("reply");
   if (!safeConversationId(post) || (reply !== null && !safeConversationId(reply))) return "";
@@ -35,16 +39,22 @@ function caseDate(value) {
 
 function caseRow(item, draft) {
   const target = localTarget(item.link);
-  const removal = item.canRemove && target.startsWith("/feed?");
+  const removal = item.canRemove && Boolean(target);
   const urgent = URGENT.has(item.kind);
   const standing = item.standing === "depicted" ? "Person depicted" : item.standing === "representative" ? "Authorised representative" : "";
   return `<form class="review-item safety-inbox-case" data-safety-case="${escapeHtml(item.id)}">
     <div class="review-item-head"><div><strong>${TYPE_LABELS[item.kind] || "Safety request"}</strong>
       ${urgent ? '<span class="badge badge-warn">Priority</span>' : ""}
+      ${item.held ? '<span class="badge badge-warn">Hidden pending review</span>' : ""}
       <span class="badge" data-safety-case-status>${item.status === "reviewing" ? "In review" : "Received"}</span></div>
       <span>Received ${caseDate(item.created_at)}</span></div>
     ${item.due_at ? `<p><strong>Action due</strong> ${caseDate(item.due_at)}</p>` : ""}
-    ${target ? `<p><a href="${escapeHtml(target)}" target="_blank" rel="noopener noreferrer">Open reported content</a></p>` : ""}
+    ${urgent ? item.acknowledgedAt ? `<p>Alert acknowledged ${caseDate(item.acknowledgedAt)}</p>`
+      : '<button class="btn btn-ghost btn-sm" type="button" data-safety-ack>Acknowledge alert</button>' : ""}
+    ${target && !item.held ? `<p><a href="${escapeHtml(target)}" target="_blank" rel="noopener noreferrer">Open reported content</a></p>` : ""}
+    ${item.target ? `<details><summary>Reported ${escapeHtml(item.target.type)}</summary>
+      <p>${escapeHtml(item.target.author || "Community member")}</p>
+      <p class="reported-content">${escapeHtml(item.target.preview || "No text was attached.")}</p></details>` : ""}
     <details><summary>Report details</summary><div class="reported-content">${escapeHtml(item.details || "")}</div>
       ${standing ? `<p>${standing}</p>` : ""}
       ${item.contact ? `<p><strong>Private contact</strong> ${escapeHtml(item.contact)}</p>` : ""}</details>
@@ -56,7 +66,9 @@ function caseRow(item, draft) {
     <p class="form-error" data-safety-case-error role="alert" tabindex="-1" hidden></p>
     <div class="report-actions">
       <button class="btn btn-ghost btn-sm" type="submit" value="reviewing">Send review update</button>
-      <button class="btn btn-teal btn-sm" type="submit" value="closed">Send final reply</button>
+      <button class="btn btn-teal btn-sm" type="submit" value="closed">${item.held ? "Restore and close" : "Send final reply"}</button>
+      ${item.canHold ? '<button class="btn btn-ghost btn-sm" type="submit" value="hold">Hide pending review</button>' : ""}
+      ${item.held ? '<button class="btn btn-ghost btn-sm" type="submit" value="restore">Restore and keep open</button>' : ""}
       ${removal ? '<button class="btn btn-danger btn-sm" type="submit" value="remove">Remove content and close</button>' : ""}
     </div>
   </form>`;
@@ -68,6 +80,7 @@ export function mountSafetyInbox(panel, hasAccess) {
   const rows = new Map(), drafts = new Map(), pending = new Set();
   const current = () => alive && panel.isConnected && hasAccess();
   panel.innerHTML = `<div class="adm-head"><div><h3>Safety reports and complaints</h3></div><span class="adm-count" data-safety-inbox-count></span></div>
+    <p data-safety-inbox-alerts hidden></p>
     <button class="btn btn-ghost" type="button" data-safety-inbox-refresh>Refresh safety inbox</button>
     <p class="form-error" role="alert" data-safety-inbox-error hidden></p>
     <p role="status" tabindex="-1" data-safety-inbox-feedback></p>
@@ -82,6 +95,8 @@ export function mountSafetyInbox(panel, hasAccess) {
   }
   function hideRestrictedData() {
     rows.clear(); drafts.clear(); list.innerHTML = ""; feedback.textContent = ""; loaded = false;
+    const delivery = find("alerts");
+    if (delivery) { delivery.textContent = ""; delivery.hidden = true; }
   }
   async function load() {
     if (!current() || loading || pending.size) return;
@@ -93,12 +108,27 @@ export function mountSafetyInbox(panel, hasAccess) {
       const result = await serverRequest("/api/safety/inbox");
       if (!current()) return;
       if (!Array.isArray(result.rows)) throw new Error("The inbox could not be confirmed.");
+      const delivery = find("alerts");
+      if (delivery && result.alerts) {
+        const failed = (result.alerts.primary?.failed || 0) + (result.alerts.backup?.failed || 0);
+        delivery.textContent = !result.alerts.ready ? "Urgent email needs a sender and two recipients. Check this inbox directly."
+          : !result.alerts.workerRunning ? "Urgent email delivery is offline. Check this inbox directly."
+          : failed ? "An urgent email could not be delivered. Check the inbox and contact the backup responder."
+          : "Urgent email is configured and its delivery worker is running.";
+        delivery.hidden = false;
+      }
       for (const form of list.querySelectorAll("[data-safety-case]")) drafts.set(form.dataset.safetyCase, form.elements.reply.value);
       rows.clear();
       for (const item of result.rows) rows.set(item.id, item);
       for (const id of drafts.keys()) if (!rows.has(id)) drafts.delete(id);
       loaded = true;
       list.innerHTML = result.rows.map(item => caseRow(item, drafts.get(item.id))).join("");
+      const linked = new URLSearchParams(globalThis.window?.location?.search).get("safety");
+      if (linked && rows.has(linked) && !panel.dataset.safetyFocus) {
+        const target = [...list.querySelectorAll("[data-safety-case]")].find(form => form.dataset.safetyCase === linked);
+        panel.dataset.safetyFocus = "true";
+        target?.querySelector("summary,textarea")?.focus();
+      }
     } catch (problem) {
       if (!current()) return;
       if ([401,403].includes(problem.status)) hideRestrictedData();
@@ -126,7 +156,7 @@ export function mountSafetyInbox(panel, hasAccess) {
         method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify({id, status, reply}),
       });
       if (!current() || !rows.has(id)) return;
-      const confirmed = status === "remove" ? "closed" : status;
+      const confirmed = status === "remove" || status === "closed" ? "closed" : "reviewing";
       if (result.request?.status !== confirmed || result.request.reply !== reply) throw new Error("The response could not be confirmed.");
       drafts.delete(id);
       if (confirmed === "closed") {
@@ -136,13 +166,20 @@ export function mountSafetyInbox(panel, hasAccess) {
         const item = rows.get(id);
         item.status = confirmed;
         item.reply = reply;
-        form.elements.reply.value = "";
-        form.querySelector("[data-safety-case-status]").textContent = "In review";
-        form.querySelector("[data-safety-prior-reply]").hidden = false;
-        form.querySelector("[data-safety-case-reply]").textContent = reply;
+        if (status === "hold" || status === "restore") {
+          item.held = status === "hold";
+          item.canHold = status === "restore";
+          form.outerHTML = caseRow(item, "");
+        } else {
+          form.elements.reply.value = "";
+          form.querySelector("[data-safety-case-status]").textContent = "In review";
+          form.querySelector("[data-safety-prior-reply]").hidden = false;
+          form.querySelector("[data-safety-case-reply]").textContent = reply;
+        }
       }
-      feedback.textContent = status === "remove" ? "Content removed and final reply saved."
-        : confirmed === "closed" ? "Final reply saved and request closed." : "Review update saved.";
+      const savedMessages = {remove:"Content removed and final reply saved.", hold:"Content hidden while review continues.",
+        restore:"Content restored. The review is still open.", closed:"Final reply saved and request closed.", reviewing:"Review update saved."};
+      feedback.textContent = savedMessages[status];
       const active = document.activeElement;
       if (focusWasInForm && [originalFocus, document.body, document.documentElement].includes(active)) feedback.focus();
     } catch (problem) {
@@ -165,6 +202,37 @@ export function mountSafetyInbox(panel, hasAccess) {
       }
     }
   }
+  list.addEventListener("click", async event => {
+    const button = event.target.closest("[data-safety-ack]");
+    if (!button) return;
+    const form = button.closest("[data-safety-case]"), id = form.dataset.safetyCase;
+    const item = rows.get(id);
+    if (!current() || !item || loading || pending.has(id)) return;
+    button.disabled = true;
+    pending.add(id);
+    updateCount();
+    try {
+      const result = await serverRequest("/api/safety/ack", {
+        method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify({id}),
+      });
+      if (!current() || !form.isConnected) return;
+      if (typeof result.acknowledgedAt !== "string") throw new Error("Acknowledgement was not confirmed.");
+      item.acknowledgedAt = result.acknowledgedAt;
+      const message = document.createElement("p");
+      message.textContent = "Alert acknowledged.";
+      button.replaceWith(message);
+      feedback.textContent = "Alert acknowledged. The case stays open for review.";
+      feedback.focus();
+    } catch (problem) {
+      if (!current()) return;
+      if ([401,403].includes(problem.status)) hideRestrictedData();
+      error.textContent = "The alert acknowledgement could not be confirmed. Refresh the inbox and try again.";
+      error.hidden = false;
+    } finally {
+      pending.delete(id);
+      if (current()) { button.disabled = false; updateCount(); }
+    }
+  });
   list.addEventListener("submit", event => {
     event.preventDefault();
     const form = event.target, status = event.submitter?.value;
@@ -177,15 +245,18 @@ export function mountSafetyInbox(panel, hasAccess) {
       form.elements.reply.focus();
       return;
     }
-    if (status !== "remove") { void save(form, status, reply); return; }
-    if (!item.canRemove || !localTarget(item.link).startsWith("/feed?")) return;
+    if (status !== "remove" && status !== "hold") { void save(form, status, reply); return; }
+    if ((status === "hold" ? !item.canHold : !item.canRemove) || !localTarget(item.link)) return;
     const initiator = event.submitter;
+    const holding = status === "hold";
     closeConfirmation = openModal({
-      title:"Remove reported content?",
-      bodyHtml:`<p>This will hide the reported content, send your final reply and close the request.${item.kind === "intimate-image" ? " Exact copies of a reported intimate image may be removed from other posts." : ""}</p>`,
+      title:holding ? "Hide this content while you review it?" : "Remove reported content?",
+      bodyHtml:holding ? "<p>Only use this after checking the reported content and confirming the urgent concern. You can restore it or remove it when the review is complete.</p>"
+        : `<p>This will hide the reported content, send your final reply and close the request.${item.kind === "intimate-image" ? " Exact copies of a reported intimate image may be removed from other posts." : ""}</p>`,
       returnFocus:() => current() ? form.isConnected ? alert.hidden ? initiator : alert : feedback : null,
       onClose:() => { closeConfirmation = null; },
-      buttons:[{label:"Cancel", class:"btn-teal"}, {label:"Remove content and close", class:"btn-danger", onClick:() => save(form, status, reply)}],
+      buttons:[{label:"Cancel", class:"btn-teal"}, {label:holding ? "Hide pending review" : "Remove content and close",
+        class:"btn-danger", onClick:() => save(form, status, reply)}],
     });
   });
   const cleanup = () => {

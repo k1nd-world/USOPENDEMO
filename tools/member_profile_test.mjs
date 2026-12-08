@@ -13,6 +13,7 @@ stub("../store.js?v=4.24.1.brand1", {
   profilePath:person => "/user/" + person.handle,
 });
 stub("../serverPlatform.js?v=4.24.1.brand1", {
+  getServerSession:() => ({ user:authenticated ? user : null }),
   createPersonalProfile:async (...args) => { if (saveProblem) throw saveProblem; creates.push(args); },
   savePersonalProfile:async data => { if (saveProblem) throw saveProblem; saves.push(data); await afterSave(data); },
 });
@@ -202,7 +203,10 @@ test("guest invitation and validation/sign-in route stay intact", () => {
   authenticated = false; const html = render();
   assert.match(html, /invitation lets.*join designated pilot conversations.*publisher invitation also lets you start new posts/s);
   assert.match(html, /href="\/sign-in\?account=personal"/);
-  assert.match(html, /name="invitation"[^>]*maxlength="32" required/);
+  assert.match(html, /name="invitation"[^>]*maxlength="64"[^>]*\{32\}[^>]* required aria-describedby="signup-invitation-help signup-invitation-error"/);
+  assert.match(html, /K1ND.WORLD host for a single-use profile code\. Matchday room passes are issued separately\./);
+  assert.ok(html.indexOf("data-signup-invitation-error") < html.indexOf('name="handle"'));
+  assert.ok(html.indexOf("Create my profile") < html.indexOf("Add a bio (optional)"));
   assert.match(html, /name="handle"[^>]*pattern="\[A-Za-z\]\[A-Za-z0-9\]\{2,23\}"/);
   assert.match(html, /name="password"[^>]*minlength="12" maxlength="128" required/);
   assert.match(html, /<input(?=[^>]*type="file")(?=[^>]*\brequired\b)[^>]*data-signup-photo-file[^>]*>/);
@@ -312,6 +316,62 @@ test("a failed signup request leaves the prepared photo and details ready to ret
   await form.fire("submit");
   assert.equal(photoPreparations.length, 1);
   assert.equal(creates.length, 1);
+  assert.equal(creates[0][4], prepared);
+});
+
+test("invitation rejection focuses its field while retaining the prepared photo and profile details", async () => {
+  const { form, details } = signupForm();
+  const invitation = form.elements.invitation;
+  const error = form.querySelector("[data-signup-invitation-error]");
+  invitation.value = "";
+  await invitation.fire("invalid");
+  assert.match(error.textContent, /enter the profile invitation code from your host/i);
+  invitation.value = "short";
+  await invitation.fire("invalid");
+  assert.match(error.textContent, /full 32-character code/i);
+  invitation.value = details.invitation;
+  await invitation.fire("input");
+  await chooseSignupPhoto(form, new File(["source"], "photo.png", { type:"image/png" }));
+  const preview = form.querySelector("[data-signup-photo-preview]");
+  const originalPreview = preview.src;
+  saveProblem = Object.assign(new Error("Rejected invitation"), { code:"signup_invitation", status:403 });
+  await form.fire("submit");
+  assert.match(error.textContent, /ask your host for a new one/i);
+  assert.equal(error.hidden, false);
+  assert.equal(form.error.hidden, true);
+  assert.equal(invitation.attrs.get("aria-invalid"), "true");
+  assert.equal(document.activeElement, invitation);
+  assert.equal(preview.src, originalPreview);
+  for (const [name, value] of Object.entries(details)) assert.equal(form.elements[name].value, value);
+  invitation.value = "  replaced-fictional-invitation-01  ";
+  await invitation.fire("input");
+  assert.equal(error.hidden, true);
+  assert.equal(invitation.attrs.has("aria-invalid"), false);
+  saveProblem = null;
+  await form.fire("submit");
+  assert.equal(creates[0][0], "replaced-fictional-invitation-01");
+  assert.equal(photoPreparations.length, 1);
+});
+
+test("an iPhone photo awaiting a valid invitation can be prepared on retry without choosing it again", async () => {
+  const { form } = signupForm();
+  const invitation = form.elements.invitation;
+  const file = new File(["source"], "phone.heic", { type:"image/heic" });
+  const prepared = new File(["prepared"], "phone.jpg", { type:"image/jpeg" });
+  preparePhoto = async (_file, _signal, options) => {
+    if (options.invitation === "FICTIONAL-CODE") throw Object.assign(new Error("Rejected invitation"), { code:"signup_invitation" });
+    return prepared;
+  };
+  await chooseSignupPhoto(form, file);
+  assert.equal(document.activeElement, invitation);
+  assert.equal(form.querySelector("[data-signup-photo-file]").files[0], file);
+  assert.match(form.querySelector("[data-signup-photo-status]").textContent, /stays selected/i);
+  assert.equal(form.querySelector("[data-signup-photo-error]").hidden, true);
+  invitation.value = "replaced-fictional-invitation-01";
+  await invitation.fire("input");
+  await form.fire("submit");
+  assert.equal(photoPreparations.length, 2);
+  assert.equal(photoPreparations[1].file, file);
   assert.equal(creates[0][4], prepared);
 });
 

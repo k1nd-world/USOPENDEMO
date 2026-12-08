@@ -182,6 +182,37 @@ class SafetyIntakeHTTPTest(unittest.TestCase):
         self.assertEqual(tracked["request"]["status"], "reviewing")
         self.assertEqual(self.visible(), (posts_before, comments_before))
 
+    def test_urgent_staff_hold_and_restore_alert_the_owner_and_author_without_exposing_reporter(self):
+        self.app["SAFETY_INTAKE"].owner_id = "u_trusted"
+        with self.app["PLATFORM"].connect() as db:
+            author_id = db.execute("SELECT author_id FROM platform_posts WHERE content_id='p1'").fetchone()[0]
+            db.execute("UPDATE platform_users SET profile_json=json_set(profile_json,'$.personalProfile',1) WHERE user_id IN (?,?)",
+                       ("u_trusted", author_id))
+        report = self.report(kind="immediate-safety")
+        self.assertEqual(self.public_post("submit", report)[0], 201)
+        self.assertIn("p1", self.visible()[0], "a report alone never hides the post for the public")
+        self.assertEqual(self.public_post("submit", report)[0], 200)
+        case = self.queued_case(report)
+        self.assertTrue(case["canHold"])
+        self.assertEqual(self.guest.call("/api/safety/ack", {"id": case["id"]})[0], 401)
+        status, ack = self.staff.call("/api/safety/ack", {"id": case["id"]})
+        self.assertEqual(status, 200, ack)
+        self.assertEqual(self.staff.call("/api/safety/ack", {"id": case["id"]}), (status, ack))
+        self.assertEqual(self.queued_case(report)["acknowledgedAt"], ack["acknowledgedAt"])
+        self.assertEqual(self.queued_case(report)["status"], "received")
+        with self.app["PLATFORM"].connect() as db:
+            notices = db.execute("SELECT kind,case_id FROM member_notifications WHERE recipient_id='u_trusted'").fetchall()
+        self.assertEqual([tuple(row) for row in notices], [("safety_reported", case["id"])])
+        self.assertEqual(self.resolve(case, "hold")[0], 200)
+        self.assertNotIn("p1", self.visible()[0])
+        self.assertTrue(self.queued_case(report)["held"])
+        self.assertIn("p1", self.guest.call("/api/feed/removals?post=p1")[1]["postIds"])
+        self.assertEqual(self.resolve(case, "restore", "We reviewed and restored the fictional post.")[0], 200)
+        self.assertIn("p1", self.visible()[0])
+        notifications = self.app["NOTIFICATIONS"].list_for_member(author_id)["notifications"]
+        self.assertEqual([n["kind"] for n in notifications[:2]], ["safety_restored", "safety_held"])
+        self.assertTrue(all(report["contact"] not in str(notice) for notice in notifications))
+
     def test_staff_removal_requires_an_exact_link_and_hides_only_its_target(self):
         posts_before, comments_before = self.visible()
         self.assertTrue({"p1", "p2"}.issubset(posts_before))

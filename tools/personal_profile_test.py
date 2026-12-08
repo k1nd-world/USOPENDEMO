@@ -186,7 +186,8 @@ class PersonalProfileTest(unittest.TestCase):
         fields = {"displayName":"Fictional Visitor","bio":""}
         payload = {"handle":"Quickserve", "password":PASSWORD, "profile":fields,
                    "invitation":expired, "avatar":signup_photo()}
-        self.assertEqual(form.call("/api/profile/create", payload)[0], 403)
+        status, problem = form.call("/api/profile/create", payload)
+        self.assertEqual((status, problem.get("code")), (403, "signup_invitation"))
         payload["invitation"] = current
         def redeem(handle):
             return InviteForm(self.base).call("/api/profile/create", {**payload, "handle":handle})
@@ -197,7 +198,8 @@ class PersonalProfileTest(unittest.TestCase):
         added = next(data["user"] for status, data in results if status == 201)
         self.assertEqual(added["bio"], "")
         self.assertEqual(Client(self.base).login(added["id"], PASSWORD)[1]["user"], added)
-        self.assertEqual(redeem("Quickservethree")[0], 403)
+        status, problem = redeem("Quickservethree")
+        self.assertEqual((status, problem.get("code")), (403, "signup_invitation"))
         reserved = issue(database)
         self.assertEqual(form.call("/api/profile/create", {**payload, "invitation":reserved, "handle":added["handle"]})[0], 400)
         self.assertEqual(form.call("/api/profile/create", {**payload, "invitation":reserved, "handle":"Freecourt"})[0], 201)

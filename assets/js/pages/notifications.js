@@ -38,10 +38,16 @@ function attachClose(section) {
 function renderItem(item) {
   const label = Object.hasOwn(MESSAGE, item.kind) ? MESSAGE[item.kind] : "joined a conversation";
   const decision = Object.hasOwn(DECISIONS,item.kind) ? DECISIONS[item.kind] : null;
-  const href = decision ? (decision.type === item.caseType && privateCaseHref(decision.type,item.caseId)) : conversationHref(item.postId, {replyId:item.replyId});
+  const kind = ["post","comment","reply","reaction"].includes(item.contentKind) ? item.contentKind : "contribution";
+  const safetyMessages = {safety_reported:"New safety report or complaint. Open Owner controls.",
+    safety_held:`Your ${kind} is temporarily hidden while the safety team reviews it.`,
+    safety_restored:`The safety team finished its review and restored your ${kind}.`,
+    safety_removed:`The safety team reviewed and removed your ${kind}.`};
+  const safetyNotice = item.caseType === "safety" && Object.hasOwn(safetyMessages, item.kind);
+  const href = safetyNotice ? (item.kind === "safety_reported" ? "/owner?safety=" + encodeURIComponent(item.caseId) : "/safety#moderation-actions")
+    : decision ? (decision.type === item.caseType && privateCaseHref(decision.type,item.caseId)) : conversationHref(item.postId, {replyId:item.replyId});
   if (!href) return "";
-  const kind = ["post","comment","reply"].includes(item.contentKind) ? item.contentKind : "contribution";
-  const message = decision ? `${escapeHtml(decision.message(kind))} <span class="text-link">View ${decision.type === "appeal" ? "appeal " : ""}decision</span>`
+  const message = safetyNotice ? escapeHtml(safetyMessages[item.kind]) : decision ? `${escapeHtml(decision.message(kind))} <span class="text-link">View ${decision.type === "appeal" ? "appeal " : ""}decision</span>`
     : `<b>${escapeHtml(item.actorName)}</b> ${label}.`;
   const date = new Date(item.createdAt);
   const time = item.createdAt && Number.isFinite(date.getTime()) ? timeAgo(item.createdAt) : "";

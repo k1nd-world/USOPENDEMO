@@ -45,10 +45,11 @@ def init_notifications(db):
             post_id TEXT REFERENCES platform_posts(content_id),
             comment_id TEXT REFERENCES platform_comments(content_id),
             kind TEXT NOT NULL CHECK (kind IN ('mention','comment','reply',
-                'submission_approved','submission_declined','appeal_upheld','appeal_overturned','appeal_corrected')),
-            case_type TEXT CHECK (case_type IN ('submission','appeal')),
+                'submission_approved','submission_declined','appeal_upheld','appeal_overturned','appeal_corrected',
+                'safety_reported','safety_held','safety_restored','safety_removed')),
+            case_type TEXT CHECK (case_type IN ('submission','appeal','safety')),
             case_id TEXT,
-            content_kind TEXT CHECK (content_kind IN ('post','comment','reply')),
+            content_kind TEXT CHECK (content_kind IN ('post','comment','reply','reaction')),
             created_at TEXT NOT NULL,
             read_at TEXT,
             CHECK ((case_type IS NULL AND case_id IS NULL AND post_id IS NOT NULL
@@ -56,7 +57,9 @@ def init_notifications(db):
                 OR (case_type IS NOT NULL AND case_type='submission' AND case_id IS NOT NULL AND post_id IS NULL AND comment_id IS NULL
                     AND content_kind IS NOT NULL AND kind IN ('submission_approved','submission_declined'))
                 OR (case_type IS NOT NULL AND case_type='appeal' AND case_id IS NOT NULL AND post_id IS NULL AND comment_id IS NULL
-                    AND kind IN ('appeal_upheld','appeal_overturned','appeal_corrected')))
+                    AND kind IN ('appeal_upheld','appeal_overturned','appeal_corrected'))
+                OR (case_type IS NOT NULL AND case_type='safety' AND case_id IS NOT NULL AND post_id IS NULL AND comment_id IS NULL
+                    AND kind IN ('safety_reported','safety_held','safety_restored','safety_removed')))
         )""")
 
     # A savepoint also works when initialization is inside another transaction.
@@ -70,13 +73,14 @@ def init_notifications(db):
         columns = {row[1] for row in db.execute("PRAGMA table_info(member_notifications)")}
         if not columns:
             create_table("member_notifications")
-        elif "case_type" not in columns:
+        elif "safety_reported" not in db.execute("SELECT sql FROM sqlite_master WHERE name='member_notifications'").fetchone()[0]:
             sequence = db.execute("SELECT seq FROM sqlite_sequence WHERE name='member_notifications'").fetchone()
             high_water = sequence[0] if sequence else 0
             create_table("member_notifications_upgrade")
-            db.execute("""INSERT INTO member_notifications_upgrade
-                (notification_id,recipient_id,actor_id,post_id,comment_id,kind,created_at,read_at)
-                SELECT notification_id,recipient_id,actor_id,post_id,comment_id,kind,created_at,read_at FROM member_notifications""")
+            copy_columns = "notification_id,recipient_id,actor_id,post_id,comment_id,kind,created_at,read_at"
+            if "case_type" in columns:
+                copy_columns += ",case_type,case_id,content_kind"
+            db.execute(f"INSERT INTO member_notifications_upgrade ({copy_columns}) SELECT {copy_columns} FROM member_notifications")
             db.execute("DROP TABLE member_notifications")
             db.execute("ALTER TABLE member_notifications_upgrade RENAME TO member_notifications")
             updated = db.execute("UPDATE sqlite_sequence SET seq=MAX(seq,?) WHERE name='member_notifications'", (high_water,))
@@ -101,7 +105,8 @@ def init_notifications(db):
 
 def record_decision_notification(db, recipient_id, actor_id, case_type, case_id, outcome, *, content_kind=None, created_at=None):
     """Write a minimal alert inside the caller's authoritative resolution transaction."""
-    allowed = {"submission": {"approved", "declined"}, "appeal": {"upheld", "overturned", "corrected"}}
+    allowed = {"submission": {"approved", "declined"}, "appeal": {"upheld", "overturned", "corrected"},
+               "safety": {"reported", "held", "restored", "removed"}}
     if case_type not in allowed or outcome not in allowed[case_type] or not isinstance(case_id, str) or not case_id:
         raise ValueError("Choose a valid private decision notification.")
     if case_type == "submission" and content_kind not in {"post", "comment", "reply"}:
@@ -210,6 +215,10 @@ class MemberNotifications:
     def _item(row):
         item = {"id": row["notification_id"], "kind": row["kind"], "createdAt": row["created_at"], "readAt": row["read_at"]}
         if row["case_type"]:
+            if row["case_type"] == "safety":
+                link = "/owner?" + urlencode({"safety": row["case_id"]}) if row["kind"] == "safety_reported" else "/safety#moderation-actions"
+                return {**item, "actorName": "Safety team", "caseType": "safety", "caseId": row["case_id"],
+                        "contentKind": row["content_kind"], "url": link}
             page = "submissions" if row["case_type"] == "submission" else "appeals"
             return {**item, "actorName": "Moderation team", "caseType": row["case_type"], "caseId": row["case_id"],
                     "contentKind": row["content_kind"], "url": "/" + page + "?" + urlencode({"case": row["case_id"]})}

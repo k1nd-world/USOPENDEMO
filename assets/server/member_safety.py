@@ -13,6 +13,7 @@ CORRECTED_CATEGORIES = {"context_error", "quotation_or_report", "language_ambigu
 class MemberSafetyStore:
     def __init__(self, platform, evidence):
         self.platform, self.evidence, self.lock = platform, evidence, evidence.lock
+        self.safety_intake = None
         with self.lock, platform.connect() as db:
             db.executescript("""
                 CREATE TABLE IF NOT EXISTS appeal_author_reasons (
@@ -196,6 +197,9 @@ class MemberSafetyStore:
             identifier, created = "report_" + uuid.uuid4().hex, now_iso()
             db.execute("""INSERT INTO member_reports(report_id,reporter_id,target_type,target_id,reason,status,created_at)
                 VALUES (?,?,?,?,?,'open',?)""", (identifier, owner, kind, target, reason, created))
+            if self.safety_intake:
+                self.safety_intake.record_member_report(db, identifier, owner, reason, row["post_id"] if kind == "comment" else target,
+                                                      target if kind == "comment" else None)
             report = db.execute("SELECT * FROM member_reports WHERE report_id=?", (identifier,)).fetchone()
             return {"report": self._report(report), "alreadyReported": False}
 
@@ -208,6 +212,9 @@ class MemberSafetyStore:
                 content = db.execute("SELECT * FROM " + table + " WHERE content_id=?", (row["target_id"],)).fetchone()
                 item = self._report(row)
                 item["content"] = dict(content) if content else None
+                if self.safety_intake:
+                    item["linkedSafetyCase"] = bool(db.execute("SELECT 1 FROM safety_intake_member_reports WHERE report_id=?",
+                                                              (row["report_id"],)).fetchone())
                 item["url"] = ("/feed?post=" + (content["content_id"] if row["target_type"] == "post" else content["post_id"]) +
                     ("&reply=" + content["content_id"] if row["target_type"] == "comment" else "")) if content else None
                 result.append(item)
@@ -230,6 +237,9 @@ class MemberSafetyStore:
                 if (row["status"], row["resolution_reason"]) == (status, reason):
                     return {"report": self._report(row), "idempotent": True}
                 raise ValueError("This report already has a decision. Refresh the inbox.")
-            db.execute("UPDATE member_reports SET status=?,resolved_at=?,resolved_by=?,resolution_reason=? WHERE report_id=?", (status, now_iso(), admin["id"], reason, row["report_id"]))
+            now = now_iso()
+            if self.safety_intake:
+                self.safety_intake.finish_member_report(db, row["report_id"], admin["id"], reason, now)
+            db.execute("UPDATE member_reports SET status=?,resolved_at=?,resolved_by=?,resolution_reason=? WHERE report_id=?", (status, now, admin["id"], reason, row["report_id"]))
             row = db.execute("SELECT * FROM member_reports WHERE report_id=?", (row["report_id"],)).fetchone()
             return {"report": self._report(row), "idempotent": False}

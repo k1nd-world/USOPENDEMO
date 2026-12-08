@@ -68,9 +68,14 @@ def _public_profile(row):
     return profile
 
 
+class InvalidProfileInvitation(PermissionError):
+    def __init__(self):
+        super().__init__("The invitation is invalid, expired or already used.")
+
+
 def _profile_invite_hash(invitation):
     if not isinstance(invitation, str) or not re.fullmatch(r"[A-Za-z0-9_-]{32}", invitation):
-        raise PermissionError("The invitation is invalid, expired or already used.")
+        raise InvalidProfileInvitation()
     return hashlib.sha256(invitation.encode("ascii")).hexdigest()
 
 
@@ -295,7 +300,7 @@ class PlatformStore:
         with self.lock, self.connect() as db:
             if not db.execute("""SELECT 1 FROM profile_invitations
                     WHERE token_hash=? AND used_at IS NULL AND expires_at>?""", (invite_hash, now_iso())).fetchone():
-                raise PermissionError("The invitation is invalid, expired or already used.")
+                raise InvalidProfileInvitation()
 
     def create_personal_profile(self, invitation, handle, password, fields, classify, *, avatar_jpeg, previous_session=None):
         invite_hash = _profile_invite_hash(invitation)
@@ -319,11 +324,11 @@ class PlatformStore:
             invite = db.execute("SELECT account_type FROM profile_invitations WHERE token_hash=? AND used_at IS NULL AND expires_at>?",
                                 (invite_hash, now_iso())).fetchone()
             if not invite:
-                raise PermissionError("The invitation is invalid, expired or already used.")
+                raise InvalidProfileInvitation()
             redeemed = db.execute("""UPDATE profile_invitations SET used_at=?
                 WHERE token_hash=? AND used_at IS NULL AND expires_at>?""", (now_iso(), invite_hash, now_iso()))
             if redeemed.rowcount != 1:
-                raise PermissionError("The invitation is invalid, expired or already used.")
+                raise InvalidProfileInvitation()
             if db.execute("SELECT 1 FROM platform_users WHERE lower(json_extract(profile_json,'$.handle'))=?", (handle,)).fetchone():
                 raise ValueError("That handle is already in use.")
             if previous_session:

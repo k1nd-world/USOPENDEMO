@@ -2,6 +2,7 @@ import { commitSocialSnapshot, getLegacySocialPreferences, hydrateServerIdentity
 import { clearMemberSafetyCache, replaceMemberReportCache } from "./lib/memberSafety.js";
 import { setStaffAccessConfig } from "./lib/staffAccess.js";
 import { setOwnerAccess } from "./lib/ownerAccess.js";
+import { setSafetyVisibility } from "./lib/safetyVisibility.js";
 
 let session = { authenticated:false, user:null, csrfToken:null, expiresAt:null };
 
@@ -47,6 +48,7 @@ export async function bootstrapServerPlatform() {
   session = payload.session || session;
   setOwnerAccess(payload.ownerAccess, session.user);
   replaceMemberReportCache(session.user?.id, payload.myReports);
+  setSafetyVisibility(session.user?.id, payload.myReports, payload.mySafetyHidden);
   hydrateServerPlatform(payload);
   hydrateServerIdentity(session.authenticated ? session.user : null);
   if (session.authenticated && payload.social) await restoreDeviceSocialPreferences();
@@ -84,6 +86,7 @@ async function acceptSession(payload) {
   session = { authenticated:true, user:payload.user, csrfToken:payload.csrfToken, expiresAt:payload.expiresAt };
   setOwnerAccess(payload.ownerAccess, payload.user);
   replaceMemberReportCache(payload.user.id, payload.myReports);
+  setSafetyVisibility(payload.user.id, payload.myReports, payload.mySafetyHidden);
   hydrateServerIdentity(payload.user, payload.social);
   if (payload.social) await restoreDeviceSocialPreferences();
   return payload;
@@ -117,6 +120,7 @@ function clearClientSession(social = null) {
   session = { authenticated:false, user:null, csrfToken:null, expiresAt:null };
   setOwnerAccess(null, null);
   clearMemberSafetyCache();
+  setSafetyVisibility(null);
   hydrateServerIdentity(null, social);
 }
 

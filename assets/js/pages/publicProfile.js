@@ -9,6 +9,7 @@ import { authorBadges, heartIcon, commentIcon } from "../lib/ui.js";
 import { navigate } from "../lib/router.js";
 import { isPublicExperience } from "../lib/publicExperience.js?v=4.24.1.brand1";
 import { conversationHref, visibleConversationComments } from "../lib/conversation.js";
+import { isSafetyHiddenPost } from "../lib/safetyVisibility.js";
 import { conversationShareButton, conversationShareStatusHtml, shareConversation } from "../lib/conversationShare.js";
 import { postDateHtml, profileSocialSignIn, showSocialError } from "../lib/socialPresentation.js";
 import { renderMentions } from "../lib/mentions.js";
@@ -59,7 +60,7 @@ export function renderPublicProfile(outlet, params = {}) {
   }
 
   const posts = state.posts
-    .filter((post) => post.authorId === profile.id && post.moderationStatus !== "removed")
+    .filter((post) => post.authorId === profile.id && post.moderationStatus !== "removed" && !isSafetyHiddenPost(post.id))
     .sort((a, b) => new Date(b.sampleDisplayAt || b.createdAt) - new Date(a.sampleDisplayAt || a.createdAt));
   const publicComments = state.posts.flatMap(post => visibleConversationComments(state, post.id));
   const replies = publicComments
@@ -195,7 +196,7 @@ function renderAbout(profile, state, publicMode) {
     <div class="info-card">
       <div class="card-eyebrow">Community activity</div>
       <div class="metric-grid compact-metrics">
-        <div class="metric accent"><b>${state.posts.filter((post) => post.authorId === profile.id && post.moderationStatus !== "removed").length}</b><span>Posts</span></div>
+        <div class="metric accent"><b>${state.posts.filter((post) => post.authorId === profile.id && post.moderationStatus !== "removed" && !isSafetyHiddenPost(post.id)).length}</b><span>Posts</span></div>
         <div class="metric"><b>${authoredComments}</b><span>Replies</span></div>
         <div class="metric accent"><b>${likesReceived}</b><span>Likes received</span></div>
         <div class="metric"><b>${publicMode ? fmtCount(getFollowerCount(profile.id)) : profile.trustScore || 0}</b><span>${publicMode ? "Followers" : "Trust score"}</span></div>

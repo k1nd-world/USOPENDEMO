@@ -35,10 +35,10 @@ test("new guests receive concise browsing and pilot invitation guidance", () => 
   const html=welcome.feedWelcomeHtml();
   assert.match(html,/Welcome to K1ND.WORLD/);
   assert.match(html,/Read as a guest/);
-  assert.match(html,/invitation unlocks likes, follows and pilot comments/);
+  assert.match(html,/Use a profile invitation<\/a> to join in/);
   assert.equal((html.match(/<p>/g) || []).length, 1);
   assert.match(html,/data-link href="\/profile">Use a profile invitation/);
-  assert.match(html,/aria-label="Dismiss welcome">Dismiss/);
+  assert.match(html,/aria-label="Dismiss welcome"/);
   assert.equal(localWrites,0,"rendering does not implicitly dismiss the welcome");
 });
 

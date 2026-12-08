@@ -25,9 +25,9 @@ function rememberDismissal() {
 export function feedWelcomeHtml({ signedIn = false, readingConversation = false } = {}) {
   if (signedIn || readingConversation || dismissed()) return "";
   return `<section class="feed-first-visit" data-feed-welcome aria-labelledby="feed-welcome-title">
-    <div class="feed-first-visit-heading"><h2 id="feed-welcome-title">Welcome to K1ND.WORLD</h2>
-      <button type="button" class="btn btn-quiet btn-sm" data-feed-welcome-dismiss aria-label="Dismiss welcome">Dismiss</button></div>
-    <p>Read as a guest. An invitation unlocks likes, follows and pilot comments. <a class="text-link" data-link href="/profile">Use a profile invitation</a></p>
+    <h2 id="feed-welcome-title" class="visually-hidden">Welcome to K1ND.WORLD</h2>
+    <p>Read as a guest. <a class="text-link" data-link href="/profile">Use a profile invitation</a> to join in.</p>
+    <button type="button" class="btn btn-quiet btn-sm" data-feed-welcome-dismiss aria-label="Dismiss welcome"><span aria-hidden="true">×</span></button>
   </section>`;
 }
 

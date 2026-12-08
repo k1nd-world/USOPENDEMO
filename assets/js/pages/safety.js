@@ -1,11 +1,13 @@
 import { serverRequest } from "../serverPlatform.js?v=4.24.1.brand1";
 import { conversationHref, safeConversationId } from "../lib/conversation.js";
 import { escapeHtml } from "../lib/util.js";
+import { hideReportedLink } from "../lib/safetyVisibility.js";
 
 const TYPES = {
   "community-standards":"Content that breaks the community standards",
   illegal:"Content that may be illegal",
   "child-safety":"Content that could harm a child",
+  "immediate-safety":"An immediate threat or safety concern",
   "intimate-image":"An intimate image shared without consent",
   complaint:"A complaint about K1ND.WORLD’s safety decisions or process",
   "intimate-complaint":"A complaint about an intimate image report",
@@ -23,6 +25,8 @@ function request(path, body) {
 function prefilledLink() {
   const params = new URLSearchParams(window.location.search);
   const post = params.get("post"), reply = params.get("reply"), profile = params.get("profile");
+  const reaction = params.get("reaction");
+  if (reaction && /^arena_msg_[0-9a-f]{32}$/.test(reaction)) return "/arena?reaction=" + reaction;
   if (safeConversationId(post)) return conversationHref(post, {replyId:reply});
   if (safeConversationId(profile)) return "/user/" + encodeURIComponent(profile);
   if (params.get("from") === "matchday") return "/arena";
@@ -66,7 +70,7 @@ export function renderSafety(outlet) {
         <div><button type="submit" class="btn btn-teal">Send to the safety team</button></div>
       </form>
       <div class="safety-receipt" data-safety-receipt tabindex="-1" hidden>
-        <h3>Request received</h3><p>Save your private reference to check for an outcome. The team may ask for more information, take action, or explain why it closed the request.</p>
+        <h3>Request received</h3><p data-safety-content-hidden hidden></p><p>Save your private reference to check for an outcome. The team may ask for more information, take action, or explain why it closed the request.</p>
         <label class="field"><span>Private reference</span><input readonly data-safety-reference></label>
         <button type="button" class="btn btn-ghost" data-safety-copy>Copy reference</button>
         <p role="status" data-safety-copied></p>
@@ -80,6 +84,11 @@ export function renderSafety(outlet) {
       </form>
       <p data-safety-status-result role="status"></p>
       <p data-safety-status-message></p>
+    </section>
+    <section class="info-card" id="moderation-actions" aria-labelledby="moderation-actions-title">
+      <h2 id="moderation-actions-title" tabindex="-1">If your content was hidden</h2>
+      <p>The safety team may temporarily hide content during an urgent review. If you disagree with a decision, use the complaints option and tell us what you want the team to reconsider.</p>
+      <a href="#safety-form-title">Make a complaint</a>
     </section>
     <p class="safety-emergency">If someone is in immediate danger in the UK, call 999.</p>
   </div>`;
@@ -114,7 +123,14 @@ export function renderSafety(outlet) {
       const reference = previousPayload?.key === key ? previousPayload.reference : crypto.randomUUID();
       previousPayload = {key, reference};
       const result = await request("/api/safety/submit", {...body, reference});
-      if (!result?.request || !form.isConnected) return;
+      if (!result?.request) return;
+      const hidden = !body.kind.includes("complaint") && hideReportedLink(body.link);
+      if (!form.isConnected) return;
+      if (hidden) {
+        const note = receipt.querySelector("[data-safety-content-hidden]");
+        note.textContent = "We hid the reported content from your view. The safety team will review it.";
+        note.hidden = false;
+      }
       form.reset();
       form.hidden = true;
       receipt.hidden = false;
@@ -145,4 +161,7 @@ export function renderSafety(outlet) {
       if (statusForm.isConnected) result.textContent = problem.status ? problem.message : "We couldn’t check your request. Try again.";
     } finally { button.disabled = false; }
   });
+  if (window.location.hash === "#moderation-actions") {
+    requestAnimationFrame(() => outlet.querySelector("#moderation-actions-title")?.focus());
+  }
 }

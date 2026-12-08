@@ -1,6 +1,7 @@
 """Check private upload, exact-version review and public display in disposable data."""
 
 import io
+import json
 import os
 from pathlib import Path
 import runpy
@@ -198,8 +199,8 @@ class ProfileAvatarHTTPTest(unittest.TestCase):
         heic = fixture_photo("blue", (1100, 700), image_format="HEIF")
         prepare = PHOTO + "/prepare-heic"
         self.assertEqual(self.request_binary(self.guest, prepare, heic, mime="image/heic")[0], 401)
-        self.assertEqual(self.request_binary(self.guest, prepare, heic, mime="image/heic",
-                                             invitation="invalid")[0], 403)
+        status, _, problem = self.request_binary(self.guest, prepare, heic, mime="image/heic", invitation="invalid")
+        self.assertEqual((status, json.loads(problem)["code"]), (403, "signup_invitation"))
         status, headers, jpeg = self.request_binary(self.guest, prepare, heic, mime="image/heic", invitation=code)
         self.assertEqual((status, headers.get_content_type()), (200, "image/jpeg"))
         self.assertFalse(self.guest.call("/api/auth/session")[1]["authenticated"])

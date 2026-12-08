@@ -8,6 +8,8 @@ import tempfile
 import threading
 import unittest
 from unittest.mock import patch
+from urllib.request import Request
+from uuid import uuid4
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT/'assets'/'server'))
@@ -29,7 +31,8 @@ class MatchdayPrivacyTest(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory(); self.addCleanup(self.temp.cleanup)
         env = patch.dict(os.environ,{'K1ND_DATA_DIR':self.temp.name}); env.start(); self.addCleanup(env.stop)
         self.arena = LiveAudienceArena(EvidenceStore(ROOT),FictionalSafety())
-        self.sender = self.arena.join({'displayName':'Fictional Sender','roomCode':ARENA_CODE})['session']
+        self.sender = self.arena.join({'displayName':'Fictional Sender','roomCode':ARENA_CODE},
+                                      member_id="fictional_member")['session']
         self.reader = self.arena.join({'displayName':'Fictional Reader','roomCode':ARENA_CODE})['session']
 
     def record(self,session,text):
@@ -102,6 +105,49 @@ class MatchdayPrivacyTest(unittest.TestCase):
         self.assertIn(identifier,[row['messageId'] for row in result['arena']['ownActivity']])
         self.assertNotIn(identifier,json.dumps(self.snapshot(self.reader)))
 
+    def test_exact_reaction_hold_restore_and_remove_keep_response_private(self):
+        target = self.record(self.sender, "A precise fictional analysis of the second serve.")
+        private = self.record(self.sender, "A fictional review fixture about my reaction.")
+        neighbour = self.record(self.reader, "Another attendee's sporting reaction.")
+        reaction = target["messageId"]
+        before = self.snapshot(self.reader)
+        with self.arena.lock, self.arena.connect() as db:
+            self.assertEqual(self.arena.safety_reaction(db, reaction), {
+                "reactionId": reaction, "arenaId": ARENA_ID, "participantId": self.sender["participantId"],
+                "memberId": "fictional_member", "displayName": self.sender["displayName"],
+                "preview": target["safePreview"], "visibility": "visible",
+            })
+            self.assertIsNone(self.arena.safety_reaction(db, private["messageId"]))
+            self.assertIsNone(self.arena.safety_reaction(db, "fictional target"))
+            revision = self.arena.set_safety_reaction_visibility(db, reaction, "held")
+            self.assertIsNone(self.arena.set_safety_reaction_visibility(db, reaction, "held"))
+        self.arena.notify_safety_revision(revision)
+        self.assertEqual(self.arena.wait_for_revision(before["revision"], timeout=0), revision)
+        attendee = self.snapshot(self.reader)
+        self.assertEqual([row["messageId"] for row in attendee["roomStream"]], [neighbour["messageId"]])
+        self.assertEqual(attendee["reactionSafetyNotices"], [])
+        self.assertNotIn(target["safePreview"], json.dumps(self.arena.summary("athlete")))
+        self.assertNotIn(target["safePreview"], json.dumps(self.arena.summary("presenter")))
+        self.assertNotIn(target["safePreview"], json.dumps(self.snapshot(self.sender)))
+        notice = self.snapshot(self.sender)["reactionSafetyNotices"][0]
+        self.assertEqual((notice["reactionId"], notice["state"]), (reaction, "held"))
+        self.assertIsNone(self.arena.summary("fan", self.reader["participantId"], reaction_id=reaction)["focusedReaction"])
+        with self.arena.lock, self.arena.connect() as db:
+            self.assertEqual(self.arena.safety_reaction(db, reaction)["preview"], target["safePreview"])
+            revision = self.arena.set_safety_reaction_visibility(db, reaction, "visible")
+        self.arena.notify_safety_revision(revision)
+        self.assertEqual(self.arena.summary("fan", self.reader["participantId"],
+                                          reaction_id=reaction)["focusedReaction"]["messageId"], reaction)
+        self.assertEqual(self.snapshot(self.sender)["reactionSafetyNotices"][0]["state"], "visible")
+        self.assertIsNone(self.arena.summary("fan", arena_id=ARENA_ID, reaction_id=reaction)["focusedReaction"])
+        with self.arena.lock, self.arena.connect() as db:
+            revision = self.arena.set_safety_reaction_visibility(db, reaction, "removed")
+            with self.assertRaisesRegex(ValueError, "already been removed"):
+                self.arena.set_safety_reaction_visibility(db, reaction, "visible")
+        self.arena.notify_safety_revision(revision)
+        self.assertEqual(self.snapshot(self.sender)["reactionSafetyNotices"][0]["state"], "removed")
+        self.assertEqual([row["messageId"] for row in self.snapshot(self.reader)["roomStream"]], [neighbour["messageId"]])
+
 
 class MatchdayPrivacyHttpTest(unittest.TestCase):
     @classmethod
@@ -149,6 +195,47 @@ class MatchdayPrivacyHttpTest(unittest.TestCase):
         self.assertIn(identifier,json.dumps(own_event)); self.assertNotIn(identifier,json.dumps(other_event))
         self.assertEqual(own_event['revision'],other_event['revision'])
         self.assertEqual(own_event['counters'],other_event['counters'])
+
+    def test_http_guest_report_waits_for_staff_hold_and_can_restore_exact_reaction(self):
+        sender, reader, outsider, guest, staff = (Client(self.base) for _ in range(5))
+        self.assertEqual(sender.arena_join("Fictional Second Sender")[0], 201)
+        self.assertEqual(reader.arena_join("Fictional Second Reader")[0], 201)
+        self.assertEqual(outsider.arena_join("Fictional Separate Court", "K1ND24")[0], 201)
+        self.assertEqual(staff.login("u_admin", "fictional moderator fixture password")[0], 200)
+        text = "The fictional serve went wide at break point."
+        status, sent = sender.call("/api/audience-arena/message", {"text": text}, arena=True)
+        self.assertEqual(status, 201, sent)
+        reaction = sent["fanDecision"]["messageId"]
+        focus_url = "/api/audience-arena/summary?view=fan&reaction=" + reaction
+        self.assertEqual(reader.call(focus_url)[1]["arena"]["focusedReaction"]["messageId"], reaction)
+        self.assertIsNone(outsider.call(focus_url)[1]["arena"]["focusedReaction"])
+        self.assertEqual(guest.call(focus_url)[0], 401)
+
+        link = "/arena?reaction=" + reaction
+        request = Request(self.base + "/api/safety/submit", json.dumps({
+            "reference": str(uuid4()), "kind": "immediate-safety", "link": link,
+            "details": "A fictional urgent report for testing the room's safety procedures.",
+        }).encode(), {"Content-Type": "application/json", "X-K1ND-Safety-Form": "public"})
+        with guest.opener.open(request, timeout=5) as response:
+            self.assertEqual(response.status, 201)
+        self.assertIn(reaction, [item["messageId"] for item in self.first_event(reader)["roomStream"]])
+        inbox = staff.call("/api/safety/inbox")[1]["rows"]
+        case = next(item for item in inbox if item["link"] == link)
+        self.assertEqual(case["target"]["preview"], text)
+        self.assertTrue(case["canHold"])
+        held = {"id": case["id"], "status": "hold", "reply": "We have placed this reaction under review."}
+        self.assertEqual(guest.call("/api/safety/resolve", held)[0], 401)
+        self.assertEqual(staff.call("/api/safety/resolve", held)[0], 200)
+        reading = self.first_event(reader)
+        self.assertNotIn(reaction, json.dumps(reading["roomStream"]))
+        self.assertEqual(reading["reactionSafetyNotices"], [])
+        self.assertIsNone(reader.call(focus_url)[1]["arena"]["focusedReaction"])
+        notice = self.first_event(sender)["reactionSafetyNotices"][0]
+        self.assertEqual((notice["reactionId"], notice["state"]), (reaction, "held"))
+        restored = {"id": case["id"], "status": "restore", "reply": "We have completed the check and restored the reaction."}
+        self.assertEqual(staff.call("/api/safety/resolve", restored)[0], 200)
+        self.assertEqual(reader.call(focus_url)[1]["arena"]["focusedReaction"]["messageId"], reaction)
+        self.assertEqual(self.first_event(sender)["reactionSafetyNotices"][0]["state"], "visible")
 
 
 if __name__ == '__main__': unittest.main()

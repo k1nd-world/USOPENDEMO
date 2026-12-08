@@ -14,18 +14,19 @@ const postRevision = post => post.revision ?? 0;
 
 export const postActionStatusHtml = '<span class="visually-hidden" role="status" aria-atomic="true" data-post-action-status></span>';
 
-export function postActionsButton(post, viewer) {
-  if (!safeConversationId(post?.id) || !isAuthor(post, viewer?.id)) return "";
+export function postActionsButton(post, viewer, extraAction = false) {
+  if (!safeConversationId(post?.id) || (!isAuthor(post, viewer?.id) && !extraAction)) return "";
   return `<button class="post-actions-trigger" type="button" data-action="post-actions" data-id="${escapeHtml(post.id)}" aria-label="Post actions" aria-haspopup="dialog">
     <svg viewBox="0 0 24 24" width="20" height="20" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="19" cy="12" r="1.6"/></svg>
   </button>`;
 }
 
-export function openPostActions(button, viewOptions) {
+export function openPostActions(button, viewOptions, extraAction = null) {
   const postId = button.dataset.id;
   const post = getState().posts.find(item => item.id === postId);
   const actorId = activeAuthor();
-  if (!safeConversationId(postId) || !isAuthor(post, actorId)) return;
+  const author = isAuthor(post, actorId);
+  if (!safeConversationId(postId) || !post || (!author && !extraAction)) return;
   const url = window.location.href;
   const samePage = () => activeAuthor() === actorId && window.location.href === url;
   const position = [...document.querySelectorAll(TRIGGER)].indexOf(button);
@@ -43,8 +44,11 @@ export function openPostActions(button, viewOptions) {
     bodyHtml:previewHtml(post),
     buttons:[
       {label:"View post", class:"btn-teal", onClick:() => { if (samePage()) navigate(conversationHref(postId, viewOptions)); }},
-      {label:"Edit post", class:"btn-ghost", onClick:() => { if (samePage()) openPostEdit(post, context); }},
-      {label:"Remove post", class:"btn-ghost", onClick:() => { if (samePage()) openPostRemoval(post, context); }},
+      ...(author ? [
+        {label:"Edit post", class:"btn-ghost", onClick:() => { if (samePage()) openPostEdit(post, context); }},
+        {label:"Remove post", class:"btn-ghost", onClick:() => { if (samePage()) openPostRemoval(post, context); }},
+      ] : []),
+      ...(extraAction ? [{...extraAction, class:"btn-ghost", onClick:() => { if (samePage()) extraAction.onClick(); }}] : []),
     ],
   });
 }

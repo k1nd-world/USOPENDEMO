@@ -84,7 +84,7 @@ async function prepareHeifOnServer(file, signal, avatar, invitation) {
   const endpoint = avatar ? "/api/profile/avatar/prepare-heic" : "/api/media/prepare-heic";
   const headers = {"Content-Type":file.type, "X-K1ND-CSRF":getCsrfToken()};
   if (typeof invitation === "string") {
-    if (!invitation) throw new PhotoAttachmentError("Enter your invitation code first, then choose your iPhone photo again.");
+    if (!invitation) throw Object.assign(new PhotoAttachmentError("Enter your profile invitation code first."), {code:"signup_invitation"});
     headers["X-K1ND-Profile-Form"] = "invitation";
     headers["X-K1ND-Profile-Invitation"] = invitation;
   }
@@ -100,7 +100,9 @@ async function prepareHeifOnServer(file, signal, avatar, invitation) {
   }
   if (!response.ok) {
     const details = await response.json().catch(() => null);
-    throw new PhotoAttachmentError(details?.error || "We couldn’t prepare this iPhone photo. Try choosing it again or use a JPEG.");
+    const problem = new PhotoAttachmentError(details?.error || "We couldn’t prepare this iPhone photo. Try choosing it again or use a JPEG.");
+    if (details?.code === "signup_invitation") problem.code = details.code;
+    throw problem;
   }
   return response.blob();
 }

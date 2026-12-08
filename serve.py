@@ -26,9 +26,10 @@ from event_safety_twin import EventSafetyTwin
 from live_match_room import LiveMatchRoom
 from live_audience_arena import LiveAudienceArena, ArenaRateLimited, ARENA_ID
 from tournament_operations import TournamentOperations
-from platform_store import PlatformStore
+from platform_store import InvalidProfileInvitation, PlatformStore
 from member_notifications import MemberNotifications
 from member_safety import MemberSafetyStore
+from safety_alerts import SafetyAlerts
 from safety_intake import DuplicateSafetyIntake, SafetyIntake, SafetyIntakeLimited
 from moderator_access import staff_password_required
 from owner_access import OwnerAccess
@@ -68,7 +69,6 @@ SOCIAL = SocialStore(PLATFORM)
 POST_MANAGEMENT = PostManagement(PLATFORM)
 NOTIFICATIONS = MemberNotifications(PLATFORM)
 MEMBER_SAFETY = MemberSafetyStore(PLATFORM, EVIDENCE)
-SAFETY_INTAKE = SafetyIntake(PLATFORM, EVIDENCE)
 SUBMISSIONS = SubmissionStore(PLATFORM, EVIDENCE)
 CONTEXT = ContextualAdapter()
 SAFETY = UniversalSafetyEngine(POLICY, CONTEXT)
@@ -83,6 +83,10 @@ EVENT = EventCommand(EVIDENCE, PILOT)
 SAFETY_TWIN = EventSafetyTwin(EVIDENCE, SAFETY)
 MATCH_ROOM = LiveMatchRoom(EVIDENCE, SAFETY)
 AUDIENCE_ARENA = LiveAudienceArena(EVIDENCE, SAFETY)
+SAFETY_ALERTS = SafetyAlerts(PLATFORM)
+SAFETY_INTAKE = SafetyIntake(PLATFORM, EVIDENCE, arena=AUDIENCE_ARENA, alerts=SAFETY_ALERTS,
+                            owner_id=os.environ.get("K1ND_OWNER_PROFILE_ID"))
+MEMBER_SAFETY.safety_intake = SAFETY_INTAKE
 TOURNAMENT = TournamentOperations(EVIDENCE, AUDIENCE_ARENA, STARTUP_GATE, ROOT)
 JSON_LIMIT = 512 * 1024
 SIGNUP_JSON_LIMIT = ((MAX_AVATAR_INPUT_BYTES + 2) // 3) * 4 + 8 * 1024
@@ -90,8 +94,9 @@ PHOTO_PREPARATION_SLOT = Lock()
 HOSTED_MEDIA_ENABLED = platform.system() == "Linux" or bool(os.environ.get("K1ND_MEDIA_MODEL_DIR"))
 COOKIE_NAME = "k1nd_session"
 ARENA_COOKIE_NAME = "k1nd_arena_session"
-APP_MODULE_PREFIX = "/assets/december-2026-r26/js/"
+APP_MODULE_PREFIX = "/assets/december-2026-r27/js/"
 PREVIOUS_APP_MODULE_PREFIXES = (
+    "/assets/december-2026-r26/js/",
     "/assets/december-2026-r25/js/",
     "/assets/december-2026-r24/js/",
     "/assets/december-2026-r23/js/",
@@ -266,7 +271,7 @@ class SPAHandler(SimpleHTTPRequestHandler):
         path = self.path.split("?", 1)[0]
         if path in {"/api/profile/invitations", "/api/profile/avatars/review", "/api/submissions/review", "/api/submissions/resolve",
                     "/api/appeals/review", "/api/appeals/adjudicate", "/api/reports/review", "/api/reports/resolve",
-                    "/api/safety/inbox", "/api/safety/resolve"}:
+                    "/api/safety/inbox", "/api/safety/resolve", "/api/safety/ack"}:
             if OWNER_ACCESS.status(session)["unlocked"]:
                 # Legacy queue stores check a moderator role, but actions are
                 # attributed to the real owner and the profile stays personal.
@@ -357,7 +362,10 @@ class SPAHandler(SimpleHTTPRequestHandler):
                                 break
                             except ValueError:
                                 continue
-                    result, created = SAFETY_INTAKE.submit(payload, requester)
+                    session = self.current_session()
+                    reporter = session["user"]["id"] if session and hmac.compare_digest(
+                        str(session["csrfToken"]), str(self.headers.get("X-K1ND-CSRF", ""))) else None
+                    result, created = SAFETY_INTAKE.submit(payload, requester, reporter)
                     return self.send_json(201 if created else 200, {"ok": True, "request": result})
                 if not isinstance(payload, dict):
                     raise ValueError("Enter your full private reference.")
@@ -367,6 +375,10 @@ class SPAHandler(SimpleHTTPRequestHandler):
                 admin = self.require_admin(csrf=True)["user"]
                 result = SAFETY_INTAKE.resolve(admin, self.read_json(limit=4096), SAFETY.classify)
                 return self.send_json(200, {"ok": True, "request": result})
+            if clean == "/api/safety/ack":
+                admin = self.require_admin(csrf=True)["user"]
+                acknowledged = SAFETY_INTAKE.acknowledge(admin, self.read_json(limit=1024))
+                return self.send_json(200, {"ok": True, "acknowledgedAt": acknowledged})
             if clean == "/api/reports":
                 user = self.require_session()["user"]
                 result = MEMBER_SAFETY.submit_report(user, self.read_json())
@@ -411,6 +423,8 @@ class SPAHandler(SimpleHTTPRequestHandler):
             return self.send_json(404, {"ok": False, "error": "Unknown API route"})
         except AuthRequired as error:
             return self.send_json(401, {"ok": False, "error": str(error)})
+        except InvalidProfileInvitation as error:
+            return self.send_json(403, {"ok": False, "code": "signup_invitation", "error": str(error)})
         except (Forbidden, PermissionError) as error:
             return self.send_json(403, {"ok": False, "error": str(error)})
         except ArenaRateLimited as error:
@@ -442,7 +456,8 @@ class SPAHandler(SimpleHTTPRequestHandler):
         user = session["user"]
         payload = {"ok": True, "authenticated": True, "user": user, "csrfToken": session["csrfToken"],
                    "expiresAt": session["expiresAt"], "social": SOCIAL.snapshot(user["id"]),
-                   "myReports": MEMBER_SAFETY.reports_for(user), "ownerAccess": OWNER_ACCESS.status(session)}
+                   "myReports": MEMBER_SAFETY.reports_for(user), "ownerAccess": OWNER_ACCESS.status(session),
+                   "mySafetyHidden": SAFETY_INTAKE.hidden_links(user["id"])}
         if "avatarReview" in session:
             payload["avatarReview"] = session["avatarReview"]
         return self.send_json(status, payload, {"Set-Cookie": cookie})
@@ -1021,7 +1036,8 @@ class SPAHandler(SimpleHTTPRequestHandler):
         return self.send_json(200, {"ok": True, "durable": True, "room": MATCH_ROOM.reset(session["user"]["id"])})
 
     def handle_arena_join(self):
-        result = AUDIENCE_ARENA.join(self.read_json())
+        member = self.current_session()
+        result = AUDIENCE_ARENA.join(self.read_json(), member_id=member["user"]["id"] if member else None)
         token = result.pop("token")
         cookie = self.session_cookie(ARENA_COOKIE_NAME, token, 28800)
         return self.send_json(201, {"ok": True, "durable": True, **result}, {"Set-Cookie": cookie})
@@ -1115,10 +1131,12 @@ class SPAHandler(SimpleHTTPRequestHandler):
 
     def handle_arena_summary(self, query):
         view, participant_id, arena_id = self._arena_view_context(query)
-        return self.send_json(200, {"ok": True, "arena": AUDIENCE_ARENA.summary(view, participant_id, arena_id)})
+        reaction = query.get("reaction", [None])[0] if view == "fan" else None
+        return self.send_json(200, {"ok": True, "arena": AUDIENCE_ARENA.summary(view, participant_id, arena_id, reaction_id=reaction)})
 
     def handle_arena_events(self, query):
         view, participant_id, arena_id = self._arena_view_context(query)
+        reaction = query.get("reaction", [None])[0] if view == "fan" else None
         try:
             last_revision = int((query.get("since") or [self.headers.get("Last-Event-ID", "0")])[0] or 0)
         except (TypeError, ValueError):
@@ -1134,7 +1152,7 @@ class SPAHandler(SimpleHTTPRequestHandler):
                 revision = AUDIENCE_ARENA.wait_for_revision(last_revision, timeout=2.0)
                 if index == 0 or revision > last_revision:
                     payload = json.dumps({
-                        "ok": True, "arena": AUDIENCE_ARENA.summary(view, participant_id, arena_id)
+                        "ok": True, "arena": AUDIENCE_ARENA.summary(view, participant_id, arena_id, reaction_id=reaction)
                     }, ensure_ascii=False, separators=(",", ":"))
                     self.wfile.write(f"id: {revision}\nretry: 1200\nevent: arena\ndata: {payload}\n\n".encode("utf-8"))
                     last_revision = revision
@@ -1191,7 +1209,7 @@ class SPAHandler(SimpleHTTPRequestHandler):
                 return self.send_json(200, {"ok": True, "ownerAccess": OWNER_ACCESS.status(session)})
             if clean == "/api/safety/inbox":
                 admin = self.require_admin()["user"]
-                return self.send_json(200, {"ok": True, "rows": SAFETY_INTAKE.inbox(admin)})
+                return self.send_json(200, {"ok": True, "rows": SAFETY_INTAKE.inbox(admin), "alerts": SAFETY_ALERTS.status()})
             if clean in {"/api/notifications", "/api/notifications/unread"}:
                 recipient = self.require_session(csrf=False)["user"]["id"]
                 if clean.endswith("/unread"):
@@ -1209,6 +1227,7 @@ class SPAHandler(SimpleHTTPRequestHandler):
                     "staffPasswordRequired": staff_password_required(),
                     "ownerAccess": OWNER_ACCESS.status(session),
                     "myReports": MEMBER_SAFETY.reports_for(user) if user else [],
+                    "mySafetyHidden": SAFETY_INTAKE.hidden_links(user["id"]) if user else [],
                     "session": {"authenticated": bool(session), "user": user, "csrfToken": session["csrfToken"] if session else None, "expiresAt": session["expiresAt"] if session else None}})
             if clean == "/api/feed/updates":
                 after = query.get("after", [None])[0]
@@ -1353,4 +1372,9 @@ if __name__ == "__main__":
     print(f"K1ND v4.24.1 Tournament Operations running at http://{display_host}:{port}")
     if host != "127.0.0.1":
         print("Public/LAN binding enabled explicitly. Use HTTPS outside a trusted local network.")
-    ThreadingHTTPServer((host, port), SPAHandler).serve_forever()
+    with ThreadingHTTPServer((host, port), SPAHandler) as server:
+        SAFETY_ALERTS.start()
+        try:
+            server.serve_forever()
+        finally:
+            SAFETY_ALERTS.stop()

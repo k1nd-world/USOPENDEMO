@@ -46,7 +46,7 @@ export function openReportDialog({user, targetType, targetId, text = "", author 
 
   const showSaved = (report) => openModal({
     title:"Report sent",
-    bodyHtml:`<div class="report-dialog" data-report-dialog data-report-state="saved"><p class="report-dialog-status" role="status">Reported</p>${context}
+    bodyHtml:`<div class="report-dialog" data-report-dialog data-report-state="saved"><p class="report-dialog-status" role="status">Reported. This content is hidden from your view.</p>
       <dl class="report-dialog-saved"><dt>Your reason</dt><dd>${escapeHtml(report.reason)}</dd><dt>Review status</dt><dd>${escapeHtml({open:"Awaiting review",reviewed:"Reviewed",dismissed:"Dismissed"}[report.status] || "Received")}</dd>${report.resolutionReason ? `<dt>Review reason</dt><dd>${escapeHtml(report.resolutionReason)}</dd>` : ""}</dl>${disclosure}</div>`,
     buttons:[{label:"Close",class:"btn-primary"}], onClose:closeHook,
   });

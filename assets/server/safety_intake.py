@@ -4,13 +4,16 @@ import hmac
 import re
 import uuid
 from datetime import datetime, timedelta, timezone
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, urlencode, urlsplit
 
+from member_notifications import record_decision_notification
 
-KINDS = {"community-standards", "illegal", "child-safety", "intimate-image", "complaint", "intimate-complaint"}
-URGENT = {"intimate-image", "intimate-complaint"}
+KINDS = {"community-standards", "illegal", "child-safety", "immediate-safety", "intimate-image", "complaint", "intimate-complaint"}
+URGENT = {"child-safety", "immediate-safety", "intimate-image", "intimate-complaint"}
+MEMBER_REPORT_KIND = {"Threat or safety concern": "immediate-safety"}
 REFERENCE = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}")
 CONTENT_ID = re.compile(r"[A-Za-z0-9_.-]{1,160}")
+REACTION_ID = re.compile(r"arena_msg_[0-9a-f]{32}")
 EMAIL = re.compile(r"[^\s@]+@[^\s@]+\.[^\s@]+")
 
 
@@ -23,8 +26,9 @@ class DuplicateSafetyIntake(ValueError):
 
 
 class SafetyIntake:
-    def __init__(self, platform, evidence):
+    def __init__(self, platform, evidence, *, arena=None, alerts=None, owner_id=None):
         self.platform, self.secret, self.lock = platform, evidence.secret, evidence.lock
+        self.arena, self.alerts, self.owner_id = arena, alerts, owner_id
         with self.lock, platform.connect() as db:
             db.executescript("""
                 CREATE TABLE IF NOT EXISTS safety_intake (
@@ -44,6 +48,18 @@ class SafetyIntake:
                 );
                 CREATE TABLE IF NOT EXISTS safety_intake_duplicates (
                     fingerprint TEXT PRIMARY KEY, expires_at TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS safety_intake_member_reports (
+                    case_id TEXT PRIMARY KEY REFERENCES safety_intake(id),
+                    report_id TEXT NOT NULL UNIQUE REFERENCES member_reports(report_id)
+                );
+                CREATE TABLE IF NOT EXISTS safety_intake_hidden (
+                    user_id TEXT NOT NULL REFERENCES platform_users(user_id), link TEXT NOT NULL,
+                    PRIMARY KEY(user_id, link)
+                );
+                CREATE TABLE IF NOT EXISTS safety_intake_holds (
+                    target_type TEXT NOT NULL, target_id TEXT NOT NULL, case_id TEXT NOT NULL REFERENCES safety_intake(id),
+                    original_status TEXT, PRIMARY KEY(target_type, target_id), UNIQUE(case_id)
                 );
             """)
 
@@ -71,7 +87,7 @@ class SafetyIntake:
             raise ValueError("Enter a link to the content on K1ND.WORLD.")
         return value
 
-    def submit(self, payload, requester):
+    def submit(self, payload, requester, reporter=None):
         if not isinstance(payload, dict):
             raise ValueError("Fill in the safety form.")
         ref = payload.get("reference")
@@ -80,6 +96,11 @@ class SafetyIntake:
         if not isinstance(kind, str) or kind not in KINDS:
             raise ValueError("Choose what you want to report or complain about.")
         link = self.content_link(payload.get("link", ""))
+        target = self._target(link)
+        if target and target[0] == "reaction":
+            link = "/arena?" + urlencode({"reaction": target[1]})
+        elif urlsplit(link).path == "/arena":
+            link = "/arena"
         details, contact = payload.get("details", ""), payload.get("contact", "")
         if not isinstance(details, str) or not 12 <= len(details.strip()) <= 1600:
             raise ValueError("Describe what happened in 12–1,600 characters.")
@@ -103,12 +124,58 @@ class SafetyIntake:
                     raise ValueError("This reference has already been used. Check its status before sending a new report.")
                 return self.public_status(saved), False
             self.check_abuse_controls(db, requester, now, kind, link, details, contact)
-            db.execute("""INSERT INTO safety_intake
-                (id,reference_hash,kind,link,details,contact,standing,good_faith,created_at,updated_at,due_at)
-                VALUES(?,?,?,?,?,?,?,?,?,?,?)""",
-                ("safety_" + uuid.uuid4().hex, key, *values, created, created,
-                 (now + timedelta(hours=48)).isoformat() if kind == "intimate-image" else None))
+            self._save_case(db, key, values, now)
+            if reporter and kind not in {"complaint", "intimate-complaint"} and target:
+                db.execute("INSERT OR IGNORE INTO safety_intake_hidden VALUES (?,?)", (reporter, link))
             return {"kind":kind, "status":"received", "createdAt":created, "updatedAt":created, "reply":""}, True
+
+    def _save_case(self, db, reference_hash, values, now):
+        case_id, created = "safety_" + uuid.uuid4().hex, now.isoformat()
+        kind = values[0]
+        due = now + timedelta(hours=48) if kind == "intimate-image" else None
+        db.execute("""INSERT INTO safety_intake
+            (id,reference_hash,kind,link,details,contact,standing,good_faith,created_at,updated_at,due_at)
+            VALUES(?,?,?,?,?,?,?,?,?,?,?)""",
+            (case_id, reference_hash, *values, created, created, due.isoformat() if due else None))
+        if self.owner_id:
+            target = self._target(values[1])
+            record_decision_notification(db, self.owner_id, "u_admin", "safety", case_id, "reported",
+                                         content_kind=target[0] if target else None, created_at=created)
+        if self.alerts and kind in URGENT:
+            self.alerts.enqueue(db, case_id, now, due)
+        return case_id
+
+    def record_member_report(self, db, report_id, reporter, reason, post_id, comment_id):
+        kind = MEMBER_REPORT_KIND.get(reason, "community-standards")
+        params = {"post": post_id}
+        if comment_id:
+            params["reply"] = comment_id
+        link = "/feed?" + urlencode(params)
+        details = "Report reason selected: " + reason
+        values = (kind, link, details, "", "", 0)
+        now = datetime.now(timezone.utc)
+        self.check_abuse_controls(db, "member:" + reporter, now, kind, link, details, "")
+        case = self._save_case(db, self.digest("member-reference", report_id), values, now)
+        db.execute("INSERT INTO safety_intake_member_reports VALUES (?,?)", (case, report_id))
+
+    def finish_member_report(self, db, report_id, actor, reply, now):
+        row = db.execute("""SELECT i.id FROM safety_intake_member_reports m JOIN safety_intake i ON i.id=m.case_id
+            WHERE m.report_id=? AND i.status<>'closed'""", (report_id,)).fetchone()
+        if not row:
+            return
+        case = row["id"]
+        if db.execute("SELECT 1 FROM safety_intake_holds WHERE case_id=?", (case,)).fetchone():
+            raise ValueError("Use Safety reports and complaints to finish this held case.")
+        db.execute("UPDATE safety_intake SET status='closed',reply=?,updated_at=? WHERE id=?", (reply, now, case))
+        db.execute("INSERT INTO safety_intake_events VALUES (?,?,'closed',?,?)", (case, actor, reply, now))
+        if self.alerts:
+            self.alerts.acknowledge(db, case, now)
+
+    def hidden_links(self, reporter):
+        if not reporter:
+            return []
+        with self.lock, self.platform.connect() as db:
+            return [row[0] for row in db.execute("SELECT link FROM safety_intake_hidden WHERE user_id=?", (reporter,))]
 
     def check_abuse_controls(self, db, requester, now, kind, link, details, contact):
         hour = now.replace(minute=0, second=0, microsecond=0)
@@ -149,59 +216,118 @@ class SafetyIntake:
     def inbox(self, actor):
         self._staff(actor)
         with self.lock, self.platform.connect() as db:
-            rows = db.execute("""SELECT id,kind,link,details,contact,standing,status,reply,created_at,updated_at,due_at
+            priority = ",".join("?" for _ in URGENT)
+            rows = db.execute(f"""SELECT id,kind,link,details,contact,standing,status,reply,created_at,updated_at,due_at
                 FROM safety_intake WHERE status<>'closed'
-                ORDER BY CASE WHEN kind IN ('intimate-image','intimate-complaint') THEN 0 ELSE 1 END, created_at LIMIT 100""")
-            return [{**dict(row), "canRemove": bool(self._target(row["link"]))} for row in rows]
+                ORDER BY CASE WHEN kind IN ({priority}) THEN 0 ELSE 1 END, created_at LIMIT 100""", tuple(URGENT)).fetchall()
+            result = []
+            for row in rows:
+                target = self._target(row["link"])
+                item = self._content(db, target)
+                state = self._hold(db, target) if item else None
+                result.append({**dict(row), "canRemove": bool(item), "canHold": bool(item and row["kind"] in URGENT
+                    and not state and item["visibility"] == "visible"), "held": bool(state and state["case_id"] == row["id"]),
+                    "acknowledgedAt": self._ack_time(db, row["id"]) if self.alerts and row["kind"] in URGENT else None,
+                    "target": item and {"type":target[0], "preview":item["preview"], "author":item["author"]}})
+            return result
+
+    @staticmethod
+    def _ack_time(db, case_id):
+        return db.execute("SELECT MAX(acknowledged_at) FROM safety_alert_outbox WHERE case_id=?", (case_id,)).fetchone()[0]
+
+    def acknowledge(self, actor, payload):
+        self._staff(actor)
+        case_id = payload.get("id") if isinstance(payload, dict) else None
+        if not self.alerts or not isinstance(case_id, str):
+            raise ValueError("Choose an urgent safety case.")
+        with self.lock, self.platform.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            case = db.execute("SELECT kind,status FROM safety_intake WHERE id=?", (case_id,)).fetchone()
+            if not case or case["kind"] not in URGENT or case["status"] == "closed":
+                raise ValueError("Choose an open urgent safety case.")
+            existing = self._ack_time(db, case_id)
+            if existing:
+                return existing
+            now = datetime.now(timezone.utc).isoformat()
+            # Older open cases predate the outbox. They can be acknowledged without emailing.
+            if not db.execute("SELECT 1 FROM safety_alert_outbox WHERE case_id=?", (case_id,)).fetchone():
+                self.alerts.enqueue(db, case_id, now)
+            self.alerts.acknowledge(db, case_id, now)
+            db.execute("INSERT INTO safety_intake_events VALUES (?,?,'acknowledged','',?)", (case_id, actor["id"], now))
+            return now
 
     @staticmethod
     def _target(link):
         parsed = urlsplit(link)
+        query = parse_qs(parsed.query, keep_blank_values=True)
+        if parsed.path == "/arena":
+            reactions = query.get("reaction", [])
+            return ("reaction", reactions[0], None) if len(reactions) == 1 and REACTION_ID.fullmatch(reactions[0]) else None
         if parsed.path not in ("/", "/feed"):
             return None
-        query = parse_qs(parsed.query, keep_blank_values=True)
         posts, replies = query.get("post", []), query.get("reply", [])
         if len(posts) != 1 or not CONTENT_ID.fullmatch(posts[0]):
             return None
         if "reply" in query and (len(replies) != 1 or not CONTENT_ID.fullmatch(replies[0])):
             return None
-        return posts[0], replies[0] if replies else None
+        return ("comment", replies[0], posts[0]) if replies else ("post", posts[0], None)
 
-    def _remove_content(self, db, row):
-        target = self._target(row["link"])
+    @staticmethod
+    def _hold(db, target):
+        return db.execute("SELECT * FROM safety_intake_holds WHERE target_type=? AND target_id=?", target[:2]).fetchone()
+
+    def _content(self, db, target):
         if not target:
-            raise ValueError("A direct post or reply link is required for a takedown here.")
-        post_id, reply_id = target
-        if reply_id:
-            found = db.execute("SELECT 1 FROM platform_comments WHERE content_id=? AND post_id=?",
-                               (reply_id, post_id)).fetchone()
-            if not found:
-                raise ValueError("The reported reply could not be found on that post.")
-            db.execute("UPDATE platform_comments SET moderation_status='removed' WHERE content_id=?", (reply_id,))
+            return None
+        kind, content_id, post_id = target
+        if kind == "reaction":
+            item = self.arena.safety_reaction(db, content_id) if self.arena else None
+            return {**item, "member":item["memberId"], "author":item["displayName"]} if item else None
+        if kind == "comment":
+            row = db.execute("""SELECT c.*, json_extract(u.profile_json,'$.displayName') AS author
+                FROM platform_comments c JOIN platform_users u ON u.user_id=c.author_id
+                WHERE c.content_id=? AND c.post_id=?""", (content_id, post_id)).fetchone()
         else:
-            found = db.execute("SELECT image_url FROM platform_posts WHERE content_id=?", (post_id,)).fetchone()
-            if not found:
-                raise ValueError("The reported post could not be found.")
-            if row["kind"] == "intimate-image" and (found["image_url"] or "").startswith("data:image/"):
+            row = db.execute("""SELECT p.*, json_extract(u.profile_json,'$.displayName') AS author
+                FROM platform_posts p JOIN platform_users u ON u.user_id=p.author_id
+                WHERE p.content_id=?""", (content_id,)).fetchone()
+        return {**dict(row), "member":row["author_id"], "preview":row["content"][:320],
+                "visibility":"removed" if row["moderation_status"] == "removed" else "visible"} if row else None
+
+    def _set_visibility(self, db, target, item, visibility, *, match_photo=False):
+        kind, content_id, _ = target
+        if kind == "reaction":
+            return self.arena.set_safety_reaction_visibility(db, content_id, visibility)
+        hold = self._hold(db, target)
+        if kind == "post":
+            if match_photo and (item["image_url"] or "").startswith("data:image/"):
+                db.execute("DELETE FROM safety_intake_holds WHERE target_type='post' AND target_id IN "
+                           "(SELECT content_id FROM platform_posts WHERE image_url=?)", (item["image_url"],))
                 db.execute("""UPDATE platform_posts SET moderation_status='removed',revision=revision+1
-                    WHERE image_url=? AND moderation_status<>'removed'""", (found["image_url"],))
+                    WHERE image_url=? AND moderation_status<>'removed'""", (item["image_url"],))
             else:
-                db.execute("""UPDATE platform_posts SET moderation_status='removed',revision=revision+1
-                    WHERE content_id=? AND moderation_status<>'removed'""", (post_id,))
+                status = hold["original_status"] if visibility == "visible" else "removed"
+                db.execute("""UPDATE platform_posts SET moderation_status=?,revision=revision+1
+                    WHERE content_id=? AND moderation_status<>?""", (status, content_id, status))
             db.execute("UPDATE social_state SET revision=revision+1 WHERE id=1")
+        else:
+            db.execute("UPDATE platform_comments SET moderation_status=? WHERE content_id=?",
+                       (hold["original_status"] if visibility == "visible" else "removed", content_id))
+        return None
 
     def resolve(self, actor, payload, classify):
         self._staff(actor)
         if not isinstance(payload, dict):
             raise ValueError("Choose a safety case and outcome.")
         case_id, action, reply = payload.get("id"), payload.get("status"), payload.get("reply")
-        if not isinstance(case_id, str) or action not in ("reviewing", "closed", "remove") or not isinstance(reply, str) or not 12 <= len(reply.strip()) <= 600:
+        if not isinstance(case_id, str) or action not in ("reviewing", "closed", "remove", "hold", "restore") or not isinstance(reply, str) or not 12 <= len(reply.strip()) <= 600:
             raise ValueError("Choose an outcome and write a reply of 12–600 characters.")
-        status = "closed" if action == "remove" else action
+        status = "closed" if action in ("closed", "remove") else "reviewing"
         reply = reply.strip()
         if classify(reply).get("outcome") != "clean":
             raise ValueError("Use a reply without private evidence or restricted wording.")
         now = datetime.now(timezone.utc).isoformat()
+        arena_revision = None
         with self.lock, self.platform.connect() as db:
             db.execute("BEGIN IMMEDIATE")
             row = db.execute("SELECT * FROM safety_intake WHERE id=?", (case_id,)).fetchone()
@@ -213,11 +339,48 @@ class SafetyIntake:
                 if previous and (previous["status"], previous["reply"]) == (action, reply):
                     return self.public_status(row)
                 raise ValueError("This safety case already has a final response.")
-            if row["status"] == status and row["reply"] == reply:
+            previous = db.execute("SELECT status,reply FROM safety_intake_events WHERE case_id=? ORDER BY rowid DESC LIMIT 1",
+                                  (case_id,)).fetchone()
+            if previous and (previous["status"], previous["reply"]) == (action, reply):
                 return self.public_status(row)
-            if action == "remove":
-                self._remove_content(db, row)
+            target = self._target(row["link"])
+            hold = self._hold(db, target) if target else None
+            owned_hold = hold and hold["case_id"] == case_id
+            visibility = None
+            if action in ("hold", "restore", "remove") or (action == "closed" and owned_hold):
+                item = self._content(db, target)
+                if not item:
+                    raise ValueError("The reported contribution could not be found.")
+                if action == "hold":
+                    if row["kind"] not in URGENT or hold or item["visibility"] != "visible":
+                        raise ValueError("Only a visible contribution in an urgent case can be held.")
+                    db.execute("INSERT INTO safety_intake_holds VALUES (?,?,?,?)",
+                               (*target[:2], case_id, item.get("moderation_status")))
+                    visibility = "held"
+                elif action == "remove":
+                    visibility = "removed"
+                elif owned_hold:
+                    visibility = "visible"
+                else:
+                    raise ValueError("This case does not hold the reported contribution.")
+                arena_revision = self._set_visibility(db, target, item, visibility,
+                    match_photo=row["kind"] == "intimate-image" and visibility == "removed")
+                if visibility != "held":
+                    db.execute("DELETE FROM safety_intake_holds WHERE target_type=? AND target_id=?", target[:2])
+                if item["member"] and (visibility != "removed" or item["visibility"] != "removed" or hold):
+                    outcome = "restored" if visibility == "visible" else visibility
+                    record_decision_notification(db, item["member"], actor["id"], "safety",
+                        case_id + "_" + uuid.uuid4().hex, outcome, content_kind=target[0], created_at=now)
             db.execute("UPDATE safety_intake SET status=?,reply=?,updated_at=? WHERE id=?", (status, reply, now, case_id))
             db.execute("INSERT INTO safety_intake_events(case_id,actor,status,reply,created_at) VALUES(?,?,?,?,?)",
                        (case_id, actor["id"], action, reply, now))
-            return self.public_status(db.execute("SELECT * FROM safety_intake WHERE id=?", (case_id,)).fetchone())
+            if self.alerts:
+                self.alerts.acknowledge(db, case_id, now)
+            if status == "closed":
+                db.execute("""UPDATE member_reports SET status='reviewed',resolved_at=?,resolved_by=?,resolution_reason=?
+                    WHERE status='open' AND report_id=(SELECT report_id FROM safety_intake_member_reports WHERE case_id=?)""",
+                    (now, actor["id"], reply, case_id))
+            result = self.public_status(db.execute("SELECT * FROM safety_intake WHERE id=?", (case_id,)).fetchone())
+        if arena_revision is not None:
+            self.arena.notify_safety_revision(arena_revision)
+        return result

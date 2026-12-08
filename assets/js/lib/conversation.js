@@ -1,3 +1,5 @@
+import { isSafetyHiddenComment, isSafetyHiddenPost } from "./safetyVisibility.js";
+
 const SAFE_ID = /^[A-Za-z0-9_.-]{1,160}$/;
 export function safeConversationId(value) { return typeof value === "string" && SAFE_ID.test(value); }
 
@@ -29,8 +31,9 @@ export function conversationSignInHref(search) {
 // A removed/missing ancestor makes its descendants unavailable too. This also
 // keeps stale browser fixtures and cyclic/orphan records out of public views.
 export function visibleConversationComments(state, postId) {
-  if (!state.posts.some(post => post.id === postId && post.moderationStatus !== "removed")) return [];
-  const comments = state.comments.filter(comment => comment.postId === postId && comment.moderationStatus !== "removed");
+  if (isSafetyHiddenPost(postId) || !state.posts.some(post => post.id === postId && post.moderationStatus !== "removed")) return [];
+  const comments = state.comments.filter(comment => comment.postId === postId && comment.moderationStatus !== "removed"
+    && !isSafetyHiddenComment(comment.id));
   const byId = new Map(comments.map(comment => [comment.id, comment]));
   return comments.filter(comment => {
     const seen = new Set([comment.id]);

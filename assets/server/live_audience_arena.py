@@ -15,6 +15,7 @@ ARENA_ID = "arena_k1nd_centre_court"
 ARENA_CODE = "K1ND23"
 ARENA_VERSION = "live-audience-arena-4.24.1"
 REMOVED_REACTION_SENTINEL = "[Reaction removed at the author’s request]"
+REACTION_ID = re.compile(r"arena_msg_[0-9a-f]{32}")
 
 ARENA_DEFINITIONS = (
     {
@@ -114,7 +115,7 @@ class LiveAudienceArena:
                     status TEXT NOT NULL, joined_at TEXT NOT NULL,
                     last_seen REAL NOT NULL, expires_at REAL NOT NULL,
                     clean_messages INTEGER NOT NULL DEFAULT 0,
-                    interventions INTEGER NOT NULL DEFAULT 0
+                    interventions INTEGER NOT NULL DEFAULT 0, member_id TEXT
                 );
                 CREATE INDEX IF NOT EXISTS idx_arena_participant_token
                     ON arena_participants(token_hash);
@@ -128,7 +129,8 @@ class LiveAudienceArena:
                     risk_band TEXT NOT NULL, delivered_to_athlete INTEGER NOT NULL,
                     source_kind TEXT NOT NULL, evidence_digest TEXT NOT NULL,
                     latency_ms INTEGER NOT NULL, created_epoch REAL NOT NULL,
-                    created_at TEXT NOT NULL
+                    created_at TEXT NOT NULL, safety_visibility TEXT NOT NULL DEFAULT 'visible',
+                    safety_visibility_at TEXT
                 );
                 CREATE INDEX IF NOT EXISTS idx_arena_message_sequence
                     ON arena_messages(arena_id, sequence_no);
@@ -143,6 +145,14 @@ class LiveAudienceArena:
                 CREATE INDEX IF NOT EXISTS idx_arena_event_revision
                     ON arena_events(arena_id, revision);
             """)
+            participants = {row["name"] for row in db.execute("PRAGMA table_info(arena_participants)")}
+            if "member_id" not in participants:
+                db.execute("ALTER TABLE arena_participants ADD COLUMN member_id TEXT")
+            messages = {row["name"] for row in db.execute("PRAGMA table_info(arena_messages)")}
+            if "safety_visibility" not in messages:
+                db.execute("ALTER TABLE arena_messages ADD COLUMN safety_visibility TEXT NOT NULL DEFAULT 'visible'")
+            if "safety_visibility_at" not in messages:
+                db.execute("ALTER TABLE arena_messages ADD COLUMN safety_visibility_at TEXT")
             for arena in ARENA_DEFINITIONS:
                 db.execute("""INSERT OR IGNORE INTO arena_state VALUES
                     (?, ?, 'open', 0, 'heightened', 'quiet', 'all_verified', 1, 'system', ?)""",
@@ -209,7 +219,7 @@ class LiveAudienceArena:
             "courtsAvailable": len(ARENA_DEFINITIONS),
         }
 
-    def join(self, payload):
+    def join(self, payload, member_id=None):
         payload = payload or {}
         room_code = str(payload.get("roomCode") or "").strip().upper()
         arena = ARENA_BY_CODE.get(room_code)
@@ -233,10 +243,10 @@ class LiveAudienceArena:
                 raise ArenaRateLimited("The local Arena is at its 40-participant demonstration limit.", 15)
             db.execute("""INSERT INTO arena_participants
                 (participant_id,arena_id,token_hash,csrf_token,display_name,badge,status,
-                 joined_at,last_seen,expires_at,clean_messages,interventions)
-                VALUES (?,?,?,?,?,'Event verified','active',?,?,?,?,0)""", (
+                 joined_at,last_seen,expires_at,clean_messages,interventions,member_id)
+                VALUES (?,?,?,?,?,'Event verified','active',?,?,?,?,0,?)""", (
                     participant_id, arena_id, self._token_hash(token), csrf, display_name,
-                    now_iso(), now, now + 8 * 60 * 60, 0,
+                    now_iso(), now, now + 8 * 60 * 60, 0, member_id,
                 ))
             revision = self._bump(db, arena_id, "participant_joined", display_name, "Temporary event pass joined")
         self._notify(revision)
@@ -479,7 +489,43 @@ class LiveAudienceArena:
         self._notify(revision)
         return self.summary("presenter", arena_id=arena_id)
 
-    def summary(self, view, participant_id=None, arena_id=None):
+    @staticmethod
+    def safety_reaction(db, reaction_id):
+        if not isinstance(reaction_id, str) or not REACTION_ID.fullmatch(reaction_id):
+            return None
+        row = db.execute("""SELECT m.message_id, m.arena_id, m.participant_id, p.member_id,
+            m.display_name, m.safe_preview, m.safety_visibility FROM arena_messages m
+            LEFT JOIN arena_participants p ON p.participant_id=m.participant_id AND p.arena_id=m.arena_id
+            WHERE m.message_id=? AND m.delivered_to_athlete=1 AND m.safe_preview<>?""",
+            (reaction_id, REMOVED_REACTION_SENTINEL)).fetchone()
+        if row is None:
+            return None
+        return {"reactionId": row["message_id"], "arenaId": row["arena_id"],
+                "participantId": row["participant_id"], "memberId": row["member_id"],
+                "displayName": row["display_name"], "preview": row["safe_preview"],
+                "visibility": row["safety_visibility"]}
+
+    def set_safety_reaction_visibility(self, db, reaction_id, visibility):
+        if visibility not in ("held", "removed", "visible"):
+            raise ValueError("Choose whether to hide, restore or remove this reaction.")
+        target = self.safety_reaction(db, reaction_id)
+        if not target:
+            raise ValueError("The reported Matchday reaction could not be found.")
+        current = target["visibility"]
+        if visibility == current:
+            return None
+        if current == "removed":
+            raise ValueError("This Matchday reaction has already been removed.")
+        db.execute("""UPDATE arena_messages SET safety_visibility=?,safety_visibility_at=?
+            WHERE message_id=?""", (visibility, now_iso(), reaction_id))
+        # The general event log records the change without exposing reporter or author information.
+        return self._bump(db, target["arenaId"], "safety_visibility", "Safety team", "Reaction visibility changed")
+
+    def notify_safety_revision(self, revision):
+        if revision is not None:
+            self._notify(revision)
+
+    def summary(self, view, participant_id=None, arena_id=None, reaction_id=None):
         if view not in {"fan", "athlete", "presenter"}:
             raise ValueError("Unknown Arena view.")
         if participant_id and not arena_id:
@@ -500,8 +546,9 @@ class LiveAudienceArena:
                 FROM arena_events WHERE arena_id=? ORDER BY revision DESC LIMIT 16""", (arena_id,))]
         messages = [self._serialize_message(row) for row in rows]
         delivered = [row for row in messages if row["deliveredToAthlete"]]
-        visible_messages = [row for row in messages if row["safePreview"] != REMOVED_REACTION_SENTINEL]
-        visible_delivered = [row for row in delivered if row["safePreview"] != REMOVED_REACTION_SENTINEL]
+        visible_messages = [item for row, item in zip(rows, messages)
+                            if row["safety_visibility"] == "visible" and row["safe_preview"] != REMOVED_REACTION_SENTINEL]
+        visible_delivered = [row for row in visible_messages if row["deliveredToAthlete"]]
         counts = {
             "received": len(messages), "delivered": len(delivered),
             "withheld": len(messages) - len(delivered),
@@ -566,15 +613,28 @@ class LiveAudienceArena:
             # retain the latest delivered conversation without placeholders.
             fan_messages = [row for row in visible_messages if row["deliveredToAthlete"] or (
                 participant is not None and row["participantId"] == participant_id)]
+            own_notices = [
+                {"reactionId": row["message_id"], "state": row["safety_visibility"], "changedAt": row["safety_visibility_at"]}
+                for row in rows
+                if participant is not None and row["participant_id"] == participant_id and row["safety_visibility_at"]
+            ]
             return {
                 **common, "participant": participant,
                 "roomStream": fan_messages[-18:],
                 "ownActivity": [row for row in visible_messages if row["participantId"] == participant_id][-8:],
+                "reactionSafetyNotices": sorted(own_notices, key=lambda notice: notice["changedAt"], reverse=True)[:5],
+                "focusedReaction": next((row for row in fan_messages if row["messageId"] == reaction_id
+                                         and row["deliveredToAthlete"]), None) if participant else None,
             }
+        ledger = [
+            item if row["safety_visibility"] == "visible"
+            else {**item, "safePreview": "[Reaction hidden by the safety team]"}
+            for row, item in zip(rows[-30:], messages[-30:])
+        ]
         return {
             **common, "roomCode": arena_definition["code"], "joinPath": f"/arena?room={arena_definition['code']}",
-            "participants": participant_rows[:40], "messageLedger": messages[-30:],
-            "timeline": events, "athleteInbox": delivered[-12:],
+            "participants": participant_rows[:40], "messageLedger": ledger,
+            "timeline": events, "athleteInbox": visible_delivered[-12:],
         }
 
     @staticmethod
