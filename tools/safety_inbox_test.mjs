@@ -141,6 +141,36 @@ test("takedown waits for explicit confirmation and then announces a durable fina
   assert.equal(dialog.returnFocus(), inbox("feedback"));
 });
 
+test("staff can open and remove only the reported public photo version on confirmation", async () => {
+  const link = "/api/profile/avatars/abe25600337f4a66845d65db49d6a83b.jpg";
+  const photo = {...urgent, id:"safety_photo", link, canHold:true, held:true,
+    target:{type:"avatar", author:"Fictional Photo Owner"}};
+  const stale = {...photo, id:"safety_old_photo", canRemove:false, target:null};
+  const invalid = {...photo, id:"safety_photo_noncanonical", link:link + "?extra=1", canHold:false, held:false};
+  request = async () => ({rows:[photo, stale, invalid]});
+  mountSafetyInbox(panel, () => allowed);
+  await flush();
+  const rows = inbox("rows"), [form, oldForm, badForm] = rows.forms;
+  assert.ok(form.markup.includes(`href="${link}" target="_blank" rel="noopener noreferrer">Open reported profile photo in a new tab`));
+  assert.match(form.markup, /Reported profile photo/);
+  assert.match(form.markup, /Remove profile photo and close/);
+  assert.doesNotMatch(form.markup, /<img|Hide pending review|Restore and/);
+  assert.match(oldForm.markup, /The reported version is no longer public/);
+  assert.doesNotMatch(oldForm.markup, /href=|value="remove"/);
+  assert.doesNotMatch(badForm.markup, /href=|value="remove"/);
+  const reply = "We removed that specific photo from the profile.";
+  form.elements.reply.value = reply;
+  rows.submit(form, "remove");
+  assert.equal(dialog.title, "Remove this profile photo?");
+  assert.match(dialog.bodyHtml, /removes that exact version/);
+  assert.doesNotMatch(dialog.bodyHtml, /Exact copies/);
+  assert.equal(requests.length, 1);
+  request = async () => ({request:{status:"closed", reply}});
+  await dialog.buttons.find(button => button.label === "Remove profile photo and close").onClick();
+  assert.deepEqual(requests.at(-1), {path:"/api/safety/resolve", body:{id:photo.id, status:"remove", reply}});
+  assert.equal(inbox("feedback").textContent, "Profile photo removed and final reply saved.");
+});
+
 test("lock, navigation, and server access errors wipe private material", async () => {
   const cleanup = mountSafetyInbox(panel, () => allowed);
   await flush();

@@ -1,7 +1,7 @@
 import { serverRequest } from "../serverPlatform.js?v=4.24.1.brand1";
 import { conversationHref, conversationRequest, safeConversationId } from "../lib/conversation.js";
 import { escapeHtml } from "../lib/util.js";
-import { hideReportedLink } from "../lib/safetyVisibility.js";
+import { hideReportedLink, publicAvatarVersion } from "../lib/safetyVisibility.js";
 
 const TYPES = {
   "community-standards":"Content that breaks the community standards",
@@ -24,12 +24,16 @@ function request(path, body) {
 
 function prefilledLink() {
   const params = new URLSearchParams(window.location.search);
-  const targetParams = ["post", "reply", "profile", "reaction", "from"];
-  if (targetParams.some(name => params.getAll(name).length > 1)) return "";
+  const targets = ["post", "profile", "reaction", "from", "avatar"];
+  if (targets.filter(name => params.has(name)).length !== 1
+      || [...targets, "reply"].some(name => params.getAll(name).length > 1)) return "";
   const post = params.get("post"), reply = params.get("reply"), profile = params.get("profile");
   const reaction = params.get("reaction");
-  if ([post, profile, reaction, params.get("from")].filter(Boolean).length !== 1) return "";
   if (params.has("reply") && (!post || !safeConversationId(reply))) return "";
+  if (params.has("avatar")) {
+    const link = `/api/profile/avatars/${params.get("avatar")}.jpg`;
+    return publicAvatarVersion(link) ? link : "";
+  }
   if (reaction && /^arena_msg_[0-9a-f]{32}$/.test(reaction)) return "/arena?reaction=" + reaction;
   if (safeConversationId(post)) return conversationHref(post, {replyId:reply});
   if (safeConversationId(profile)) return "/user/" + encodeURIComponent(profile);
@@ -51,6 +55,7 @@ function linkedContent(value) {
   try { link = localLink(value); }
   catch { return ""; }
   if (!link) return "";
+  if (publicAvatarVersion(link)) return "Profile photo";
   const url = new URL(link, window.location.origin);
   const params = url.searchParams;
   if (["post", "reply", "reaction"].some(name => params.getAll(name).length > 1)) return "";

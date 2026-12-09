@@ -514,6 +514,26 @@ class PlatformStore:
                 WHERE a.version=? AND u.active=1""", (version,)).fetchone()
             return row["jpeg"] if row else None
 
+    @staticmethod
+    def safety_avatar(db, version):
+        return db.execute("""SELECT a.user_id, json_extract(u.profile_json,'$.displayName') AS display_name
+            FROM profile_avatars a JOIN platform_users u ON u.user_id=a.user_id
+            WHERE a.version=? AND u.active=1 AND json_extract(u.profile_json,'$.avatarUrl')=?""",
+            (version, avatar_url(version))).fetchone()
+
+    @staticmethod
+    def remove_safety_avatar(db, user_id, version):
+        """Withdraw only the reviewed version inside the caller's safety transaction."""
+        updated = db.execute("""UPDATE platform_users SET profile_json=json_set(profile_json,'$.avatarUrl',?)
+            WHERE user_id=? AND active=1 AND json_extract(profile_json,'$.avatarUrl')=?""",
+            (DEFAULT_AVATAR_URL, user_id, avatar_url(version))).rowcount
+        removed = db.execute("DELETE FROM profile_avatars WHERE user_id=? AND version=?",
+                             (user_id, version)).rowcount
+        if not updated or not removed:
+            raise ValueError("The reported profile photo is no longer public.")
+        db.execute("DELETE FROM profile_avatar_reviews WHERE user_id=? AND version=? AND status='approved'",
+                   (user_id, version))
+
     def pending_avatar(self, version, user_id, *, reviewer=False):
         with self.lock, self.connect() as db:
             row = db.execute("""SELECT r.jpeg FROM profile_avatar_reviews r JOIN platform_users u ON u.user_id=r.user_id

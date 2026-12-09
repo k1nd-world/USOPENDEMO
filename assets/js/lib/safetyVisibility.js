@@ -1,6 +1,8 @@
 const STORAGE = "k1nd.safety-hidden.v1:";
 const CONTENT_ID = /^[A-Za-z0-9_.-]{1,160}$/;
 const REACTION_ID = /^arena_msg_[0-9a-f]{32}$/;
+const PUBLIC_AVATAR = /^\/api\/profile\/avatars\/([a-f0-9]{32})\.jpg$/;
+const DEFAULT_AVATAR_URL = "/assets/images/profile-avatar.svg";
 const memory = new Map();
 let actor = "guest";
 let accountHidden = new Set();
@@ -17,6 +19,8 @@ export function setSafetyVisibility(userId, reports = [], links = []) {
 
 function keyFor(link) {
   if (typeof link !== "string" || !link.startsWith("/") || link.startsWith("//")) return null;
+  const avatar = publicAvatarVersion(link);
+  if (avatar) return "avatar:" + avatar;
   const url = new URL(link, "https://k1nd.invalid");
   if (url.origin !== "https://k1nd.invalid") return null;
   const one = name => url.searchParams.getAll(name).length === 1 ? url.searchParams.get(name) : null;
@@ -46,6 +50,17 @@ export function hideReportedLink(link) {
 export function isSafetyHiddenPost(id) { return hidden("post:" + id); }
 export function isSafetyHiddenComment(id) { return hidden("comment:" + id); }
 export function isSafetyHiddenReaction(id) { return hidden("reaction:" + id); }
+
+export function publicAvatarVersion(url) {
+  if (typeof url !== "string") return null;
+  const match = PUBLIC_AVATAR.exec(url);
+  return match?.[0] === url ? match[1] : null;
+}
+
+export function visibleAvatarUrl(url) {
+  const version = publicAvatarVersion(url);
+  return version && hidden("avatar:" + version) ? DEFAULT_AVATAR_URL : url;
+}
 
 export function subscribeSafetyVisibility(listener) {
   const onStorage = event => {

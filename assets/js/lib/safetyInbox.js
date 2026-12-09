@@ -1,6 +1,7 @@
 import { serverRequest } from "../serverPlatform.js?v=4.24.1.brand1";
 import { safeConversationId } from "./conversation.js";
 import { openModal } from "./modal.js";
+import { publicAvatarVersion } from "./safetyVisibility.js";
 import { escapeHtml } from "./util.js";
 
 const TYPE_LABELS = {
@@ -11,6 +12,7 @@ const TYPE_LABELS = {
 const URGENT = new Set(["child-safety", "immediate-safety", "intimate-image", "intimate-complaint"]);
 const OUTCOMES = new Set(["reviewing", "closed", "hold", "restore", "remove"]);
 const CONTRIBUTION_LABELS = {post:"Post", comment:"Reply", reaction:"Matchday reaction"};
+const AVATAR_REMOVE_LABEL = "Remove profile photo and close";
 const DATE = new Intl.DateTimeFormat("en-GB", {
   day:"numeric", month:"short", year:"numeric", hour:"2-digit", minute:"2-digit",
   timeZone:"Europe/London", timeZoneName:"short",
@@ -18,6 +20,7 @@ const DATE = new Intl.DateTimeFormat("en-GB", {
 
 function localTarget(value) {
   if (typeof value !== "string" || !/^\/(?!\/)/.test(value) || /[\\\u0000-\u0020\u007f]/.test(value)) return "";
+  if (publicAvatarVersion(value)) return value;
   const url = new URL(value, "https://k1nd.invalid");
   if (value.startsWith("/user/") && /^\/user\/[A-Za-z0-9_.-]{1,160}$/.test(url.pathname)) return url.pathname;
   if (url.pathname === "/arena") {
@@ -40,22 +43,25 @@ function caseDate(value) {
 
 function caseRow(item, draft) {
   const target = localTarget(item.link);
+  const profilePhoto = !!publicAvatarVersion(target);
+  const held = !profilePhoto && item.held;
   const removal = item.canRemove && Boolean(target);
   const urgent = URGENT.has(item.kind);
   const standing = item.standing === "depicted" ? "Person depicted" : item.standing === "representative" ? "Authorised representative" : "";
   return `<form class="review-item safety-inbox-case" data-safety-case="${escapeHtml(item.id)}">
     <div class="review-item-head"><div><strong>${TYPE_LABELS[item.kind] || "Safety request"}</strong>
       ${urgent ? '<span class="badge badge-warn">Priority</span>' : ""}
-      ${item.held ? '<span class="badge badge-warn">Hidden pending review</span>' : ""}
+      ${held ? '<span class="badge badge-warn">Hidden pending review</span>' : ""}
       <span class="badge" data-safety-case-status>${item.status === "reviewing" ? "In review" : "Received"}</span></div>
       <span>Received ${caseDate(item.created_at)}</span></div>
     ${item.due_at ? `<p><strong>Action due</strong> ${caseDate(item.due_at)}</p>` : ""}
     ${urgent ? item.acknowledgedAt ? `<p>Alert acknowledged ${caseDate(item.acknowledgedAt)}</p>`
       : '<button class="btn btn-ghost btn-sm" type="button" data-safety-ack>Acknowledge alert</button>' : ""}
-    ${target && !item.held ? `<p><a href="${escapeHtml(target)}" target="_blank" rel="noopener noreferrer">Open reported content</a></p>` : ""}
-    ${item.target ? `<details><summary>Reported ${escapeHtml(item.target.type)}</summary>
+    ${profilePhoto && !item.target ? "<p>The reported version is no longer public.</p>"
+      : target && !held ? `<p><a href="${escapeHtml(target)}" target="_blank" rel="noopener noreferrer">${profilePhoto ? "Open reported profile photo in a new tab" : "Open reported content"}</a></p>` : ""}
+    ${item.target ? `<details><summary>Reported ${profilePhoto ? "profile photo" : escapeHtml(item.target.type)}</summary>
       <p>${escapeHtml(item.target.author || "Community member")}</p>
-      <p class="reported-content">${escapeHtml(item.target.preview || "No text was attached.")}</p></details>` : ""}
+      ${profilePhoto ? "" : `<p class="reported-content">${escapeHtml(item.target.preview || "No text was attached.")}</p>`}</details>` : ""}
     <details><summary>Report details</summary><div class="reported-content">${escapeHtml(item.details || "")}</div>
       ${standing ? `<p>${standing}</p>` : ""}
       ${item.contact ? `<p><strong>Private contact</strong> ${escapeHtml(item.contact)}</p>` : ""}</details>
@@ -67,10 +73,10 @@ function caseRow(item, draft) {
     <p class="form-error" data-safety-case-error role="alert" tabindex="-1" hidden></p>
     <div class="report-actions">
       <button class="btn btn-ghost btn-sm" type="submit" value="reviewing">Send review update</button>
-      <button class="btn btn-teal btn-sm" type="submit" value="closed">${item.held ? "Restore and close" : "Send final reply"}</button>
-      ${item.canHold ? '<button class="btn btn-ghost btn-sm" type="submit" value="hold">Hide pending review</button>' : ""}
-      ${item.held ? '<button class="btn btn-ghost btn-sm" type="submit" value="restore">Restore and keep open</button>' : ""}
-      ${removal ? '<button class="btn btn-danger btn-sm" type="submit" value="remove">Remove content and close</button>' : ""}
+      <button class="btn btn-teal btn-sm" type="submit" value="closed">${held ? "Restore and close" : "Send final reply"}</button>
+      ${!profilePhoto && item.canHold ? '<button class="btn btn-ghost btn-sm" type="submit" value="hold">Hide pending review</button>' : ""}
+      ${held ? '<button class="btn btn-ghost btn-sm" type="submit" value="restore">Restore and keep open</button>' : ""}
+      ${removal ? `<button class="btn btn-danger btn-sm" type="submit" value="remove">${profilePhoto ? AVATAR_REMOVE_LABEL : "Remove content and close"}</button>` : ""}
     </div>
   </form>`;
 }
@@ -234,6 +240,7 @@ export function mountSafetyInbox(panel, hasAccess) {
       if (!current() || !rows.has(id)) return;
       const confirmed = status === "remove" || status === "closed" ? "closed" : "reviewing";
       if (result.request?.status !== confirmed || result.request.reply !== reply) throw new Error("The response could not be confirmed.");
+      const profilePhoto = !!publicAvatarVersion(rows.get(id).link);
       drafts.delete(id);
       if (confirmed === "closed") {
         rows.delete(id);
@@ -253,7 +260,7 @@ export function mountSafetyInbox(panel, hasAccess) {
           form.querySelector("[data-safety-case-reply]").textContent = reply;
         }
       }
-      const savedMessages = {remove:"Content removed and final reply saved.", hold:"Content hidden while review continues.",
+      const savedMessages = {remove:profilePhoto ? "Profile photo removed and final reply saved." : "Content removed and final reply saved.", hold:"Content hidden while review continues.",
         restore:"Content restored. The review is still open.", closed:"Final reply saved and request closed.", reviewing:"Review update saved."};
       feedback.textContent = savedMessages[status];
       const active = document.activeElement;
@@ -314,6 +321,8 @@ export function mountSafetyInbox(panel, hasAccess) {
     const form = event.target, status = event.submitter?.value;
     const item = rows.get(form.dataset.safetyCase);
     if (!current() || !item || !OUTCOMES.has(status) || loading || pending.has(item.id)) return;
+    const profilePhoto = !!publicAvatarVersion(item.link);
+    if (profilePhoto && (status === "hold" || status === "restore")) return;
     const reply = form.elements.reply.value.trim(), alert = form.querySelector("[data-safety-case-error]");
     if (reply.length < 12 || reply.length > 600) {
       alert.textContent = "Write a reply of 12–600 characters.";
@@ -326,12 +335,13 @@ export function mountSafetyInbox(panel, hasAccess) {
     const initiator = event.submitter;
     const holding = status === "hold";
     closeConfirmation = openModal({
-      title:holding ? "Hide this content while you review it?" : "Remove reported content?",
+      title:holding ? "Hide this content while you review it?" : profilePhoto ? "Remove this profile photo?" : "Remove reported content?",
       bodyHtml:holding ? "<p>Only use this after checking the reported content and confirming the urgent concern. You can restore it or remove it when the review is complete.</p>"
+        : profilePhoto ? "<p>Confirm you reviewed the reported photo. This removes that exact version from the profile, sends your final reply and closes the request.</p>"
         : `<p>This will hide the reported content, send your final reply and close the request.${item.kind === "intimate-image" ? " Exact copies of a reported intimate image may be removed from other posts." : ""}</p>`,
       returnFocus:() => current() ? form.isConnected ? alert.hidden ? initiator : alert : feedback : null,
       onClose:() => { closeConfirmation = null; },
-      buttons:[{label:"Cancel", class:"btn-teal"}, {label:holding ? "Hide pending review" : "Remove content and close",
+      buttons:[{label:"Cancel", class:"btn-teal"}, {label:holding ? "Hide pending review" : profilePhoto ? AVATAR_REMOVE_LABEL : "Remove content and close",
         class:"btn-danger", onClick:() => save(form, status, reply)}],
     });
   });

@@ -19,7 +19,7 @@ import { conversationShareButton, conversationShareStatusHtml, shareConversation
 import { feedWelcomeHtml, attachFeedWelcome } from "../lib/feedWelcome.js";
 import { isPersonalPilotConversation } from "../lib/personalParticipation.js";
 import { postDateHtml, showSocialError } from "../lib/socialPresentation.js";
-import { hideReportedLink, isSafetyHiddenPost, isSafetyHiddenComment } from "../lib/safetyVisibility.js";
+import { hideReportedLink, isSafetyHiddenPost, isSafetyHiddenComment, visibleAvatarUrl } from "../lib/safetyVisibility.js";
 import { attachMentionSuggestions, renderMentions } from "../lib/mentions.js";
 import { attachPeopleDiscovery, peopleDiscoveryHtml } from "../lib/peopleDiscovery.js";
 import { openPostPhoto, postPhotoHtml } from "../lib/postPhoto.js";
@@ -407,16 +407,15 @@ function feedSidebar(signedIn, posts) {
       </section>
       ${people.length ? `<section class="feed-people"><h2>People in the feed</h2>
         ${people.map(person => `<a data-link href="${profilePath(person)}">
-          <img class="avatar" src="${escapeHtml(person.avatarUrl || "")}" alt="">
+          <img class="avatar" src="${escapeHtml(visibleAvatarUrl(person.avatarUrl || ""))}" alt="">
           <span><strong>${escapeHtml(person.displayName)}</strong><small>@${escapeHtml(person.handle || person.id)}</small></span>
         </a>`).join("")}</section>` : ""}
 
       <div class="product-feed-footer">
         <span>The sample accounts and match data are fictional.</span>
         ${signedIn ? "" : '<a data-link href="/sign-in">Sign in</a>'}
-        <a href="https://k1nd.world/community-standards.html">Community standards</a>
+        <a data-link href="/about">Community standards</a>
         <a href="https://k1nd.world/privacy.html">Privacy</a>
-        <a data-link href="/about">About K1ND.WORLD</a>
       </div>
     </aside>`;
 }
@@ -441,7 +440,7 @@ function renderPost(p, viewer, s, publicMode, request, pilotHref) {
     <article class="post" id="post-${escapeHtml(p.id)}" tabindex="-1">
       <header class="post-head">
         <a class="avatar-link" data-link href="${profilePath(a)}" aria-label="View ${escapeHtml(a.displayName)}'s profile">
-          <img class="avatar" src="${a.avatarUrl}" alt="">
+          <img class="avatar" src="${escapeHtml(visibleAvatarUrl(a.avatarUrl || ""))}" alt="">
         </a>
         <div class="post-author-block">
           <div class="post-author-row">
@@ -533,7 +532,7 @@ function renderComment(c, comments, user, publicMode, profiles, linkedReplyId) {
     <div class="comment-thread" id="comment-${escapeHtml(c.id)}" tabindex="-1"${c.id === linkedReplyId ? " data-linked-reply" : ""}>
       <div class="comment">
         <a class="avatar-link" data-link href="${profilePath(a)}" aria-label="View ${escapeHtml(a.displayName)}'s profile">
-          <img class="avatar avatar-sm" src="${a.avatarUrl}" alt="">
+          <img class="avatar avatar-sm" src="${escapeHtml(visibleAvatarUrl(a.avatarUrl || ""))}" alt="">
         </a>
         <div class="body">
           <div class="c-top">
@@ -558,7 +557,7 @@ function renderReply(c, user, publicMode, comments, profiles, linkedReplyId) {
   const a = getProfile(c.authorId) || { displayName: "Unknown", avatarUrl: "" };
   const replies = comments.filter(reply => reply.parentId === c.id);
   return `<div class="comment-reply-branch"><div class="comment reply-comment" id="comment-${escapeHtml(c.id)}" tabindex="-1"${c.id === linkedReplyId ? " data-linked-reply" : ""}>
-    <a class="avatar-link" data-link href="${profilePath(a)}"><img class="avatar avatar-sm" src="${a.avatarUrl}" alt=""></a>
+    <a class="avatar-link" data-link href="${profilePath(a)}"><img class="avatar avatar-sm" src="${escapeHtml(visibleAvatarUrl(a.avatarUrl || ""))}" alt=""></a>
     <div class="body"><div class="c-top"><a class="c-name user-link" data-link href="${profilePath(a)}">${escapeHtml(a.displayName)}</a>${authorBadges(a, { hideRole: publicMode })}<span class="c-time">· ${timeAgo(c.sampleDisplayAt || c.createdAt)} ago</span></div><div class="c-text">${renderMentions(c.content, profiles, profilePath)}</div>
       <div class="conversation-share-comment-actions">${replyAction(c, user)}${conversationShareButton(c.postId, c.id)}</div>
     </div>

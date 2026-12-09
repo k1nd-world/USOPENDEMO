@@ -49,7 +49,7 @@ def init_notifications(db):
                 'safety_reported','safety_held','safety_restored','safety_removed')),
             case_type TEXT CHECK (case_type IN ('submission','appeal','safety')),
             case_id TEXT,
-            content_kind TEXT CHECK (content_kind IN ('post','comment','reply','reaction')),
+            content_kind TEXT CHECK (content_kind IN ('post','comment','reply','reaction','avatar')),
             created_at TEXT NOT NULL,
             read_at TEXT,
             CHECK ((case_type IS NULL AND case_id IS NULL AND post_id IS NOT NULL
@@ -73,7 +73,7 @@ def init_notifications(db):
         columns = {row[1] for row in db.execute("PRAGMA table_info(member_notifications)")}
         if not columns:
             create_table("member_notifications")
-        elif "safety_reported" not in db.execute("SELECT sql FROM sqlite_master WHERE name='member_notifications'").fetchone()[0]:
+        elif "'avatar'" not in db.execute("SELECT sql FROM sqlite_master WHERE name='member_notifications'").fetchone()[0]:
             sequence = db.execute("SELECT seq FROM sqlite_sequence WHERE name='member_notifications'").fetchone()
             high_water = sequence[0] if sequence else 0
             create_table("member_notifications_upgrade")

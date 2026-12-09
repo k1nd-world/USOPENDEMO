@@ -85,6 +85,26 @@ class NotificationMigrationTest(unittest.TestCase):
             self.assertIsNotNone(db.execute("SELECT 1 FROM sqlite_master WHERE name='idx_member_notifications_source'").fetchone())
         self.migrate()
 
+    def test_photo_notice_upgrade_preserves_existing_safety_notices(self):
+        self.migrate()
+        with closing(self.connect()) as db, db:
+            record_decision_notification(db, "member", "staff", "safety", "prior_safety", "held", content_kind="reaction")
+            db.execute("UPDATE member_notifications SET read_at='2026-12-08T13:00:00Z' WHERE case_id='prior_safety'")
+            schema = db.execute("SELECT sql FROM sqlite_master WHERE name='member_notifications'").fetchone()[0]
+            self.assertIn(",'avatar'", schema)
+            db.execute("ALTER TABLE member_notifications RENAME TO newer_fixture")
+            db.execute(schema.replace(",'avatar'", ""))
+            db.execute("INSERT INTO member_notifications SELECT * FROM newer_fixture")
+            db.execute("DROP TABLE newer_fixture")
+            db.execute("UPDATE sqlite_sequence SET seq=132 WHERE name='member_notifications'")
+        self.migrate()
+        with closing(self.connect()) as db, db:
+            self.assertTrue(record_decision_notification(db, "member", "staff", "safety", "photo_safety", "removed",
+                                                         content_kind="avatar"))
+        rows = MemberNotifications(self.platform).list_for_member("member")["notifications"]
+        self.assertEqual([(row["id"], row["kind"], row.get("contentKind"), row["readAt"]) for row in rows[:2]],
+                         [(133, "safety_removed", "avatar", None), (100, "safety_held", "reaction", "2026-12-08T13:00:00Z")])
+
     def test_case_read_dedupe_personal_gate_and_visibility_are_independent_of_public_content(self):
         self.migrate()
         with closing(self.connect()) as db, db:

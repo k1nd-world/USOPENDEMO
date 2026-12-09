@@ -1,4 +1,5 @@
 import { profileSocialSignIn } from "./socialPresentation.js";
+import { visibleAvatarUrl } from "./safetyVisibility.js";
 import { escapeHtml } from "./util.js";
 
 const SUGGESTION_LIMIT = 4;
@@ -60,7 +61,7 @@ function discoveryResults(data, query) {
       const followLabel = following ? `Following ${name}. Unfollow` : `Follow ${name}`;
       return `<li class="people-discovery-row" data-people-row>
         <a class="people-discovery-profile" href="${escapeHtml(path)}" data-link>
-          ${person.avatarUrl ? `<img class="avatar" src="${escapeHtml(person.avatarUrl)}" alt="">` : ""}
+          ${person.avatarUrl ? `<img class="avatar" src="${escapeHtml(visibleAvatarUrl(person.avatarUrl))}" alt="">` : ""}
           <span><strong>${name}</strong><small>@${escapeHtml(person.handle)}</small></span>
         </a>
         ${viewer ? `<button type="button" class="${followClass}" data-action="discover-follow" data-user="${escapeHtml(person.id)}" aria-label="${followLabel}" aria-pressed="${following}">${following ? "Following" : "Follow"}</button>`

@@ -15,6 +15,7 @@ MEMBER_REPORT_KIND = {"Threat or safety concern": "immediate-safety"}
 REFERENCE = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}")
 CONTENT_ID = re.compile(r"[A-Za-z0-9_.-]{1,160}")
 REACTION_ID = re.compile(r"arena_msg_[0-9a-f]{32}")
+PUBLIC_AVATAR_LINK = re.compile(r"/api/profile/avatars/([0-9a-f]{32})\.jpg")
 CORRECTION_REPLY = "The safety team reviewed this removal and restored the contribution."
 EMAIL = re.compile(r"[^\s@]+@[^\s@]+\.[^\s@]+")
 
@@ -234,7 +235,7 @@ class SafetyIntake:
                 item = self._content(db, target)
                 state = self._hold(db, target) if item else None
                 held = bool(state and state["case_id"] == row["id"] and not self._author_removed(db, target))
-                result.append({**dict(row), "canRemove": bool(item), "canHold": bool(item and row["kind"] in URGENT
+                result.append({**dict(row), "canRemove": bool(item), "canHold": bool(item and target[0] != "avatar" and row["kind"] in URGENT
                     and not state and item["visibility"] == "visible"), "held": held,
                     "acknowledgedAt": self._ack_time(db, row["id"]) if self.alerts and row["kind"] in URGENT else None,
                     "target": item and {"type":target[0], "preview":item["preview"], "author":item["author"]}})
@@ -267,6 +268,9 @@ class SafetyIntake:
 
     @staticmethod
     def _target(link):
+        avatar = PUBLIC_AVATAR_LINK.fullmatch(link)
+        if avatar:
+            return ("avatar", avatar[1], None)
         parsed = urlsplit(link)
         query = parse_qs(parsed.query, keep_blank_values=True)
         if parsed.path == "/arena":
@@ -292,6 +296,9 @@ class SafetyIntake:
         if kind == "reaction":
             item = self.arena.safety_reaction(db, content_id) if self.arena else None
             return {**item, "member":item["memberId"], "author":item["displayName"]} if item else None
+        if kind == "avatar":
+            item = self.platform.safety_avatar(db, content_id)
+            return {"member":item["user_id"], "author":item["display_name"], "preview":"", "visibility":"visible"} if item else None
         if kind == "comment":
             row = db.execute("""SELECT c.*, json_extract(u.profile_json,'$.displayName') AS author
                 FROM platform_comments c JOIN platform_users u ON u.user_id=c.author_id
@@ -335,6 +342,8 @@ class SafetyIntake:
         return self.digest("removal", json.dumps([target, *(item[field] for field in fields)]))
 
     def _record_removal(self, db, case, target, item, hold, now):
+        if target[0] == "avatar":
+            return
         db.execute("""UPDATE safety_intake_removals SET superseded_at=?
             WHERE target_type=? AND target_id=? AND corrected_at IS NULL""", (now, *target[:2]))
         if case["kind"] in {"intimate-image", "intimate-complaint"} or item.get("image_url") or item.get("photo_key"):
@@ -426,6 +435,9 @@ class SafetyIntake:
         kind, content_id, _ = target
         if kind == "reaction":
             return self.arena.set_safety_reaction_visibility(db, content_id, visibility)
+        if kind == "avatar":
+            self.platform.remove_safety_avatar(db, item["member"], content_id)
+            return None
         hold = self._hold(db, target)
         if kind == "post":
             if match_photo and (item["image_url"] or "").startswith("data:image/"):
@@ -472,12 +484,16 @@ class SafetyIntake:
             if previous and (previous["status"], previous["reply"]) == (action, reply):
                 return self.public_status(row)
             target = self._target(row["link"])
+            if target and target[0] == "avatar" and action in ("hold", "restore"):
+                raise ValueError("Review the exact profile photo and choose whether to remove it.")
             hold = self._hold(db, target) if target else None
             owned_hold = hold and hold["case_id"] == case_id
             visibility = None
             if action in ("hold", "restore", "remove") or (action == "closed" and owned_hold):
                 item = self._content(db, target)
                 if not item:
+                    if target and target[0] == "avatar":
+                        raise ValueError("The reported profile photo is no longer public.")
                     raise ValueError("The reported contribution could not be found.")
                 if action == "hold":
                     if row["kind"] not in URGENT or hold or item["visibility"] != "visible":

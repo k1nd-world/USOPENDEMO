@@ -9,7 +9,7 @@ import { authorBadges, heartIcon, commentIcon } from "../lib/ui.js";
 import { navigate } from "../lib/router.js";
 import { isPublicExperience } from "../lib/publicExperience.js?v=4.24.1.brand1";
 import { conversationHref, visibleConversationComments } from "../lib/conversation.js";
-import { isSafetyHiddenPost } from "../lib/safetyVisibility.js";
+import { isSafetyHiddenPost, publicAvatarVersion, visibleAvatarUrl } from "../lib/safetyVisibility.js";
 import { conversationShareButton, conversationShareStatusHtml, shareConversation } from "../lib/conversationShare.js";
 import { postDateHtml, profileSocialSignIn, showSocialError } from "../lib/socialPresentation.js";
 import { renderMentions } from "../lib/mentions.js";
@@ -72,6 +72,8 @@ export function renderPublicProfile(outlet, params = {}) {
   const tab = PROFILE_TABS.has(requestedTab) ? requestedTab : activeTabs.get(profile.id) || "posts";
   const ownProfile = isServerAuthenticated() && viewer.id === profile.id;
   const canMute = isServerAuthenticated() && viewer.personalProfile && !ownProfile;
+  const avatar = visibleAvatarUrl(profile.avatarUrl);
+  const avatarVersion = publicAvatarVersion(avatar);
 
   outlet.innerHTML = `
     <div class="public-profile-wrap" data-profile-id="${escapeHtml(profile.id)}">
@@ -80,7 +82,7 @@ export function renderPublicProfile(outlet, params = {}) {
       ${canMute ? muteStatusHtml : ""}
       <div class="public-profile-cover ${profile.isAthlete ? "athlete-cover-variant" : ""}"></div>
       <section class="public-profile-header">
-        <img class="avatar public-profile-avatar" src="${profile.avatarUrl}" alt="">
+        <img class="avatar public-profile-avatar" src="${escapeHtml(avatar)}" alt="">
         ${ownProfile ? '<div class="public-profile-actions"><a class="btn btn-ghost" data-link href="/profile">Manage my profile</a></div>' : ""}
         <div class="public-profile-name-row">
           <h1>${escapeHtml(profile.displayName)}</h1>
@@ -101,6 +103,7 @@ export function renderPublicProfile(outlet, params = {}) {
           <button class="count-link" data-profile-tab="following"><b>${fmtCount(getFollowingCount(profile.id))}</b> following</button>
           ${canMute ? profileMuteButton(profile, muted, "profile-mute-action") : ""}
           ${ownProfile ? "" : `<a class="profile-report-link" data-link href="/safety?profile=${encodeURIComponent(profile.handle || profile.id)}">Report profile</a>`}
+          ${!ownProfile && avatarVersion ? `<a class="profile-report-link" data-link href="/safety?avatar=${avatarVersion}">Report profile photo</a>` : ""}
         </div>
       </section>
 
@@ -215,7 +218,7 @@ function renderPeopleList(title, people, publicMode) {
     <div class="card-eyebrow">${title}</div>
     ${people.length ? people.map((person) => `
       <a class="person-row" data-link href="${profilePath(person)}">
-        <img class="avatar" src="${person.avatarUrl}" alt="">
+        <img class="avatar" src="${escapeHtml(visibleAvatarUrl(person.avatarUrl))}" alt="">
         <span class="person-copy"><b>${escapeHtml(person.displayName)}</b><small>@${escapeHtml(person.handle || person.id)}</small></span>
         <span class="person-badges">${authorBadges(person, { hideRole: publicMode })}</span>
       </a>`).join("") : `<div class="activity-empty">No ${title.toLowerCase()} to show yet.</div>`}

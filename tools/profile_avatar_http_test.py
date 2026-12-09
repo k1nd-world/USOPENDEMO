@@ -11,6 +11,7 @@ import unittest
 from unittest.mock import patch
 from urllib.error import HTTPError
 from urllib.request import Request
+from uuid import uuid4
 
 from PIL import Image, PngImagePlugin
 from pillow_heif import register_heif_opener
@@ -72,13 +73,15 @@ class ProfileAvatarHTTPTest(unittest.TestCase):
             self.assertEqual(client.call(PHOTO, {"remove": True})[0], 200)
         return client
 
-    def request_binary(self, actor, path, data=None, *, mime="image/png", csrf=True, invitation=None):
+    def request_binary(self, actor, path, data=None, *, mime="image/png", csrf=True, invitation=None, safety=False):
         headers = {"Content-Type": mime} if data is not None else {}
         if data is not None and csrf:
             headers["X-K1ND-CSRF"] = actor.csrf
         if invitation is not None:
             headers["X-K1ND-Profile-Form"] = "invitation"
             headers["X-K1ND-Profile-Invitation"] = invitation
+        if safety:
+            headers["X-K1ND-Safety-Form"] = "public"
         request = Request(self.base + path, data=data, headers=headers)
         try:
             with actor.opener.open(request, timeout=10) as response:
@@ -100,6 +103,94 @@ class ProfileAvatarHTTPTest(unittest.TestCase):
         code, response = self.guest.call("/api/platform/bootstrap")
         self.assertEqual(code, 200)
         return next(row for row in response["profiles"] if row["handle"] == handle)
+
+    def safety_request(self, actor, operation, payload):
+        status, _, body = self.request_binary(actor, "/api/safety/" + operation, json.dumps(payload).encode(),
+                                              mime="application/json", safety=True)
+        return status, json.loads(body)
+
+    def report_photo(self, reporter, url, details):
+        ref = str(uuid4())
+        status, result = self.safety_request(reporter, "submit", {
+            "reference": ref, "kind": "intimate-image", "link": url, "details": details,
+            "contact": "fictional-private-reporter@example.invalid", "standing": "depicted", "goodFaith": True,
+        })
+        self.assertEqual(status, 201, result)
+        self.assertEqual(set(result["request"]), {"kind", "status", "createdAt", "updatedAt", "reply"})
+        status, inbox = self.staff.call("/api/safety/inbox")
+        self.assertEqual(status, 200, inbox)
+        return ref, next(row for row in inbox["rows"] if row["details"] == details)
+
+    def test_staff_removes_only_the_reported_public_photo_and_keeps_pending_replacement(self):
+        member = self.member("portraitfixture", without_photo=True)
+        reporter = self.member("captainfixture", without_photo=True)
+        approved = self.image_save(member, "navy")
+        self.assertEqual(self.staff.call(QUEUE, {"id": approved["id"], "decision": "approve"})[0], 200)
+        old_url = self.public_profile("portraitfixture")["avatarUrl"]
+        replacement = self.image_save(member, "green")
+        ref, row = self.report_photo(reporter, old_url, "Fictional sport portrait safety-report fixture.")
+        self.assertEqual((row["target"]["type"], row["canRemove"], row["canHold"], row["held"]),
+                         ("avatar", True, False, False))
+        self.assertTrue(row["due_at"])
+        status, headers, _ = self.request_binary(self.guest, old_url)
+        self.assertEqual((status, headers["Cache-Control"]), (200, "no-store"))
+        self.assertIn(old_url, reporter.call("/api/platform/bootstrap")[1]["mySafetyHidden"])
+        self.assertNotIn(old_url, member.call("/api/platform/bootstrap")[1]["mySafetyHidden"])
+
+        resolve = "/api/safety/resolve"
+        decision = {"id": row["id"], "status": "remove", "reply": "We reviewed and removed the reported profile photo."}
+        self.assertEqual(self.guest.call(resolve, decision)[0], 401)
+        self.assertEqual(reporter.call(resolve, decision)[0], 403)
+        self.assertEqual(self.staff.call(resolve, decision, csrf=False)[0], 403)
+        self.assertEqual(self.staff.call(resolve, {"id": row["id"], "status": "hold"})[0], 400)
+        self.assertEqual(self.request_binary(self.guest, old_url)[0], 200)
+        self.assertEqual(self.staff.call(resolve, decision)[0], 200)
+        self.assertEqual(self.staff.call(resolve, decision)[0], 200)
+        self.assertEqual(self.request_binary(self.guest, old_url)[0], 404)
+        self.assertEqual(self.public_profile("portraitfixture")["avatarUrl"], DEFAULT)
+        self.assertEqual(self.avatar(member)["avatarReview"]["id"], replacement["id"])
+        self.assertEqual(self.request_binary(self.guest, replacement["previewUrl"])[0], 401)
+        self.assertEqual(self.request_binary(member, replacement["previewUrl"])[0], 200)
+
+        self.assertEqual(self.safety_request(reporter, "status", {"reference": ref})[1]["request"]["reply"], decision["reply"])
+        notices = member.call("/api/notifications")[1]["notifications"]
+        self.assertEqual([(n["kind"], n["contentKind"], n["url"]) for n in notices],
+                         [("safety_removed", "avatar", "/safety#moderation-actions")])
+        self.assertNotIn(old_url, str(notices))
+        self.assertNotIn("fictional-private-reporter", str(notices))
+        self.assertFalse(any(notice["kind"] == "safety_removed" for notice in reporter.call("/api/notifications")[1]["notifications"]))
+        self.assertEqual(self.staff.call("/api/safety/inbox")[1]["corrections"], [])
+        with self.app["PLATFORM"].connect() as db:
+            history = db.execute("SELECT actor,status FROM safety_intake_events WHERE case_id=?", (row["id"],)).fetchall()
+        self.assertEqual([tuple(event) for event in history], [("u_admin", "remove")])
+
+        self.assertEqual(self.staff.call(QUEUE, {"id": replacement["id"], "decision": "approve"})[0], 200)
+        new_url = self.public_profile("portraitfixture")["avatarUrl"]
+        self.assertNotEqual(new_url, old_url)
+        self.assertEqual(self.request_binary(self.guest, new_url)[0], 200)
+        self.assertEqual(self.request_binary(self.guest, old_url)[0], 404)
+
+    def test_stale_and_ambiguous_safety_photo_links_cannot_remove_a_different_version(self):
+        member = self.member("rallyavatar")
+        original = self.avatar(member)["avatarReview"]
+        self.assertEqual(self.staff.call(QUEUE, {"id": original["id"], "decision": "approve"})[0], 200)
+        old_url = self.public_profile("rallyavatar")["avatarUrl"]
+        _, old_case = self.report_photo(self.guest, old_url, "Fictional report before a different photo was approved.")
+        replacement = self.image_save(member, "yellow")
+        self.assertEqual(self.staff.call(QUEUE, {"id": replacement["id"], "decision": "approve"})[0], 200)
+        current_url = self.public_profile("rallyavatar")["avatarUrl"]
+        self.assertNotEqual(current_url, old_url)
+        resolve = "/api/safety/resolve"
+        reply = "We reviewed the fictional safety case and recorded our decision."
+        self.assertEqual(self.staff.call(resolve, {"id": old_case["id"], "status": "remove", "reply": reply})[0], 400)
+        for link in (current_url + "?replace=1", current_url + "#preview", replacement["previewUrl"], "/user/rallyavatar"):
+            with self.subTest(link=link):
+                _, row = self.report_photo(self.guest, link, "Fictional link that does not pick one exact public version.")
+                self.assertFalse(row["canRemove"])
+                self.assertEqual(self.staff.call(resolve, {"id": row["id"], "status": "remove", "reply": reply})[0], 400)
+        self.assertEqual(self.public_profile("rallyavatar")["avatarUrl"], current_url)
+        self.assertEqual(self.request_binary(self.guest, current_url)[0], 200)
+        self.assertEqual(self.request_binary(self.guest, old_url)[0], 404)
 
     def test_pending_photo_privacy_moderation_stale_decisions_and_removal(self):
         member = self.member("photofixture", without_photo=True)

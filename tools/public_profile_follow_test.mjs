@@ -26,6 +26,7 @@ mock.module(new URL("../lib/publicExperience.js?v=4.24.1.brand1",pages),{exports
 mock.module(new URL("../lib/conversationShare.js",pages),{exports:{conversationShareStatusHtml:"",conversationShareButton:()=>"",shareConversation(){}}});
 mock.module(new URL("../lib/postPhoto.js",pages),{exports:{postPhotoHtml:()=>"",openPostPhoto(){}}});
 const {renderPublicProfile}=await import(new URL("publicProfile.js",pages));
+const {hideReportedLink,setSafetyVisibility}=await import(new URL("../lib/safetyVisibility.js",pages));
 class Node{
   constructor(dataset={}){this.dataset=dataset;this.isConnected=true;this.attrs=new Map();this.hidden=true;this.textContent="";}
   setAttribute(name,value){this.attrs.set(name,value);}removeAttribute(name){this.attrs.delete(name);}
@@ -85,6 +86,33 @@ test("guest compact Follow preserves exact profile/tab sign-in context without a
 test("own profile keeps one Manage link and no Follow while full names remain escaped and complete",()=>{
   viewer=profile;render();assert.match(outlet.innerHTML,/class="public-profile-actions"><a class="btn btn-ghost" data-link href="\/profile">Manage my profile/);assert.doesNotMatch(outlet.innerHTML,/follow-action|data-follow-user/);
   viewer=state.profiles[0];profile.displayName='A Very Long Fictional <Player> Name';render();assert.match(outlet.innerHTML,/<h1>A Very Long Fictional &lt;Player&gt; Name<\/h1>/);
+});
+test("the exact photo report belongs to another profile’s visible managed photo version",()=>{
+  const version = "abe25600337f4a66845d65db49d6a83b";
+  const path = "/api/profile/avatars/" + version + ".jpg";
+  const report = new RegExp('href="/safety\\?avatar=' + version + '">Report profile photo</a>');
+  const person = viewer;
+  setSafetyVisibility("fictional-avatar-reporter");
+  profile.avatarUrl = path;
+  authenticated = false;
+  render();
+  assert.match(outlet.innerHTML, report);
+  assert.match(outlet.innerHTML, /Report profile<\/a>/);
+  authenticated = true;
+  viewer = profile;
+  render();
+  assert.doesNotMatch(outlet.innerHTML, report);
+  viewer = person;
+  hideReportedLink(path);
+  render();
+  assert.doesNotMatch(outlet.innerHTML, report);
+  assert.doesNotMatch(outlet.innerHTML, new RegExp(version));
+  for (const invalid of ["/assets/images/profile-avatar.svg", path + "?extra=1", path.replace("/avatars/", "/avatars/pending/")]) {
+    profile.avatarUrl = invalid;
+    render();
+    assert.doesNotMatch(outlet.innerHTML, /Report profile photo/);
+  }
+  setSafetyVisibility(null);
 });
 test("own published posts offer management only to their signed-in author",()=>{
   state.posts[0].publicationId="fictional-publication";

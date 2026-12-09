@@ -38,7 +38,8 @@ function attachClose(section) {
 function renderItem(item) {
   const label = Object.hasOwn(MESSAGE, item.kind) ? MESSAGE[item.kind] : "joined a conversation";
   const decision = Object.hasOwn(DECISIONS,item.kind) ? DECISIONS[item.kind] : null;
-  const kind = ["post","comment","reply","reaction"].includes(item.contentKind) ? item.contentKind : "contribution";
+  const kind = item.contentKind === "avatar" ? "profile photo"
+    : ["post","comment","reply","reaction"].includes(item.contentKind) ? item.contentKind : "contribution";
   const safetyMessages = {safety_reported:"New safety report or complaint. Open Owner controls.",
     safety_held:`Your ${kind} is temporarily hidden while the safety team reviews it.`,
     safety_restored:`The safety team finished its review and restored your ${kind}.`,
