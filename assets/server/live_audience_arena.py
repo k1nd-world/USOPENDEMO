@@ -626,7 +626,7 @@ class LiveAudienceArena:
         if not isinstance(reaction_id, str) or not REACTION_ID.fullmatch(reaction_id):
             return None
         row = db.execute("""SELECT m.message_id, m.arena_id, m.participant_id, p.member_id,
-            m.display_name, m.safe_preview, m.safety_visibility FROM arena_messages m
+            m.display_name, m.safe_preview, m.safety_visibility, m.safety_visibility_at FROM arena_messages m
             LEFT JOIN arena_participants p ON p.participant_id=m.participant_id AND p.arena_id=m.arena_id
             WHERE m.message_id=? AND m.delivered_to_athlete=1 AND m.safe_preview<>?""",
             (reaction_id, REMOVED_REACTION_SENTINEL)).fetchone()
@@ -635,7 +635,15 @@ class LiveAudienceArena:
         return {"reactionId": row["message_id"], "arenaId": row["arena_id"],
                 "participantId": row["participant_id"], "memberId": row["member_id"],
                 "displayName": row["display_name"], "preview": row["safe_preview"],
-                "visibility": row["safety_visibility"]}
+                "visibility": row["safety_visibility"], "visibilityAt": row["safety_visibility_at"]}
+
+    def correct_safety_reaction_removal(self, db, item):
+        changed = db.execute("""UPDATE arena_messages SET safety_visibility='visible',safety_visibility_at=?
+            WHERE message_id=? AND safety_visibility='removed' AND safety_visibility_at=? AND safe_preview<>?""",
+            (now_iso(), item["reactionId"], item["visibilityAt"], REMOVED_REACTION_SENTINEL))
+        if changed.rowcount != 1:
+            raise ValueError("This reaction can no longer be safely restored.")
+        return self._bump(db, item["arenaId"], "safety_visibility", "Safety team", "Reaction visibility changed")
 
     def set_safety_reaction_visibility(self, db, reaction_id, visibility):
         if visibility not in ("held", "removed", "visible"):

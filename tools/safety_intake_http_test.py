@@ -12,13 +12,14 @@ from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 from uuid import uuid4
 
-from server_contract_test import Client
+from server_contract_test import Client, enforcement
 
 
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURE_PASSWORD = "fictional safety moderator password"
 RESPONSE = "We handled your report. Thank you for bringing it to our attention."
 PUBLIC_FIELDS = {"kind", "status", "createdAt", "updatedAt", "reply"}
+PRIVATE_CORRECTION = "This private audit note contains the fictional case evidence."
 
 
 class SafetyIntakeHTTPTest(unittest.TestCase):
@@ -74,6 +75,27 @@ class SafetyIntakeHTTPTest(unittest.TestCase):
         status, body = self.guest.call("/api/platform/bootstrap")
         self.assertEqual(status, 200, body)
         return ({row["id"] for row in body["posts"]}, {row["id"] for row in body["comments"]})
+
+    def correction(self, case, *, client=None, csrf=True):
+        return (client or self.staff).call("/api/safety/correct-removal",
+            {"caseId": case["id"], "reason": PRIVATE_CORRECTION}, csrf=csrf)
+
+    def submit_and_remove(self, link, **extra):
+        report = self.report(link=link, **extra)
+        self.assertEqual(self.public_post("submit", report)[0], 201)
+        case = self.queued_case(report)
+        status, result = self.resolve(case)
+        self.assertEqual(status, 200, result)
+        return report, case
+
+    def publish(self, client, text, *, kind="post", metadata=None):
+        metadata = metadata or {}
+        status, receipt = client.call("/api/moderation/enforce", enforcement(text, content_type=kind, context=metadata))
+        self.assertEqual((status, receipt["outcome"]), (200, "clean"), receipt)
+        status, result = client.call("/api/publications/commit", {"text": text, "contentType": kind, "metadata": metadata,
+            "receiptId": receipt["receiptId"], "signature": receipt["signature"]})
+        self.assertEqual(status, 201, result)
+        return result["content"]
 
     def test_guest_submit_retry_and_tracking_keep_private_intake_fields_out_of_the_response(self):
         report = self.report()
@@ -243,6 +265,96 @@ class SafetyIntakeHTTPTest(unittest.TestCase):
         self.assertEqual(posts, posts_before - {"p2"})
         self.assertEqual(comments, comments_before - {"c1", "c5", "c7"})
         self.assertEqual(self.public_post("status", {"reference": post["reference"]})[1]["request"]["reply"], RESPONSE)
+
+    def test_post_and_reply_corrections_restore_exact_text_and_keep_a_private_audit(self):
+        from platform_store import DEMO_PINS
+
+        author, reader = Client(self.base), Client(self.base)
+        self.assertEqual(author.login("u_trusted", DEMO_PINS["u_trusted"])[0], 200)
+        self.assertEqual(reader.login("u_fan", DEMO_PINS["u_fan"])[0], 200)
+        post = self.publish(author, "A clean fictional forehand down the line.")
+        context = {"postId": post["id"]}
+        reply = self.publish(reader, "The next fictional point goes to a tiebreak.", kind="comment", metadata=context)
+        child = self.publish(reader, "We could see a long fictional rally.", kind="comment",
+                             metadata={**context, "parentId": reply["id"]})
+        with self.app["PLATFORM"].connect() as db:
+            db.execute("UPDATE platform_users SET profile_json=json_set(profile_json,'$.personalProfile',1) WHERE user_id='u_trusted'")
+        post_link = f"/feed?post={post['id']}"
+        _, reply_case = self.submit_and_remove(post_link + f"&reply={reply['id']}")
+        post_report, post_case = self.submit_and_remove(post_link)
+        self.assertNotIn(post["id"], self.visible()[0])
+        self.assertNotIn(child["id"], self.visible()[1])
+        self.assertEqual(self.correction(post_case, client=self.guest)[0], 401)
+        self.assertEqual(self.correction(post_case, client=reader)[0], 403)
+        self.assertEqual(self.correction(post_case, csrf=False)[0], 403)
+        self.assertEqual(self.correction(reply_case)[0], 400)
+        candidates = self.staff.call("/api/safety/inbox")[1]["corrections"]
+        self.assertEqual([candidate["id"] for candidate in candidates], [post_case["id"]])
+        self.assertNotIn(post_report["contact"], json.dumps(candidates))
+        status, corrected = self.correction(post_case)
+        self.assertEqual(status, 200, corrected)
+        self.assertEqual(self.correction(post_case), (status, corrected))
+        self.assertIn(post["id"], self.visible()[0])
+        self.assertNotIn(reply["id"], self.visible()[1])
+        self.assertNotIn(child["id"], self.visible()[1])
+        self.assertEqual(self.correction(reply_case)[0], 200)
+        self.assertTrue({reply["id"], child["id"]}.issubset(self.visible()[1]))
+        public = self.public_post("status", {"reference": post_report["reference"]})[1]["request"]
+        self.assertEqual((public["status"], set(public)), ("closed", PUBLIC_FIELDS))
+        self.assertIn("restored the contribution", public["reply"])
+        self.assertNotIn(PRIVATE_CORRECTION, json.dumps(public))
+        with self.app["PLATFORM"].connect() as db:
+            audit = db.execute("SELECT actor,reply FROM safety_intake_events WHERE case_id=? AND status='removal-corrected'",
+                               (post_case["id"],)).fetchall()
+        self.assertEqual([tuple(row) for row in audit], [("u_admin", PRIVATE_CORRECTION)])
+        notifications = self.app["NOTIFICATIONS"].list_for_member("u_trusted")["notifications"]
+        self.assertEqual([notice["kind"] for notice in notifications[:2]], ["safety_restored", "safety_removed"])
+        self.assertNotIn(PRIVATE_CORRECTION, json.dumps(notifications))
+        self.assertNotIn(post_report["contact"], json.dumps(notifications))
+
+    def test_author_removal_and_other_staff_decisions_prevent_restoration(self):
+        from platform_store import DEMO_PINS
+
+        author = Client(self.base)
+        self.assertEqual(author.login("u_trusted", DEMO_PINS["u_trusted"])[0], 200)
+        post = self.publish(author, "A fictional afternoon on the hard court.")
+        link = f"/feed?post={post['id']}"
+        _, case = self.submit_and_remove(link)
+        status, body = author.call("/api/posts/remove", {"postId": post["id"], "expectedRevision": post["revision"]})
+        self.assertEqual(status, 200, body)
+        self.assertEqual(self.correction(case)[0], 400)
+        self.assertNotIn(post["id"], self.visible()[0])
+        _, removed = self.submit_and_remove("/feed?post=p1&reply=c1")
+        _, other = self.submit_and_remove("/feed?post=p1&reply=c1", details="Separate evidence for retention of the fictional removal.")
+        self.assertEqual(self.correction(removed)[0], 400)
+        self.assertEqual(self.correction(other)[0], 400)
+        self.assertNotIn("c1", self.visible()[1])
+
+    def test_legacy_removals_photos_and_author_deleted_held_posts_stay_hidden(self):
+        from platform_store import DEMO_PINS
+
+        author = Client(self.base)
+        self.assertEqual(author.login("u_trusted", DEMO_PINS["u_trusted"])[0], 200)
+        held_post = self.publish(author, "A second fictional afternoon on a hard court.")
+        held = self.report(link=f"/feed?post={held_post['id']}", kind="immediate-safety")
+        self.assertEqual(self.public_post("submit", held)[0], 201)
+        case = self.queued_case(held)
+        self.assertEqual(self.resolve(case, "hold")[0], 200)
+        self.assertEqual(author.call("/api/posts/remove", {"postId": held_post["id"], "expectedRevision": held_post["revision"]})[0], 200)
+        self.assertFalse(self.queued_case(held)["held"])
+        self.assertEqual(self.resolve(case, "restore")[0], 400)
+        self.assertEqual(self.resolve(case, "closed")[0], 200)
+        self.assertNotIn(held_post["id"], self.visible()[0])
+
+        with self.app["PLATFORM"].connect() as db:
+            db.execute("UPDATE platform_posts SET image_url='/fictional-attachment.jpg' WHERE content_id='p1'")
+            db.execute("UPDATE platform_comments SET moderation_status='removed' WHERE content_id='c7'")
+        _, photo_case = self.submit_and_remove("/feed?post=p1")
+        _, legacy_case = self.submit_and_remove("/feed?post=p2&reply=c7")
+        self.assertEqual(self.correction(photo_case)[0], 400)
+        self.assertEqual(self.correction(legacy_case)[0], 400)
+        self.assertNotIn("p1", self.visible()[0])
+        self.assertNotIn("c7", self.visible()[1])
 
 
 if __name__ == "__main__":

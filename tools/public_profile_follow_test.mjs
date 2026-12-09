@@ -2,16 +2,25 @@
 import assert from "node:assert/strict";
 import {beforeEach,mock,test} from "node:test";
 const pages=new URL("../assets/js/pages/",import.meta.url);
-let viewer,profile,state,authenticated,following,outlet,frames,calls,request,destination;
+let viewer,profile,state,authenticated,following,muted,muteRevision,session,outlet,frames,calls,request,destination;
 mock.module(new URL("../store.js?v=4.24.1.brand1",pages),{exports:{
   useCurrentUser:()=>viewer,isServerAuthenticated:()=>authenticated,getState:()=>state,
   getProfile:id=>state.profiles.find(person=>person.id===id),getProfileByHandle:handle=>state.profiles.find(person=>person.handle===handle),
   profilePath:person=>"/user/"+person.handle,isFollowing:()=>following,getFollowerCount:()=>following?3:2,getFollowingCount:()=>1,
   getFollowers:()=>[viewer],getFollowing:()=>[viewer],hasLiked:()=>false,getLikeCount:()=>0,
-  commitSocialSnapshot:(social,_userId,notify=true)=>{following=social.active;if(notify)render();},
-  hydrateServerPlatform:()=>{},
+  commitSocialSnapshot:(social,_userId,notify=true)=>{
+    if (social.kind==="mute") { muted=social.active; if (!notify) muteRevision++; }
+    else following=social.active;
+    if(notify)render();
+  },
+  hydrateServerPlatform:()=>render(),
+  currentMuteRevision:()=>muteRevision,isProfileMuted:id=>authenticated&&muted&&id===profile.id,
 }});
-mock.module(new URL("../serverPlatform.js?v=4.24.1.brand1",pages),{exports:{serverRequest:()=>{},updateSocialPreference:async(kind,targetId,active)=>{calls.push({kind,targetId,active});return request(kind,targetId,active);}}});
+mock.module(new URL("../serverPlatform.js?v=4.24.1.brand1",pages),{exports:{
+  getServerSession:()=>session,
+  serverRequest:async path=>path==="/api/platform/bootstrap" ? {session,social:{muteRevision}} : {unread:0},
+  updateSocialPreference:async(kind,targetId,active)=>{calls.push({kind,targetId,active});return request(kind,targetId,active);},
+}});
 mock.module(new URL("../lib/router.js",pages),{exports:{navigate:path=>{destination=path;setUrl(path);render();}}});
 mock.module(new URL("../lib/publicExperience.js?v=4.24.1.brand1",pages),{exports:{isPublicExperience:()=>true}});
 mock.module(new URL("../lib/conversationShare.js",pages),{exports:{conversationShareStatusHtml:"",conversationShareButton:()=>"",shareConversation(){}}});
@@ -21,16 +30,19 @@ class Node{
   constructor(dataset={}){this.dataset=dataset;this.isConnected=true;this.attrs=new Map();this.hidden=true;this.textContent="";}
   setAttribute(name,value){this.attrs.set(name,value);}removeAttribute(name){this.attrs.delete(name);}
   focus(options){document.activeElement=this;this.lastFocus=options;}
-  closest(selector){if(selector==="[data-follow-user]")return this.dataset.followUser?this:null;if(selector==="[data-profile-tab]")return this.dataset.profileTab?this:null;if(selector===".post, .public-profile-header")return this.header;return null;}
+  closest(selector){if(selector==="[data-follow-user]")return this.dataset.followUser?this:null;if(selector==="[data-mute-profile]")return this.dataset.muteProfile?this:null;if(selector==="[data-profile-tab]")return this.dataset.profileTab?this:null;if(selector===".post, .public-profile-header")return this.header;return null;}
 }
 class Root{
-  constructor(html){this.html=html;this.isConnected=true;this.error=new Node();this.header={querySelector:()=>this.error};
+  constructor(html){this.html=html;this.isConnected=true;this.error=new Node();this.status=new Node();this.header={querySelector:()=>this.error};
     const id=html.match(/<button[^>]+data-follow-user="([^"]+)"/)?.[1];this.follow=id?new Node({followUser:id}):null;if(this.follow)this.follow.header=this.header;
+    const muteId=html.match(/data-mute-profile="([^"]+)"/)?.[1];this.mute=muteId?new Node({muteProfile:muteId}):null;
     this.tabs=[...html.matchAll(/data-profile-tab="([^"]+)"/g)].map(match=>new Node({profileTab:match[1]}));}
   addEventListener(name,callback){if(name==="click")this.click=callback;}
+  querySelector(){return this.error;}
+  querySelectorAll(){return this.mute?[this.mute]:[];}
 }
 class Outlet{
-  set innerHTML(html){if(this.root){this.root.isConnected=false;if(this.root.follow){this.root.follow.isConnected=false;if(document.activeElement===this.root.follow)document.activeElement=document.body;}}this.html=html;this.root=new Root(html);}
+  set innerHTML(html){if(this.root){this.root.isConnected=false;for(const node of [this.root.follow,this.root.mute].filter(Boolean)){node.isConnected=false;if(document.activeElement===node)document.activeElement=document.body;}}this.html=html;this.root=new Root(html);}
   get innerHTML(){return this.html;}querySelector(){return this.root;}contains(){return false;}
 }
 function setUrl(path){const url=new URL(path,"https://fictional.invalid");window.location={pathname:url.pathname,search:url.search,hash:url.hash,href:url.href};}
@@ -39,11 +51,14 @@ function click(control){control.focus();outlet.root.click({target:control});}
 const settle=async()=>{for(let i=0;i<12;i++)await Promise.resolve();};
 const flush=()=>{const ready=frames;frames=[];ready.forEach(callback=>callback());};
 beforeEach(()=>{
-  viewer={id:"fictional-viewer",handle:"viewer",displayName:"Fictional Viewer"};profile={id:"fictional-profile",handle:"fictionalplayer",displayName:"Fictional Player",bio:"A fictional tennis profile.",verificationStatus:"verified_adult",createdAt:"2026-12-01T12:00:00Z",avatarUrl:"/fictional.jpg"};
+  viewer={id:"fictional-viewer",handle:"viewer",displayName:"Fictional Viewer",personalProfile:true};profile={id:"fictional-profile",handle:"fictionalplayer",displayName:"Fictional Player",bio:"A fictional tennis profile.",verificationStatus:"verified_adult",createdAt:"2026-12-01T12:00:00Z",avatarUrl:"/fictional.jpg"};
   state={profiles:[viewer,profile],posts:[{id:"p1",authorId:profile.id,content:"A fictional match observation.",sport:"tennis",createdAt:"2026-12-07T12:00:00Z"}],comments:[]};
-  authenticated=true;following=false;frames=[];calls=[];destination=null;request=async(_kind,_targetId,active)=>({social:{active}});
+  authenticated=true;session={authenticated,user:viewer};following=false;muted=false;muteRevision=0;frames=[];calls=[];destination=null;request=async(kind,_targetId,active)=>({social:{kind,active}});
   globalThis.window={addEventListener(){}};setUrl("/user/fictionalplayer?tab=posts");
-  globalThis.document={body:{},documentElement:{},activeElement:null,getElementById:()=>null,querySelectorAll:()=>outlet.root.follow?[outlet.root.follow]:[]};document.activeElement=document.body;
+  globalThis.document={body:{},documentElement:{},activeElement:null,getElementById:()=>null,
+    querySelector:selector=>selector==="[data-mute-status]"?outlet.root.status:null,
+    querySelectorAll:selector=>{const node=selector==="[data-mute-profile]"?outlet.root.mute:outlet.root.follow;return node?[node]:[];}};
+  document.activeElement=document.body;
   globalThis.requestAnimationFrame=callback=>frames.push(callback);outlet=new Outlet();render();
 });
 
@@ -95,4 +110,25 @@ test("later focus wins and follower/tab routes retain their exact destination",a
 test("public post conversation action keeps its exact accessible link with only icon/count visible",()=>{
   assert.match(outlet.innerHTML,/href="\/feed\?post=p1&amp;from=fictional-profile&amp;tab=posts" aria-label="View conversation, 0 comments">[\s\S]*?<span>0<\/span><\/a>/);
   assert.doesNotMatch(outlet.innerHTML,/<span>View conversation<\/span>/);
+});
+
+test("personal mute hides public-profile activity and announces both changes with keyboard focus",async()=>{
+  assert.match(outlet.innerHTML,/aria-label="Mute profile for Fictional Player">Mute profile<\/button>/);
+  click(outlet.root.mute);await settle();flush();
+  assert.deepEqual(calls,[{kind:"mute",targetId:profile.id,active:true}]);
+  assert.match(outlet.innerHTML,/You muted this profile/);
+  assert.doesNotMatch(outlet.innerHTML,/A fictional match observation/);
+  assert.equal(outlet.root.status.textContent,"Fictional Player muted.");
+  assert.equal(document.activeElement,outlet.root.mute);
+  click(outlet.root.mute);await settle();flush();
+  assert.equal(calls[1].active,false);
+  assert.match(outlet.innerHTML,/A fictional match observation/);
+  assert.equal(outlet.root.status.textContent,"Fictional Player unmuted.");
+  assert.equal(document.activeElement,outlet.root.mute);
+});
+
+test("profile mute is unavailable for guests, shared demo accounts and on your own profile",()=>{
+  authenticated=false;render();assert.doesNotMatch(outlet.innerHTML,/data-mute-profile/);
+  authenticated=true;viewer.personalProfile=false;render();assert.doesNotMatch(outlet.innerHTML,/data-mute-profile/);
+  viewer.personalProfile=true;profile=viewer;render();assert.doesNotMatch(outlet.innerHTML,/data-mute-profile/);
 });

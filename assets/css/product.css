@@ -735,6 +735,32 @@ body.public-experience-active {
 .post[id], .profile-reply-card[id], .comment-thread[id], .reply-comment[id] { scroll-margin-top: 90px; }
 .profile-post-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .profile-report-link { display: inline-flex; align-items: center; min-height: 44px; color: inherit; text-underline-offset: 3px; }
+.profile-mute-action {
+  min-height: 44px;
+  border: 0;
+  padding: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  cursor: pointer;
+}
+.profile-mute-action:focus-visible { outline: 2px solid var(--brand-accent-ink); outline-offset: 3px; }
+.muted-profiles-page { max-width: 700px; }
+.muted-profile-list { display: grid; gap: 10px; width: 100%; margin: 0; padding: 0; list-style: none; }
+.muted-profile-list li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px 16px;
+  border-block-end: 1px solid var(--line);
+  padding-block: 5px 10px;
+}
+.muted-profile-list span { color: var(--muted); }
+.muted-profile-list a { min-height: 44px; align-content: center; overflow-wrap: anywhere; }
+.muted-profile-list button { min-height: 44px; }
 .post-actions-trigger {
   display: inline-grid;
   place-items: center;
@@ -916,6 +942,17 @@ body.public-experience-active {
 .safety-wrap .info-card { margin-block: 14px 20px; padding: clamp(15px, 4vw, 25px); }
 .safety-wrap :is(h2, h3) { margin: 0 0 12px; }
 .safety-links { display: flex; flex-wrap: wrap; gap: 0 15px; }
+.safety-target {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  margin: 0 0 12px;
+  padding: 8px 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--soft);
+  font-size: .9rem;
+}
 .safety-wrap :is(input:not([type=checkbox]), textarea, select) {
   width: 100%;
   min-width: 0;
@@ -935,7 +972,7 @@ body.public-experience-active {
 .safety-checkbox input { width: 20px; height: 20px; flex: none; accent-color: var(--brand-accent-ink); }
 .safety-receipt { border-inline-start: 3px solid var(--brand-accent); padding-inline-start: 12px; }
 .safety-emergency { font-size: .9rem; color: var(--muted); }
-#check-safety-request { scroll-margin-top: 75px; }
+.safety-wrap :is(#check-safety-request, #safety-form-title, select, [tabindex="-1"]) { scroll-margin-top: 75px; }
 @media (max-width: 720px) {
   .product-safety-footer { padding-bottom: max(68px, calc(68px + env(safe-area-inset-bottom))); }
 }

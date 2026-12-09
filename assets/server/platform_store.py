@@ -159,6 +159,15 @@ class PlatformStore:
                     can_post INTEGER NOT NULL DEFAULT 0, pin_salt BLOB, pin_hash BLOB,
                     profile_json TEXT NOT NULL, active INTEGER NOT NULL DEFAULT 1
                 );
+                CREATE TABLE IF NOT EXISTS profile_mutes (
+                    actor TEXT NOT NULL REFERENCES platform_users(user_id) ON DELETE CASCADE,
+                    target TEXT NOT NULL REFERENCES platform_users(user_id) ON DELETE CASCADE,
+                    PRIMARY KEY(actor, target), CHECK(actor <> target)
+                );
+                CREATE TABLE IF NOT EXISTS profile_mute_revisions (
+                    actor TEXT PRIMARY KEY REFERENCES platform_users(user_id) ON DELETE CASCADE,
+                    revision INTEGER NOT NULL
+                );
                 CREATE TABLE IF NOT EXISTS auth_sessions (
                     token_hash TEXT PRIMARY KEY, user_id TEXT NOT NULL, csrf_token TEXT NOT NULL,
                     created_at TEXT NOT NULL, expires_at TEXT NOT NULL, revoked_at TEXT,
@@ -197,6 +206,9 @@ class PlatformStore:
                     created_at TEXT NOT NULL, FOREIGN KEY(author_id) REFERENCES platform_users(user_id)
                 );
                 CREATE INDEX IF NOT EXISTS idx_platform_posts_created ON platform_posts(created_at DESC);
+                CREATE TABLE IF NOT EXISTS platform_author_post_removals (
+                    content_id TEXT PRIMARY KEY REFERENCES platform_posts(content_id), requested_at TEXT NOT NULL
+                );
                 CREATE TABLE IF NOT EXISTS platform_comments (
                     content_id TEXT PRIMARY KEY, publication_id TEXT UNIQUE, post_id TEXT NOT NULL,
                     parent_id TEXT, author_id TEXT NOT NULL, content TEXT NOT NULL,
@@ -641,10 +653,13 @@ class PlatformStore:
         with self.lock, self.connect() as db:
             db.execute("UPDATE auth_sessions SET revoked_at=? WHERE token_hash=?", (now_iso(), token_hash))
 
-    def feed(self):
+    def feed(self, viewer=None):
         with self.lock, self.connect() as db:
-            posts = [self._post_payload(row) for row in db.execute("""SELECT * FROM platform_posts
-                WHERE moderation_status <> 'removed' ORDER BY created_at DESC, content_id DESC""")]
+            posts = [self._post_payload(row) for row in db.execute("""SELECT * FROM platform_posts post
+                WHERE moderation_status <> 'removed' AND NOT EXISTS (
+                    SELECT 1 FROM profile_mutes m WHERE m.actor=? AND m.target=post.author_id
+                )
+                ORDER BY created_at DESC, content_id DESC""", (viewer,))]
             comments = []
             # The feed renders replies within their parent thread. Omit hidden
             # threads in the same payload used by public profile replies.
@@ -654,6 +669,8 @@ class PlatformStore:
                     WHERE moderation_status = 'removed'
                         OR (content_id = ? AND author_id = ? AND post_id = ? AND content = ?)
                         OR (content_id = ? AND author_id = ? AND post_id = ? AND content = ?)
+                        OR EXISTS (SELECT 1 FROM profile_mutes m
+                            WHERE m.actor=? AND m.target=platform_comments.author_id)
                     UNION
                     SELECT child.content_id, child.post_id FROM platform_comments child
                     JOIN hidden_comments parent
@@ -662,11 +679,12 @@ class PlatformStore:
                 SELECT comment.* FROM platform_comments comment
                 JOIN platform_posts post ON post.content_id = comment.post_id
                 WHERE post.moderation_status <> 'removed'
+                    AND NOT EXISTS (SELECT 1 FROM profile_mutes m WHERE m.actor=? AND m.target=post.author_id)
                     AND NOT EXISTS (
                         SELECT 1 FROM hidden_comments hidden WHERE hidden.content_id = comment.content_id
                     )
                 ORDER BY comment.created_at
-            """, (*DEMO_HIDDEN_COMMENT, *APPEARANCE_HIDDEN_COMMENT)):
+            """, (*DEMO_HIDDEN_COMMENT, *APPEARANCE_HIDDEN_COMMENT, viewer, viewer)):
                 comments.append({
                     "id": row["content_id"], "publicationId": row["publication_id"], "postId": row["post_id"],
                     "parentId": row["parent_id"], "authorId": row["author_id"], "content": row["content"],
@@ -678,13 +696,16 @@ class PlatformStore:
             cursor = next((post["id"] for post in posts if post["publicationId"]), None)
             return {"posts": posts, "comments": comments, "feedCursor": cursor}
 
-    def feed_updates(self, after=None, following_user=None):
+    def feed_updates(self, after=None, following_user=None, viewer=None):
         """Check for recently published posts without returning their bodies or photos."""
         with self.lock, self.connect() as db:
             anchor = db.execute("SELECT created_at,content_id FROM platform_posts WHERE content_id=?",
                                 (after,)).fetchone() if after else None
             where = ["p.publication_id IS NOT NULL", "p.moderation_status <> 'removed'", "u.active=1"]
             params = []
+            if viewer:
+                where.append("NOT EXISTS (SELECT 1 FROM profile_mutes m WHERE m.actor=? AND m.target=p.author_id)")
+                params.append(viewer)
             if anchor:
                 where.append("(p.created_at,p.content_id) > (?,?)")
                 params.extend(anchor)

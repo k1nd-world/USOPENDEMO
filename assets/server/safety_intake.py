@@ -1,6 +1,7 @@
 """Private intake for public content reports and safety complaints."""
 import hashlib
 import hmac
+import json
 import re
 import uuid
 from datetime import datetime, timedelta, timezone
@@ -14,6 +15,7 @@ MEMBER_REPORT_KIND = {"Threat or safety concern": "immediate-safety"}
 REFERENCE = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}")
 CONTENT_ID = re.compile(r"[A-Za-z0-9_.-]{1,160}")
 REACTION_ID = re.compile(r"arena_msg_[0-9a-f]{32}")
+CORRECTION_REPLY = "The safety team reviewed this removal and restored the contribution."
 EMAIL = re.compile(r"[^\s@]+@[^\s@]+\.[^\s@]+")
 
 
@@ -61,6 +63,12 @@ class SafetyIntake:
                     target_type TEXT NOT NULL, target_id TEXT NOT NULL, case_id TEXT NOT NULL REFERENCES safety_intake(id),
                     original_status TEXT, PRIMARY KEY(target_type, target_id), UNIQUE(case_id)
                 );
+                CREATE TABLE IF NOT EXISTS safety_intake_removals (
+                    case_id TEXT PRIMARY KEY REFERENCES safety_intake(id), target_type TEXT NOT NULL,
+                    target_id TEXT NOT NULL, original_status TEXT NOT NULL, fingerprint TEXT NOT NULL,
+                    removed_at TEXT NOT NULL, superseded_at TEXT, corrected_at TEXT
+                );
+                CREATE INDEX IF NOT EXISTS safety_intake_removal_target ON safety_intake_removals(target_type,target_id);
             """)
 
     def digest(self, namespace, value):
@@ -225,8 +233,9 @@ class SafetyIntake:
                 target = self._target(row["link"])
                 item = self._content(db, target)
                 state = self._hold(db, target) if item else None
+                held = bool(state and state["case_id"] == row["id"] and not self._author_removed(db, target))
                 result.append({**dict(row), "canRemove": bool(item), "canHold": bool(item and row["kind"] in URGENT
-                    and not state and item["visibility"] == "visible"), "held": bool(state and state["case_id"] == row["id"]),
+                    and not state and item["visibility"] == "visible"), "held": held,
                     "acknowledgedAt": self._ack_time(db, row["id"]) if self.alerts and row["kind"] in URGENT else None,
                     "target": item and {"type":target[0], "preview":item["preview"], "author":item["author"]}})
             return result
@@ -294,6 +303,125 @@ class SafetyIntake:
         return {**dict(row), "member":row["author_id"], "preview":row["content"][:320],
                 "visibility":"removed" if row["moderation_status"] == "removed" else "visible"} if row else None
 
+    @staticmethod
+    def _author_removed(db, target):
+        return target[0] == "post" and db.execute(
+            "SELECT 1 FROM platform_author_post_removals WHERE content_id=?", (target[1],)).fetchone() is not None
+
+    def _conversation_available(self, db, target):
+        post = self.platform._conversation_post(db, target[2])
+        if not post or post["moderation_status"] == "removed":
+            return False
+        # Check all ancestors while allowing the case's own reply to be removed.
+        seen, node = set(), self.platform._conversation_comment(db, target[1])
+        while node and node["post_id"] == target[2]:
+            seen.add(node["content_id"])
+            parent_id = node["parent_id"]
+            if not parent_id:
+                return True
+            if parent_id in seen:
+                return False
+            node = self.platform._conversation_comment(db, parent_id)
+            if node and node["moderation_status"] == "removed":
+                return False
+        return False
+
+    def _removal_fingerprint(self, target, item):
+        fields = {
+            "post": ("content", "member", "revision", "moderation_status", "image_url", "photo_key"),
+            "comment": ("content", "member", "parent_id", "moderation_status"),
+            "reaction": ("arenaId", "participantId", "member", "preview", "visibility", "visibilityAt"),
+        }[target[0]]
+        return self.digest("removal", json.dumps([target, *(item[field] for field in fields)]))
+
+    def _record_removal(self, db, case, target, item, hold, now):
+        db.execute("""UPDATE safety_intake_removals SET superseded_at=?
+            WHERE target_type=? AND target_id=? AND corrected_at IS NULL""", (now, *target[:2]))
+        if case["kind"] in {"intimate-image", "intimate-complaint"} or item.get("image_url") or item.get("photo_key"):
+            return
+        if (hold and hold["case_id"] != case["id"]) or self._author_removed(db, target):
+            return
+        if item["visibility"] != "visible" and not hold:
+            return
+        if target[0] == "comment" and not self._conversation_available(db, target):
+            return
+        original = item.get("moderation_status", "visible")
+        if hold and target[0] != "reaction":
+            original = hold["original_status"]
+        if not original or original == "removed":
+            return
+        removed = self._content(db, target)
+        db.execute("""INSERT INTO safety_intake_removals
+            (case_id,target_type,target_id,original_status,fingerprint,removed_at) VALUES(?,?,?,?,?,?)""",
+            (case["id"], *target[:2], original, self._removal_fingerprint(target, removed), now))
+
+    def _correction_target(self, db, row):
+        target = self._target(row["link"])
+        item = self._content(db, target)
+        if (not item or item["visibility"] != "removed"
+                or target[:2] != (row["target_type"], row["target_id"]) or row["original_status"] == "removed"
+                or self._author_removed(db, target) or self._hold(db, target)
+                or self._removal_fingerprint(target, item) != row["fingerprint"]):
+            return None
+        if item["member"] and not db.execute("SELECT 1 FROM platform_users WHERE user_id=? AND active=1", (item["member"],)).fetchone():
+            return None
+        if target[0] == "comment" and not self._conversation_available(db, target):
+            return None
+        return item
+
+    def corrections(self, actor):
+        self._staff(actor)
+        with self.lock, self.platform.connect() as db:
+            rows = db.execute("""SELECT r.*,s.link FROM safety_intake_removals r JOIN safety_intake s ON s.id=r.case_id
+                WHERE superseded_at IS NULL AND s.status='closed'
+                ORDER BY r.corrected_at IS NOT NULL,r.removed_at DESC LIMIT 100""").fetchall()
+            result = []
+            for row in rows:
+                item = self._correction_target(db, row) if not row["corrected_at"] else None
+                if item or row["corrected_at"]:
+                    result.append({"id":row["case_id"], "type":row["target_type"], "removedAt":row["removed_at"],
+                        "restoredAt":row["corrected_at"], "preview":item and item["preview"], "author":item and item["author"]})
+            return result
+
+    def correct_removal(self, actor, case_id, reason):
+        self._staff(actor)
+        if (not isinstance(case_id, str) or not re.fullmatch(r"safety_[0-9a-f]{32}", case_id)
+                or not isinstance(reason, str) or not 12 <= len(reason.strip()) <= 600):
+            raise ValueError("Choose a removal and write a private correction reason of 12–600 characters.")
+        now = datetime.now(timezone.utc).isoformat()
+        arena_revision = None
+        with self.lock, self.platform.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute("""SELECT r.*,s.link FROM safety_intake_removals r JOIN safety_intake s ON s.id=r.case_id
+                WHERE r.case_id=? AND s.status='closed' AND r.superseded_at IS NULL""", (case_id,)).fetchone()
+            if row and row["corrected_at"]:
+                return {"id":case_id, "restoredAt":row["corrected_at"]}
+            item = self._correction_target(db, row) if row else None
+            if not item:
+                raise ValueError("This removal cannot be safely corrected. Review the related safety decisions first.")
+            kind, content_id = row["target_type"], row["target_id"]
+            if kind == "reaction":
+                arena_revision = self.arena.correct_safety_reaction_removal(db, item)
+            elif kind == "post":
+                db.execute("UPDATE platform_posts SET moderation_status=?,revision=revision+1 WHERE content_id=?",
+                           (row["original_status"], content_id))
+                db.execute("UPDATE social_state SET revision=revision+1 WHERE id=1")
+            else:
+                db.execute("UPDATE platform_comments SET moderation_status=? WHERE content_id=?",
+                           (row["original_status"], content_id))
+            db.execute("UPDATE safety_intake_removals SET corrected_at=? WHERE case_id=?", (now, case_id))
+            db.execute("INSERT INTO safety_intake_events VALUES (?,?,'removal-corrected',?,?)",
+                       (case_id, actor["id"], reason.strip(), now))
+            db.execute("UPDATE safety_intake SET reply=?,updated_at=? WHERE id=?", (CORRECTION_REPLY, now, case_id))
+            db.execute("""UPDATE member_reports SET resolution_reason=? WHERE report_id=(
+                SELECT report_id FROM safety_intake_member_reports WHERE case_id=?)""", (CORRECTION_REPLY, case_id))
+            if item["member"]:
+                record_decision_notification(db, item["member"], actor["id"], "safety", case_id + "_correction",
+                                             "restored", content_kind=kind, created_at=now)
+        if arena_revision is not None:
+            self.arena.notify_safety_revision(arena_revision)
+        return {"id":case_id, "restoredAt":now}
+
     def _set_visibility(self, db, target, item, visibility, *, match_photo=False):
         kind, content_id, _ = target
         if kind == "reaction":
@@ -359,18 +487,25 @@ class SafetyIntake:
                     visibility = "held"
                 elif action == "remove":
                     visibility = "removed"
+                elif owned_hold and self._author_removed(db, target):
+                    if action == "restore":
+                        raise ValueError("The author removed this post. You can close the case without restoring it.")
+                    db.execute("DELETE FROM safety_intake_holds WHERE case_id=?", (case_id,))
                 elif owned_hold:
                     visibility = "visible"
                 else:
                     raise ValueError("This case does not hold the reported contribution.")
-                arena_revision = self._set_visibility(db, target, item, visibility,
-                    match_photo=row["kind"] == "intimate-image" and visibility == "removed")
-                if visibility != "held":
-                    db.execute("DELETE FROM safety_intake_holds WHERE target_type=? AND target_id=?", target[:2])
-                if item["member"] and (visibility != "removed" or item["visibility"] != "removed" or hold):
-                    outcome = "restored" if visibility == "visible" else visibility
-                    record_decision_notification(db, item["member"], actor["id"], "safety",
-                        case_id + "_" + uuid.uuid4().hex, outcome, content_kind=target[0], created_at=now)
+                if visibility:
+                    arena_revision = self._set_visibility(db, target, item, visibility,
+                        match_photo=row["kind"] == "intimate-image" and visibility == "removed")
+                    if visibility == "removed":
+                        self._record_removal(db, row, target, item, hold, now)
+                    if visibility != "held":
+                        db.execute("DELETE FROM safety_intake_holds WHERE target_type=? AND target_id=?", target[:2])
+                    if item["member"] and (visibility != "removed" or item["visibility"] != "removed" or hold):
+                        outcome = "restored" if visibility == "visible" else visibility
+                        record_decision_notification(db, item["member"], actor["id"], "safety",
+                            case_id + "_" + uuid.uuid4().hex, outcome, content_kind=target[0], created_at=now)
             db.execute("UPDATE safety_intake SET status=?,reply=?,updated_at=? WHERE id=?", (status, reply, now, case_id))
             db.execute("INSERT INTO safety_intake_events(case_id,actor,status,reply,created_at) VALUES(?,?,?,?,?)",
                        (case_id, actor["id"], action, reply, now))

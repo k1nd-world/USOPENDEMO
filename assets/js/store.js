@@ -402,6 +402,23 @@ mergeStoredReports();
 let currentUserId = "u_observer";
 let serverAuthenticated = false;
 let serverSocial = null;
+
+function isOlderSocialSnapshot(snapshot) {
+  return serverSocial && serverSocial.viewerId === snapshot.viewerId
+    && (serverSocial.revision > snapshot.revision || (serverSocial.muteRevision || 0) > (snapshot.muteRevision || 0));
+}
+
+export function mutedProfileIds() {
+  return serverAuthenticated && serverSocial?.viewerId === currentUserId ? serverSocial.mutedProfileIds || [] : [];
+}
+
+export function currentMuteRevision() {
+  return serverAuthenticated && serverSocial?.viewerId === currentUserId ? serverSocial.muteRevision || 0 : 0;
+}
+
+export function isProfileMuted(profileId) {
+  return mutedProfileIds().includes(profileId);
+}
 const withdrawnPostIds = new Set();
 const withdrawnCommentIds = new Set();
 
@@ -501,7 +518,7 @@ export function hydrateServerPlatform(payload = {}) {
     : payload.posts;
   if (Array.isArray(payload.comments)) state.comments = withholdWithdrawnComments(payload.comments);
   if (payload.feedCursor === null || typeof payload.feedCursor === "string") state.feedCursor = payload.feedCursor;
-  if (payload.social) serverSocial = payload.social;
+  if (payload.social && !isOlderSocialSnapshot(payload.social)) serverSocial = payload.social;
   emit();
 }
 
@@ -515,8 +532,7 @@ export function appendServerFeedPosts(payload) {
   state.comments.push(...withholdWithdrawnComments(payload.comments.filter(comment => ids.has(comment.postId))));
   state.feedCursor = payload.feedCursor;
   const actor = serverAuthenticated ? currentUserId : null;
-  if (payload.social?.viewerId === actor
-      && (serverSocial?.viewerId !== actor || serverSocial.revision <= payload.social.revision)) {
+  if (payload.social?.viewerId === actor && !isOlderSocialSnapshot(payload.social)) {
     serverSocial = payload.social;
   }
   return posts;
@@ -591,7 +607,7 @@ export function getLegacySocialPreferences(userId) {
 
 export function commitSocialSnapshot(snapshot, actor, notify = true) {
   if (!serverAuthenticated || currentUserId !== actor || snapshot?.viewerId !== actor) return;
-  if (serverSocial?.viewerId === actor && serverSocial.revision > snapshot.revision) return;
+  if (isOlderSocialSnapshot(snapshot)) return;
   serverSocial = snapshot;
   if (notify) emit();
 }

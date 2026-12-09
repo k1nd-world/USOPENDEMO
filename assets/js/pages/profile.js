@@ -91,10 +91,11 @@ function accessNote(user) {
 
 function accountActivity(user) {
   return `<section class="info-card profile-account-activity" aria-labelledby="profile-account-activity-title" data-profile-account-activity>
-    <h2 id="profile-account-activity-title">Submissions and appeals</h2>
+    <h2 id="profile-account-activity-title">${user.personalProfile ? "Activity and safety" : "Submissions and appeals"}</h2>
     <div class="profile-account-links">
       <a class="profile-account-link" data-link href="/submissions" data-profile-submissions><strong>My submissions</strong><span>Track posts, comments and replies you sent for review.</span></a>
       <a class="profile-account-link" data-link href="/appeals" data-profile-appeals><strong>Appeal decisions</strong><span>Ask for a review and check your appeals.</span></a>
+      ${user.personalProfile ? '<a class="profile-account-link" data-link href="/muted-profiles"><strong>Muted profiles</strong><span>Manage whose posts and replies you hide for yourself.</span></a>' : ""}
     </div>
     ${user.personalProfile ? "" : `<div class="profile-account-tools"><a class="text-link" data-link href="/verify">Verification details</a>${isAdmin(user) ? '<a class="text-link" data-link href="/admin">Moderation workspace</a>' : ""}</div>`}
   </section>`;

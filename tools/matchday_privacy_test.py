@@ -115,7 +115,7 @@ class MatchdayPrivacyTest(unittest.TestCase):
             self.assertEqual(self.arena.safety_reaction(db, reaction), {
                 "reactionId": reaction, "arenaId": ARENA_ID, "participantId": self.sender["participantId"],
                 "memberId": "fictional_member", "displayName": self.sender["displayName"],
-                "preview": target["safePreview"], "visibility": "visible",
+                "preview": target["safePreview"], "visibility": "visible", "visibilityAt": None,
             })
             self.assertIsNone(self.arena.safety_reaction(db, private["messageId"]))
             self.assertIsNone(self.arena.safety_reaction(db, "fictional target"))
@@ -236,6 +236,20 @@ class MatchdayPrivacyHttpTest(unittest.TestCase):
         self.assertEqual(staff.call("/api/safety/resolve", restored)[0], 200)
         self.assertEqual(reader.call(focus_url)[1]["arena"]["focusedReaction"]["messageId"], reaction)
         self.assertEqual(self.first_event(sender)["reactionSafetyNotices"][0]["state"], "visible")
+        self.assertEqual(staff.call("/api/safety/resolve", held)[0], 200)
+        removal = {"id": case["id"], "status": "remove", "reply": "We removed the reported fictional reaction after review."}
+        self.assertEqual(staff.call("/api/safety/resolve", removal)[0], 200)
+        self.assertIsNone(reader.call(focus_url)[1]["arena"]["focusedReaction"])
+        self.assertEqual(self.first_event(sender)["reactionSafetyNotices"][0]["state"], "removed")
+        candidate = next(item for item in staff.call("/api/safety/inbox")[1]["corrections"] if item["id"] == case["id"])
+        self.assertEqual((candidate["type"], candidate["preview"]), ("reaction", text))
+        correction = {"caseId":case["id"], "reason":"The private follow-up verified this reaction was removed in error."}
+        self.assertEqual(guest.call("/api/safety/correct-removal", correction)[0], 401)
+        self.assertEqual(staff.call("/api/safety/correct-removal", correction)[0], 200)
+        self.assertEqual(reader.call(focus_url)[1]["arena"]["focusedReaction"]["messageId"], reaction)
+        self.assertEqual(self.first_event(sender)["reactionSafetyNotices"][0]["state"], "visible")
+        self.assertEqual(self.first_event(reader)["reactionSafetyNotices"], [])
+        self.assertIsNone(outsider.call(focus_url)[1]["arena"]["focusedReaction"])
 
 
 if __name__ == '__main__': unittest.main()

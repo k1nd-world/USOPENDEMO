@@ -10,6 +10,7 @@ const TYPE_LABELS = {
 };
 const URGENT = new Set(["child-safety", "immediate-safety", "intimate-image", "intimate-complaint"]);
 const OUTCOMES = new Set(["reviewing", "closed", "hold", "restore", "remove"]);
+const CONTRIBUTION_LABELS = {post:"Post", comment:"Reply", reaction:"Matchday reaction"};
 const DATE = new Intl.DateTimeFormat("en-GB", {
   day:"numeric", month:"short", year:"numeric", hour:"2-digit", minute:"2-digit",
   timeZone:"Europe/London", timeZoneName:"short",
@@ -84,9 +85,15 @@ export function mountSafetyInbox(panel, hasAccess) {
     <button class="btn btn-ghost" type="button" data-safety-inbox-refresh>Refresh safety inbox</button>
     <p class="form-error" role="alert" data-safety-inbox-error hidden></p>
     <p role="status" tabindex="-1" data-safety-inbox-feedback></p>
+    <details data-safety-inbox-correction-section hidden>
+      <summary>Recent removal corrections</summary>
+      <p>You can restore an exact text contribution after confirming the removal was a mistake. Use manual review for photos and earlier removals.</p>
+      <div data-safety-inbox-corrections></div>
+    </details>
     <div data-safety-inbox-rows></div>`;
   const find = name => panel.querySelector(`[data-safety-inbox-${name}]`);
   const refresh = find("refresh"), list = find("rows"), error = find("error"), feedback = find("feedback");
+  const correctionList = find("corrections"), correctionSection = find("correction-section");
 
   function updateCount() {
     find("count").textContent = loading ? "Loading…" : loaded ? `${rows.size} open` : "Not confirmed";
@@ -95,6 +102,8 @@ export function mountSafetyInbox(panel, hasAccess) {
   }
   function hideRestrictedData() {
     rows.clear(); drafts.clear(); list.innerHTML = ""; feedback.textContent = ""; loaded = false;
+    if (correctionList) correctionList.innerHTML = "";
+    if (correctionSection) correctionSection.hidden = true;
     const delivery = find("alerts");
     if (delivery) { delivery.textContent = ""; delivery.hidden = true; }
   }
@@ -123,6 +132,7 @@ export function mountSafetyInbox(panel, hasAccess) {
       for (const id of drafts.keys()) if (!rows.has(id)) drafts.delete(id);
       loaded = true;
       list.innerHTML = result.rows.map(item => caseRow(item, drafts.get(item.id))).join("");
+      showCorrections(result.corrections || []);
       const linked = new URLSearchParams(globalThis.window?.location?.search).get("safety");
       if (linked && rows.has(linked) && !panel.dataset.safetyFocus) {
         const target = [...list.querySelectorAll("[data-safety-case]")].find(form => form.dataset.safetyCase === linked);
@@ -136,6 +146,72 @@ export function mountSafetyInbox(panel, hasAccess) {
       error.hidden = false;
     } finally {
       if (current()) { loading = false; list.setAttribute("aria-busy", "false"); updateCount(); }
+    }
+  }
+  function correctionRow(item, reason) {
+    const label = CONTRIBUTION_LABELS[item.type] || "Contribution";
+    if (item.restoredAt) {
+      return `<article class="review-item"><strong>${label} restored</strong>
+        <p>Removed ${caseDate(item.removedAt)} · restored ${caseDate(item.restoredAt)}</p></article>`;
+    }
+    return `<form class="review-item" data-safety-correction="${escapeHtml(item.id)}">
+      <div class="review-item-head"><strong>${label}</strong><span>Removed ${caseDate(item.removedAt)}</span></div>
+      <details><summary>Contribution and author</summary><p>${escapeHtml(item.author || "Community member")}</p>
+        <p class="reported-content">${escapeHtml(item.preview || "No text was attached.")}</p></details>
+      <label class="field"><span>Private reason for restoring</span>
+        <textarea name="reason" required minlength="12" maxlength="600" rows="3">${escapeHtml(reason || "")}</textarea>
+        <small>The audit log keeps this reason. The author and reporter receive separate updates.</small>
+      </label>
+      <p class="form-error" data-safety-correction-error role="alert" tabindex="-1" hidden></p>
+      <button class="btn btn-teal btn-sm" type="submit">Restore contribution</button>
+    </form>`;
+  }
+  function showCorrections(items) {
+    if (!correctionList || !correctionSection) return;
+    const reasons = new Map([...correctionList.querySelectorAll("[data-safety-correction]")]
+      .map(form => [form.dataset.safetyCorrection, form.elements.reason.value]));
+    correctionSection.hidden = false;
+    correctionList.innerHTML = items.map(item => correctionRow(item, reasons.get(item.id))).join("")
+      || '<p class="adm-empty">There are no recent removals eligible for correction.</p>';
+  }
+  async function saveCorrection(form, button, reason, alert) {
+    const caseId = form.dataset.safetyCorrection;
+    if (!current() || !form.isConnected || loading || pending.has(caseId)) return;
+    pending.add(caseId);
+    updateCount();
+    form.setAttribute("aria-busy", "true");
+    form.elements.reason.disabled = true;
+    if (button) button.disabled = true;
+    alert.hidden = true;
+    let saved = false;
+    try {
+      const {correction} = await serverRequest("/api/safety/correct-removal", {
+        method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify({caseId, reason}),
+      });
+      if (!current()) return;
+      if (correction?.id !== caseId || !correction.restoredAt) throw new Error("The correction could not be confirmed.");
+      form.remove();
+      feedback.textContent = "Contribution restored. The correction has been recorded.";
+      saved = true;
+    } catch (problem) {
+      if (!current()) return;
+      if ([401,403].includes(problem.status)) {
+        hideRestrictedData();
+        error.textContent = "Access to the safety inbox could not be confirmed. Check your access and refresh.";
+        error.hidden = false;
+      } else {
+        alert.textContent = problem.status === 400 ? problem.message : "The correction could not be confirmed. Your reason is still here.";
+        alert.hidden = false;
+      }
+    } finally {
+      pending.delete(caseId);
+      if (current()) {
+        form.setAttribute("aria-busy", "false");
+        form.elements.reason.disabled = false;
+        if (button) button.disabled = false;
+        updateCount();
+        if (saved) void load();
+      }
     }
   }
   async function save(form, status, reply) {
@@ -257,6 +333,27 @@ export function mountSafetyInbox(panel, hasAccess) {
       onClose:() => { closeConfirmation = null; },
       buttons:[{label:"Cancel", class:"btn-teal"}, {label:holding ? "Hide pending review" : "Remove content and close",
         class:"btn-danger", onClick:() => save(form, status, reply)}],
+    });
+  });
+  correctionList?.addEventListener("submit", event => {
+    event.preventDefault();
+    const form = event.target, button = event.submitter, caseId = form.dataset.safetyCorrection;
+    if (!current() || !caseId || loading || pending.has(caseId)) return;
+    const reason = form.elements.reason.value.trim(), alert = form.querySelector("[data-safety-correction-error]");
+    if (reason.length < 12 || reason.length > 600) {
+      alert.textContent = "Write a private reason of 12–600 characters.";
+      alert.hidden = false;
+      form.elements.reason.focus();
+      return;
+    }
+    alert.hidden = true;
+    closeConfirmation = openModal({
+      title:"Restore this contribution?",
+      bodyHtml:"<p>Confirm you reviewed the removal and found it was a mistake. Restoring makes the contribution visible again where it was posted.</p>",
+      returnFocus:() => current() ? form.isConnected ? alert.hidden ? button || form.elements.reason : alert : feedback : null,
+      onClose:() => { closeConfirmation = null; },
+      buttons:[{label:"Cancel", class:"btn-teal"}, {label:"Restore contribution", class:"btn-ghost",
+        onClick:() => saveCorrection(form, button, reason, alert)}],
     });
   });
   const cleanup = () => {

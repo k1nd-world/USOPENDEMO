@@ -30,10 +30,11 @@ export function conversationSignInHref(search) {
 
 // A removed/missing ancestor makes its descendants unavailable too. This also
 // keeps stale browser fixtures and cyclic/orphan records out of public views.
-export function visibleConversationComments(state, postId) {
-  if (isSafetyHiddenPost(postId) || !state.posts.some(post => post.id === postId && post.moderationStatus !== "removed")) return [];
+export function visibleConversationComments(state, postId, isAuthorMuted = () => false) {
+  if (isSafetyHiddenPost(postId) || !state.posts.some(post => post.id === postId
+      && post.moderationStatus !== "removed" && !isAuthorMuted(post.authorId))) return [];
   const comments = state.comments.filter(comment => comment.postId === postId && comment.moderationStatus !== "removed"
-    && !isSafetyHiddenComment(comment.id));
+    && !isSafetyHiddenComment(comment.id) && !isAuthorMuted(comment.authorId));
   const byId = new Map(comments.map(comment => [comment.id, comment]));
   return comments.filter(comment => {
     const seen = new Set([comment.id]);

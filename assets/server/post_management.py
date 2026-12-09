@@ -2,6 +2,7 @@
 import hashlib
 import json
 
+from evidence_store import now_iso
 from policy_engine import RANK
 from post_attachment import SAMPLE_PHOTOS
 from public_emoji import validate_public_emoji
@@ -119,4 +120,6 @@ class PostManagement:
                 revision += 1
                 db.execute("UPDATE platform_posts SET moderation_status='removed',revision=? WHERE content_id=?", (revision, post_id))
                 db.execute("UPDATE social_state SET revision=revision+1 WHERE id=1")
+            # An owner's removal request still counts when moderation already hid the post.
+            db.execute("INSERT OR IGNORE INTO platform_author_post_removals VALUES (?,?)", (post_id, now_iso()))
             return {"removedId": post_id, "revision": revision}

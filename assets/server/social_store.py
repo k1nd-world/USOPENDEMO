@@ -55,9 +55,20 @@ class SocialStore:
     @staticmethod
     def _snapshot(db, actor):
         revision = db.execute("SELECT revision FROM social_state WHERE id=1").fetchone()[0]
+        mutes = {}
+        if actor:
+            mute_revision = db.execute("SELECT revision FROM profile_mute_revisions WHERE actor=?", (actor,)).fetchone()
+            mutes = {
+                "muteRevision": mute_revision[0] if mute_revision else 0,
+                "mutedProfileIds": [row[0] for row in db.execute("""
+                    SELECT m.target FROM profile_mutes m JOIN platform_users u ON u.user_id=m.target
+                    WHERE m.actor=? AND u.active=1 ORDER BY m.target
+                """, (actor,))],
+            }
         return {
             "viewerId": actor,
             "revision": revision,
+            **mutes,
             "likedPostIds": [row[0] for row in db.execute("""SELECT l.target FROM social_likes l
                 JOIN platform_posts p ON p.content_id=l.target JOIN platform_users u ON u.user_id=p.author_id
                 WHERE l.actor=? AND l.active=1 AND p.moderation_status<>'removed' AND u.active=1""", (actor,))] if actor else [],
@@ -73,12 +84,22 @@ class SocialStore:
         if not isinstance(payload, dict):
             raise ValueError("Choose a valid social action.")
         kind, target, active = payload.get("kind"), payload.get("targetId"), payload.get("active")
-        if kind not in ("like", "follow") or type(active) is not bool:
+        if kind not in ("like", "follow", "mute") or type(active) is not bool:
             raise ValueError("Choose a valid social action.")
         with self.platform.lock, self.platform.connect() as db:
+            if kind == "mute" and not db.execute("""
+                SELECT 1 FROM platform_users WHERE user_id=? AND active=1 AND json_extract(profile_json,'$.personalProfile')=1
+            """, (actor,)).fetchone():
+                raise PermissionError("Sign in with a personal profile to mute someone.")
             if not self._target_exists(db, kind, actor, target):
                 raise ValueError("This post or profile is no longer available for that action.")
-            if self._write(db, kind, actor, target, active):
+            if kind == "mute":
+                sql = ("INSERT INTO profile_mutes VALUES (?,?) ON CONFLICT DO NOTHING" if active
+                       else "DELETE FROM profile_mutes WHERE actor=? AND target=?")
+                if db.execute(sql, (actor, target)).rowcount:
+                    db.execute("""INSERT INTO profile_mute_revisions VALUES (?,1)
+                        ON CONFLICT(actor) DO UPDATE SET revision=revision+1""", (actor,))
+            elif self._write(db, kind, actor, target, active):
                 db.execute("UPDATE social_state SET revision=revision+1 WHERE id=1")
             return self._snapshot(db, actor)
 

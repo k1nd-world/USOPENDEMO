@@ -2,7 +2,7 @@
 
 import {
   useCurrentUser, getState, getProfile, getProfileByHandle, profilePath, isFollowing, getFollowerCount,
-  getFollowingCount, getFollowers, getFollowing, hasLiked, getLikeCount, commitSocialSnapshot, isServerAuthenticated,
+  getFollowingCount, getFollowers, getFollowing, hasLiked, getLikeCount, commitSocialSnapshot, isServerAuthenticated, isProfileMuted,
 } from "../store.js?v=4.24.1.brand1";
 import { escapeHtml, timeAgo, fmtDate, fmtCount } from "../lib/util.js";
 import { authorBadges, heartIcon, commentIcon } from "../lib/ui.js";
@@ -13,6 +13,7 @@ import { isSafetyHiddenPost } from "../lib/safetyVisibility.js";
 import { conversationShareButton, conversationShareStatusHtml, shareConversation } from "../lib/conversationShare.js";
 import { postDateHtml, profileSocialSignIn, showSocialError } from "../lib/socialPresentation.js";
 import { renderMentions } from "../lib/mentions.js";
+import { muteStatusHtml, profileMuteButton, updateProfileMute } from "../lib/memberMutes.js";
 import { openPostPhoto, postPhotoHtml } from "../lib/postPhoto.js";
 import { openPostActions, postActionsButton, postActionStatusHtml } from "../lib/postActions.js";
 import { updateSocialPreference } from "../serverPlatform.js?v=4.24.1.brand1";
@@ -59,21 +60,24 @@ export function renderPublicProfile(outlet, params = {}) {
     return;
   }
 
-  const posts = state.posts
+  const muted = isProfileMuted(profile.id);
+  const posts = muted ? [] : state.posts
     .filter((post) => post.authorId === profile.id && post.moderationStatus !== "removed" && !isSafetyHiddenPost(post.id))
     .sort((a, b) => new Date(b.sampleDisplayAt || b.createdAt) - new Date(a.sampleDisplayAt || a.createdAt));
-  const publicComments = state.posts.flatMap(post => visibleConversationComments(state, post.id));
+  const publicComments = muted ? [] : state.posts.flatMap(post => visibleConversationComments(state, post.id, isProfileMuted));
   const replies = publicComments
     .filter((comment) => comment.authorId === profile.id)
     .sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
   const requestedTab = new URLSearchParams(window.location.search).get("tab");
   const tab = PROFILE_TABS.has(requestedTab) ? requestedTab : activeTabs.get(profile.id) || "posts";
   const ownProfile = isServerAuthenticated() && viewer.id === profile.id;
+  const canMute = isServerAuthenticated() && viewer.personalProfile && !ownProfile;
 
   outlet.innerHTML = `
     <div class="public-profile-wrap" data-profile-id="${escapeHtml(profile.id)}">
       ${conversationShareStatusHtml}
       ${postActionStatusHtml}
+      ${canMute ? muteStatusHtml : ""}
       <div class="public-profile-cover ${profile.isAthlete ? "athlete-cover-variant" : ""}"></div>
       <section class="public-profile-header">
         <img class="avatar public-profile-avatar" src="${profile.avatarUrl}" alt="">
@@ -95,6 +99,7 @@ export function renderPublicProfile(outlet, params = {}) {
         <div class="public-profile-counts">
           <button class="count-link" data-profile-tab="followers"><b data-follower-count>${fmtCount(getFollowerCount(profile.id))}</b> followers</button>
           <button class="count-link" data-profile-tab="following"><b>${fmtCount(getFollowingCount(profile.id))}</b> following</button>
+          ${canMute ? profileMuteButton(profile, muted, "profile-mute-action") : ""}
           ${ownProfile ? "" : `<a class="profile-report-link" data-link href="/safety?profile=${encodeURIComponent(profile.handle || profile.id)}">Report profile</a>`}
         </div>
       </section>
@@ -106,7 +111,7 @@ export function renderPublicProfile(outlet, params = {}) {
       </nav>
 
       <section class="public-profile-content" data-profile-content>
-        ${renderTab(tab, profile, viewer, state, posts, replies, publicMode)}
+        ${renderTab(tab, profile, viewer, state, posts, replies, publicMode, muted)}
       </section>
     </div>`;
 
@@ -129,9 +134,12 @@ function followButton(viewer, profile, tab) {
   return `<button type="button" class="follow-action follow-action--profile${following ? " is-following" : ""}" data-follow-user="${escapeHtml(profile.id)}" aria-pressed="${following}" aria-label="${label}">${following ? "Following" : "Follow"}</button>`;
 }
 
-function renderTab(tab, profile, viewer, state, posts, replies, publicMode) {
+function renderTab(tab, profile, viewer, state, posts, replies, publicMode, muted) {
+  if (muted && (tab === "posts" || tab === "replies")) {
+    return emptyState("You muted this profile", "Their posts and replies are hidden for you.");
+  }
   if (tab === "replies") return renderReplies(replies, state, profile);
-  if (tab === "about") return renderAbout(profile, state, publicMode);
+  if (tab === "about") return renderAbout(profile, posts, replies, publicMode, muted);
   if (tab === "followers") return renderPeopleList("Followers", getFollowers(profile.id), publicMode);
   if (tab === "following") return renderPeopleList("Following", getFollowing(profile.id), publicMode);
   return renderPosts(posts, viewer, state, profile);
@@ -143,7 +151,7 @@ function renderPosts(posts, viewer, state, profile) {
     const signedIn = isServerAuthenticated();
     const liked = signedIn && hasLiked(viewer.id, post.id);
     const likeCount = getLikeCount(post.id);
-    const commentCount = visibleConversationComments(state, post.id).length;
+    const commentCount = visibleConversationComments(state, post.id, isProfileMuted).length;
     const href = conversationHref(post.id, { from:profile.id, tab:"posts" });
     return `<article class="post profile-post" id="activity-post-${escapeHtml(post.id)}" tabindex="-1">
       <header class="profile-post-head">
@@ -180,11 +188,8 @@ function renderReplies(replies, state, profile) {
   }).join("")}</div>`;
 }
 
-function renderAbout(profile, state, publicMode) {
-  const authoredComments = state.comments.filter((comment) => comment.authorId === profile.id && comment.moderationStatus !== "removed").length;
-  const likesReceived = state.posts
-    .filter((post) => post.authorId === profile.id)
-    .reduce((total, post) => total + getLikeCount(post.id), 0);
+function renderAbout(profile, posts, replies, publicMode, muted) {
+  const likesReceived = posts.reduce((total, post) => total + getLikeCount(post.id), 0);
   return `<div class="profile-about-grid">
     <div class="info-card">
       <div class="card-eyebrow">About</div>
@@ -193,15 +198,15 @@ function renderAbout(profile, state, publicMode) {
       <div class="kvline"><span class="k">Favourite sport</span><span class="v">${escapeHtml(profile.favouriteSport || "Sport")}</span></div>
       <div class="kvline"><span class="k">Location</span><span class="v">${escapeHtml(profile.location || "Not shared")}</span></div>
     </div>
-    <div class="info-card">
+    ${muted ? "" : `<div class="info-card">
       <div class="card-eyebrow">Community activity</div>
       <div class="metric-grid compact-metrics">
-        <div class="metric accent"><b>${state.posts.filter((post) => post.authorId === profile.id && post.moderationStatus !== "removed" && !isSafetyHiddenPost(post.id)).length}</b><span>Posts</span></div>
-        <div class="metric"><b>${authoredComments}</b><span>Replies</span></div>
+        <div class="metric accent"><b>${posts.length}</b><span>Posts</span></div>
+        <div class="metric"><b>${replies.length}</b><span>Replies</span></div>
         <div class="metric accent"><b>${likesReceived}</b><span>Likes received</span></div>
         <div class="metric"><b>${publicMode ? fmtCount(getFollowerCount(profile.id)) : profile.trustScore || 0}</b><span>${publicMode ? "Followers" : "Trust score"}</span></div>
       </div>
-    </div>
+    </div>`}
   </div>`;
 }
 
@@ -230,6 +235,12 @@ function attachProfileHandlers(root, profile, viewer) {
     if (share) { shareConversation(share); return; }
     const actions = event.target.closest('[data-action="post-actions"]');
     if (actions) { openPostActions(actions, {from:profile.id, tab:"posts"}); return; }
+
+    const mute = event.target.closest("[data-mute-profile]");
+    if (mute) {
+      updateProfileMute(root, mute, profile);
+      return;
+    }
 
     const follow = event.target.closest("[data-follow-user]");
     if (follow) {

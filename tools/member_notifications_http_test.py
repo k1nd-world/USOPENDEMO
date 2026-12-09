@@ -147,6 +147,75 @@ class MemberNotificationsHTTPTest(unittest.TestCase):
         self.assertEqual(client.call("/api/notifications?before=invalid")[0], 400)
         self.assertEqual(client.call("/api/notifications/read", {"id": True})[0], 400)
 
+    def test_personal_mutes_keep_feed_replies_and_interaction_alerts_private(self):
+        publisher = self.create_account("muteauthor", "publisher")
+        member = self.create_account("mutereader")
+        other = self.create_account("muteother", "publisher")
+        guest = Client(self.base)
+        target = "member_muteauthor"
+        action = {"kind": "mute", "targetId": target, "active": True}
+        post = self.publish(publisher, self.checked_content(
+            publisher, "Good to see you at practice, @mutereader.", "post"))
+        comment = self.publish(publisher, self.checked_content(
+            publisher, "That rally was impressive.", "comment", post_id="p1"))
+        reply = self.publish(other, self.checked_content(
+            other, "The footwork stood out to me, @mutereader.", "comment", post_id="p1", parent_id=comment["id"]))
+        unrelated = self.publish(other, self.checked_content(
+            other, "Some excellent serves in that set.", "comment", post_id="p1"))
+        self.assertEqual(self.inbox(member)["unread"], 2)
+        self.assertEqual(member.call("/api/social/preferences", {"kind": "follow", "targetId": target, "active": True})[0], 200)
+        self.assertIn(post["id"], member.call("/api/feed/updates?view=following")[1]["postIds"])
+        self.assertEqual(guest.call("/api/social/preferences", action, csrf=False)[0], 401)
+        self.assertEqual(member.call("/api/social/preferences", action, csrf=False)[0], 403)
+        self.assertEqual(self.staff.call("/api/social/preferences", action)[0], 403)
+        self.assertEqual(member.call("/api/social/preferences", dict(action, targetId="member_mutereader"))[0], 400)
+
+        guest_graph = guest.call("/api/platform/bootstrap")[1]["social"]
+        status, muted = member.call("/api/social/preferences", action)
+        self.assertEqual(status, 200, muted)
+        self.assertEqual(muted["social"]["mutedProfileIds"], [target])
+        self.assertEqual(member.call("/api/social/preferences", action)[1]["social"], muted["social"])
+        self.assertEqual(guest.call("/api/platform/bootstrap")[1]["social"], guest_graph)
+        self.assertNotIn("mutedProfileIds", guest_graph)
+        self.assertEqual(publisher.call("/api/platform/bootstrap")[1]["social"]["mutedProfileIds"], [])
+
+        reopened = Client(self.base)
+        self.assertEqual(reopened.login("member_mutereader", PASSWORD)[0], 200)
+        personal_feed = reopened.call("/api/platform/bootstrap")[1]
+        self.assertEqual(personal_feed["social"]["mutedProfileIds"], [target])
+        self.assertNotIn(post["id"], [item["id"] for item in personal_feed["posts"]])
+        comment_ids = {item["id"] for item in personal_feed["comments"]}
+        self.assertIn(unrelated["id"], comment_ids)
+        self.assertFalse({comment["id"], reply["id"]} & comment_ids)
+        for view in ("community", "following"):
+            self.assertNotIn(post["id"], reopened.call(f"/api/feed/updates?view={view}")[1]["postIds"])
+        for client in (guest, other, self.staff):
+            public_feed = client.call("/api/platform/bootstrap")[1]
+            self.assertIn(post["id"], [item["id"] for item in public_feed["posts"]])
+            self.assertTrue({comment["id"], reply["id"]} <= {item["id"] for item in public_feed["comments"]})
+
+        self.assertEqual(self.inbox(reopened)["notifications"], [])
+        self.assertEqual(reopened.call("/api/notifications/unread")[1]["unread"], 0)
+        fresh_mention = self.publish(publisher, self.checked_content(
+            publisher, "Great match today, @mutereader.", "post"))
+        self.assertEqual(self.inbox(reopened)["notifications"], [])
+        with self.app["PLATFORM"].connect() as db:
+            from member_notifications import record_decision_notification
+            record_decision_notification(db, "member_mutereader", "u_admin", "appeal", "ap_mute_fixture", "upheld")
+        self.assertEqual([item["caseId"] for item in self.inbox(reopened)["notifications"]], ["ap_mute_fixture"])
+
+        status, unmuted = reopened.call("/api/social/preferences", dict(action, active=False))
+        self.assertEqual(status, 200, unmuted)
+        self.assertEqual(unmuted["social"]["mutedProfileIds"], [])
+        self.assertEqual(unmuted["social"]["muteRevision"], muted["social"]["muteRevision"] + 1)
+        feed = member.call("/api/platform/bootstrap")[1]
+        self.assertEqual(feed["social"]["mutedProfileIds"], [])
+        self.assertIn(post["id"], [item["id"] for item in feed["posts"]])
+        self.assertIn(post["id"], member.call("/api/feed/updates?view=following")[1]["postIds"])
+        inbox_sources = {item.get("postId") for item in self.inbox(reopened)["notifications"]}
+        self.assertIn(post["id"], inbox_sources)
+        self.assertNotIn(fresh_mention["id"], inbox_sources)
+
     def held(self, author, kind="post", post_id=None, parent_id=None):
         request = self.checked_content(author, "A private fictional tennis observation for owner review.", kind,
                                        post_id=post_id, parent_id=parent_id, outcome="review")

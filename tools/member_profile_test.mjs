@@ -119,7 +119,8 @@ test("personal identity leads, Edit is primary and account actions are visible t
   assert.match(html, /<h1[^>]*>Fictional Player<\/h1>/); assert.match(html, /Weekend tennis/);
   assert.match(html, /class="btn btn-teal"[^>]*data-profile-edit-toggle/);
   assert.match(html, /class="btn btn-ghost"[^>]*href="\/user\/fictionalplayer"[^>]*data-public-profile-preview/);
-  assert.match(html, /<h2[^>]*>Submissions and appeals<\/h2>/);
+  assert.match(html, /<h2[^>]*>Activity and safety<\/h2>/);
+  assert.match(html, /href="\/muted-profiles"><strong>Muted profiles/);
   assert.match(html, /Public bio/);
   assert.match(html, /aria-describedby="profile-public-preview-help"/);
   assert.match(html, /See your name, bio and contributions as other people see them/);

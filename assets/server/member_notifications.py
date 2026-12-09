@@ -141,9 +141,10 @@ def record_publication_notifications(db, author_id, text, post_id, *, comment_id
     recipients = {}
     for row in db.execute("""
         SELECT user_id, lower(json_extract(profile_json, '$.handle')) AS handle
-        FROM platform_users
+        FROM platform_users member
         WHERE active=1 AND user_id<>? AND json_extract(profile_json, '$.personalProfile')=1
-    """, (author_id,)):
+            AND NOT EXISTS (SELECT 1 FROM profile_mutes m WHERE m.actor=member.user_id AND m.target=?)
+    """, (author_id, author_id)):
         if row["user_id"] == direct_recipient:
             recipients[row["user_id"]] = "reply" if parent_id else "comment"
         elif row["handle"] in handles:
@@ -164,14 +165,18 @@ _VISIBLE = """
     LEFT JOIN platform_users actor ON actor.user_id=n.actor_id
     LEFT JOIN platform_posts post ON post.content_id=n.post_id
     WHERE n.recipient_id=? AND (n.case_type IS NOT NULL OR (
-        actor.active=1 AND post.moderation_status<>'removed' AND (n.comment_id IS NULL OR EXISTS (
+        actor.active=1 AND post.moderation_status<>'removed'
+        AND NOT EXISTS (SELECT 1 FROM profile_mutes m WHERE m.actor=n.recipient_id AND m.target IN (n.actor_id,post.author_id))
+        AND (n.comment_id IS NULL OR EXISTS (
         WITH RECURSIVE parents(content_id, parent_id) AS (
-            SELECT content_id, parent_id FROM platform_comments
+            SELECT content_id, parent_id FROM platform_comments comment
             WHERE content_id=n.comment_id AND post_id=n.post_id AND moderation_status<>'removed'
+                AND NOT EXISTS (SELECT 1 FROM profile_mutes m WHERE m.actor=n.recipient_id AND m.target=comment.author_id)
             UNION
             SELECT c.content_id, c.parent_id FROM platform_comments c
             JOIN parents p ON c.content_id=p.parent_id
             WHERE c.post_id=n.post_id AND c.moderation_status<>'removed'
+                AND NOT EXISTS (SELECT 1 FROM profile_mutes m WHERE m.actor=n.recipient_id AND m.target=c.author_id)
         )
         SELECT 1 FROM parents WHERE parent_id IS NULL
     ))))

@@ -1,5 +1,5 @@
 import { serverRequest } from "../serverPlatform.js?v=4.24.1.brand1";
-import { conversationHref, safeConversationId } from "../lib/conversation.js";
+import { conversationHref, conversationRequest, safeConversationId } from "../lib/conversation.js";
 import { escapeHtml } from "../lib/util.js";
 import { hideReportedLink } from "../lib/safetyVisibility.js";
 
@@ -9,8 +9,8 @@ const TYPES = {
   "child-safety":"Content that could harm a child",
   "immediate-safety":"An immediate threat or safety concern",
   "intimate-image":"An intimate image shared without consent",
-  complaint:"A complaint about K1ND.WORLD’s safety decisions or process",
-  "intimate-complaint":"A complaint about an intimate image report",
+  complaint:"Complaint about a safety decision or process",
+  "intimate-complaint":"Complaint about an intimate image report",
 };
 const STATUS = {received:"Received", reviewing:"In review", closed:"Decision recorded"};
 
@@ -24,8 +24,12 @@ function request(path, body) {
 
 function prefilledLink() {
   const params = new URLSearchParams(window.location.search);
+  const targetParams = ["post", "reply", "profile", "reaction", "from"];
+  if (targetParams.some(name => params.getAll(name).length > 1)) return "";
   const post = params.get("post"), reply = params.get("reply"), profile = params.get("profile");
   const reaction = params.get("reaction");
+  if ([post, profile, reaction, params.get("from")].filter(Boolean).length !== 1) return "";
+  if (params.has("reply") && (!post || !safeConversationId(reply))) return "";
   if (reaction && /^arena_msg_[0-9a-f]{32}$/.test(reaction)) return "/arena?reaction=" + reaction;
   if (safeConversationId(post)) return conversationHref(post, {replyId:reply});
   if (safeConversationId(profile)) return "/user/" + encodeURIComponent(profile);
@@ -36,16 +40,38 @@ function prefilledLink() {
 function localLink(value) {
   if (!value.trim()) return "";
   const url = new URL(value.trim(), window.location.origin);
-  if (url.origin !== window.location.origin || url.username || url.password) throw new Error("Use a link to the content on K1ND.WORLD.");
+  if (url.origin !== window.location.origin || url.username || url.password || url.pathname.startsWith("//")) {
+    throw new Error("Use a link to the content on K1ND.WORLD.");
+  }
   return url.pathname + url.search + url.hash;
+}
+
+function linkedContent(value) {
+  let link;
+  try { link = localLink(value); }
+  catch { return ""; }
+  if (!link) return "";
+  const url = new URL(link, window.location.origin);
+  const params = url.searchParams;
+  if (["post", "reply", "reaction"].some(name => params.getAll(name).length > 1)) return "";
+  if ((url.pathname === "/" || url.pathname === "/feed") && !params.has("reaction")) {
+    const { postId, replyId, replyRequested } = conversationRequest(params);
+    if (postId) return replyRequested ? (replyId ? "Feed reply" : "") : "Feed post";
+  }
+  if (url.pathname === "/arena" && !params.has("post") && !params.has("reply")) {
+    if (!params.has("reaction")) return "Matchday room";
+    if (/^arena_msg_[0-9a-f]{32}$/.test(params.get("reaction"))) return "Matchday reaction";
+  }
+  return /^\/user\/[A-Za-z0-9_.-]{1,160}$/.test(url.pathname) ? "Profile" : "";
 }
 
 export function renderSafety(outlet) {
   const source = prefilledLink();
   outlet.innerHTML = `<div class="safety-wrap">
     <header class="page-head"><h1>Safety and support</h1></header>
-    <p>Report something you saw on K1ND.WORLD or make a complaint about how we handled a safety issue. Anyone affected can use this form. The safety team reviews requests before taking action.</p>
-    <div class="safety-links"><a data-link href="/about">Community standards</a><a href="https://k1nd.world/privacy.html">Privacy</a><a href="#check-safety-request">Check a request</a></div>
+    <p>Report something that worries you or ask us to review a safety decision. You can do either without an account.</p>
+    <div class="safety-links"><a href="#safety-form-title" data-safety-complaint>Make a complaint</a><a href="#check-safety-request">Check a request</a></div>
+    <p class="safety-emergency">If someone is in immediate danger in the UK, call 999.</p>
     <section class="info-card" aria-labelledby="safety-form-title">
       <h2 id="safety-form-title">Send a report or complaint</h2>
       <form class="profile-edit-form" data-safety-form>
@@ -53,7 +79,9 @@ export function renderSafety(outlet) {
           <option value="">Choose a reason</option>
           ${Object.entries(TYPES).map(([key, label]) => `<option value="${key}">${label}</option>`).join("")}
         </select></label>
-        <label class="field"><span>Link to the content (optional)</span><input name="link" maxlength="500" inputmode="url" value="${escapeHtml(source)}" placeholder="Paste a K1ND.WORLD link" aria-describedby="safety-link-help"></label>
+        <p class="safety-target" id="safety-link-target" role="status" hidden>Linked content <strong data-safety-target></strong></p>
+        <label class="field"><span>Link to the content (optional)</span><input name="link" maxlength="500" inputmode="url" value="${escapeHtml(source)}" placeholder="Paste a K1ND.WORLD link" aria-describedby="safety-link-help safety-link-error"></label>
+        <p id="safety-link-error" class="form-error" hidden></p>
         <p id="safety-link-help" class="muted">If you can’t share a link, tell us where you saw it. Please leave out the image itself.</p>
         <label class="field"><span>What happened?</span><textarea name="details" rows="4" minlength="12" maxlength="1600" required aria-describedby="safety-detail-help"></textarea></label>
         <p id="safety-detail-help" class="muted">Include enough to help us find it. If this is about an earlier decision, you can give the date and what you want us to review.</p>
@@ -66,7 +94,7 @@ export function renderSafety(outlet) {
         </fieldset>
         <label class="field"><span data-safety-contact-label>Contact email (optional)</span><input type="email" name="contact" autocomplete="email" maxlength="160" aria-describedby="safety-contact-help"></label>
         <p id="safety-contact-help" class="muted">The safety team uses these details to review your request and contact you if needed. Your report and email never appear on the site.</p>
-        <p role="alert" data-safety-error class="form-error" hidden></p>
+        <p role="alert" data-safety-error class="form-error" tabindex="-1" hidden></p>
         <div><button type="submit" class="btn btn-teal">Send to the safety team</button></div>
       </form>
       <div class="safety-receipt" data-safety-receipt tabindex="-1" hidden>
@@ -88,15 +116,18 @@ export function renderSafety(outlet) {
     <section class="info-card" id="moderation-actions" aria-labelledby="moderation-actions-title">
       <h2 id="moderation-actions-title" tabindex="-1">If your content was hidden</h2>
       <p>The safety team may temporarily hide content during an urgent review. If you disagree with a decision, use the complaints option and tell us what you want the team to reconsider.</p>
-      <a href="#safety-form-title">Make a complaint</a>
+      <a href="#safety-form-title" data-safety-complaint>Make a complaint</a>
     </section>
-    <p class="safety-emergency">If someone is in immediate danger in the UK, call 999.</p>
+    <div class="safety-links"><a data-link href="/about">Community standards</a><a href="https://k1nd.world/privacy.html">Privacy</a></div>
   </div>`;
   const form = outlet.querySelector("[data-safety-form]");
   const statusForm = outlet.querySelector("[data-safety-status]");
   const receipt = outlet.querySelector("[data-safety-receipt]");
   const error = outlet.querySelector("[data-safety-error]");
   const referenceInput = outlet.querySelector("[data-safety-reference]");
+  const linkField = form.elements.link;
+  const linkError = outlet.querySelector("#safety-link-error");
+  const target = outlet.querySelector("[data-safety-target]");
   let previousPayload = null;
   function configureForm() {
     const urgent = form.elements.kind.value === "intimate-image";
@@ -107,23 +138,51 @@ export function renderSafety(outlet) {
   }
   form.elements.kind.addEventListener("change", configureForm);
   configureForm();
+  function updateLinkedContent() {
+    linkField.removeAttribute("aria-invalid");
+    linkError.hidden = true;
+    const label = linkedContent(linkField.value);
+    target.textContent = label;
+    target.parentElement.hidden = !label;
+  }
+  linkField.addEventListener("input", updateLinkedContent);
+  updateLinkedContent();
+  for (const link of outlet.querySelectorAll("[data-safety-complaint]")) {
+    link.addEventListener("click", event => {
+      if (form.hidden) return;
+      event.preventDefault();
+      form.elements.kind.value = "complaint";
+      configureForm();
+      form.elements.kind.focus();
+    });
+  }
   form.addEventListener("submit", async event => {
     event.preventDefault();
     const button = form.querySelector('button[type="submit"]');
     if (button.disabled) return;
-    button.disabled = true;
     error.hidden = true;
+    updateLinkedContent();
+    let link;
+    try { link = localLink(linkField.value); }
+    catch {
+      linkError.textContent = "Use a link to the content on K1ND.WORLD.";
+      linkError.hidden = false;
+      linkField.setAttribute("aria-invalid", "true");
+      linkField.focus();
+      return;
+    }
+    button.disabled = true;
     try {
       const fields = new FormData(form);
       const body = {
-        kind:fields.get("kind"), link:localLink(fields.get("link")), details:fields.get("details").trim(),
+        kind:fields.get("kind"), link, details:fields.get("details").trim(),
         contact:fields.get("contact").trim(), standing:fields.get("standing"), goodFaith:fields.has("goodFaith"),
       };
       const key = JSON.stringify(body);
       const reference = previousPayload?.key === key ? previousPayload.reference : crypto.randomUUID();
       previousPayload = {key, reference};
       const result = await request("/api/safety/submit", {...body, reference});
-      if (!result?.request) return;
+      if (!result?.request) throw new Error("Missing safety receipt.");
       const hidden = !body.kind.includes("complaint") && hideReportedLink(body.link);
       if (!form.isConnected) return;
       if (hidden) {
@@ -138,7 +197,11 @@ export function renderSafety(outlet) {
       statusForm.elements.reference.value = reference;
       receipt.focus();
     } catch (problem) {
-      if (form.isConnected) { error.textContent = problem.status ? problem.message : "We couldn’t confirm your request. Check the link and try again. Your details are still here."; error.hidden = false; }
+      if (form.isConnected) {
+        error.textContent = problem.status ? problem.message : "We couldn’t confirm your request. Try again. Your details are still here.";
+        error.hidden = false;
+        error.focus();
+      }
     } finally { button.disabled = false; }
   });
   outlet.querySelector("[data-safety-copy]").addEventListener("click", async () => {

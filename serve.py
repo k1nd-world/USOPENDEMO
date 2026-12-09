@@ -98,8 +98,9 @@ PHOTO_PREPARATION_SLOT = Lock()
 HOSTED_MEDIA_ENABLED = platform.system() == "Linux" or bool(os.environ.get("K1ND_MEDIA_MODEL_DIR"))
 COOKIE_NAME = "k1nd_session"
 ARENA_COOKIE_NAME = "k1nd_arena_session"
-APP_MODULE_PREFIX = "/assets/december-2026-r28/js/"
+APP_MODULE_PREFIX = "/assets/december-2026-r29/js/"
 PREVIOUS_APP_MODULE_PREFIXES = (
+    "/assets/december-2026-r28/js/",
     "/assets/december-2026-r27/js/",
     "/assets/december-2026-r26/js/",
     "/assets/december-2026-r25/js/",
@@ -276,7 +277,7 @@ class SPAHandler(SimpleHTTPRequestHandler):
         path = self.path.split("?", 1)[0]
         if path in {"/api/profile/invitations", "/api/profile/avatars/review", "/api/submissions/review", "/api/submissions/resolve",
                     "/api/appeals/review", "/api/appeals/adjudicate", "/api/reports/review", "/api/reports/resolve",
-                    "/api/safety/inbox", "/api/safety/resolve", "/api/safety/ack"}:
+                    "/api/safety/inbox", "/api/safety/resolve", "/api/safety/ack", "/api/safety/correct-removal"}:
             if OWNER_ACCESS.status(session)["unlocked"]:
                 # Legacy queue stores check a moderator role, but actions are
                 # attributed to the real owner and the profile stays personal.
@@ -409,6 +410,13 @@ class SPAHandler(SimpleHTTPRequestHandler):
                 admin = self.require_admin(csrf=True)["user"]
                 result = SAFETY_INTAKE.resolve(admin, self.read_json(limit=4096), SAFETY.classify)
                 return self.send_json(200, {"ok": True, "request": result})
+            if clean == "/api/safety/correct-removal":
+                admin = self.require_admin(csrf=True)["user"]
+                payload = self.read_json(limit=4096)
+                if not isinstance(payload, dict) or set(payload) != {"caseId", "reason"}:
+                    raise ValueError("Choose the removed content and explain the correction.")
+                result = SAFETY_INTAKE.correct_removal(admin, payload["caseId"], payload["reason"])
+                return self.send_json(200, {"ok": True, "correction": result})
             if clean == "/api/safety/ack":
                 admin = self.require_admin(csrf=True)["user"]
                 acknowledged = SAFETY_INTAKE.acknowledge(admin, self.read_json(limit=1024))
@@ -1286,7 +1294,8 @@ class SPAHandler(SimpleHTTPRequestHandler):
                 return self.send_json(200, {"ok": True, **PHONE_AUTH.status(session)})
             if clean == "/api/safety/inbox":
                 admin = self.require_admin()["user"]
-                return self.send_json(200, {"ok": True, "rows": SAFETY_INTAKE.inbox(admin), "alerts": SAFETY_ALERTS.status()})
+                return self.send_json(200, {"ok": True, "rows": SAFETY_INTAKE.inbox(admin),
+                    "alerts": SAFETY_ALERTS.status(), "corrections": SAFETY_INTAKE.corrections(admin)})
             if clean == "/api/safety/drill":
                 session = self.require_session(csrf=False)
                 actor = self.safety_drill_role(session)
@@ -1304,8 +1313,11 @@ class SPAHandler(SimpleHTTPRequestHandler):
             if clean == "/api/platform/bootstrap":
                 session = self.current_session()
                 user = session["user"] if session else None
-                return self.send_json(200, {"ok": True, "profiles": PLATFORM.list_profiles(), **PLATFORM.feed(),
-                    "participation": pilot_participation_config(), "social": SOCIAL.snapshot(user["id"] if user else None),
+                viewer = user["id"] if user else None
+                with PLATFORM.lock:
+                    feed, social = PLATFORM.feed(viewer), SOCIAL.snapshot(viewer)
+                return self.send_json(200, {"ok": True, "profiles": PLATFORM.list_profiles(), **feed,
+                    "participation": pilot_participation_config(), "social": social,
                     "staffPasswordRequired": staff_password_required(),
                     "ownerAccess": OWNER_ACCESS.status(session),
                     "myReports": MEMBER_SAFETY.reports_for(user) if user else [],
@@ -1316,8 +1328,10 @@ class SPAHandler(SimpleHTTPRequestHandler):
                 view = query.get("view", ["community"])[0]
                 if view not in ("community", "following") or (after and not re.fullmatch(r"[A-Za-z0-9_.-]{1,160}", after)):
                     raise ValueError("Choose a valid feed update position.")
-                following_user = self.require_session(csrf=False)["user"]["id"] if view == "following" else None
-                return self.send_json(200, {"ok": True, **PLATFORM.feed_updates(after, following_user)})
+                session = self.require_session(csrf=False) if view == "following" else self.current_session()
+                viewer = session["user"]["id"] if session else None
+                following_user = viewer if view == "following" else None
+                return self.send_json(200, {"ok": True, **PLATFORM.feed_updates(after, following_user, viewer)})
             if clean == "/api/feed/removals":
                 posts, comments = query.get("post", []), query.get("comment", [])
                 if len(parsed.query) > 5000 or len(posts) + len(comments) > 64 or any(

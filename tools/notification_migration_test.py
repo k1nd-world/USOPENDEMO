@@ -32,11 +32,12 @@ class NotificationMigrationTest(unittest.TestCase):
         self.path = str(Path(self.directory.name) / "fictional.sqlite")
         with closing(self.connect()) as db, db:
             db.executescript("""CREATE TABLE platform_users(user_id TEXT PRIMARY KEY,profile_json TEXT,active INTEGER);
-                CREATE TABLE platform_posts(content_id TEXT PRIMARY KEY,moderation_status TEXT);
-                CREATE TABLE platform_comments(content_id TEXT PRIMARY KEY,post_id TEXT,parent_id TEXT,moderation_status TEXT);""")
+                CREATE TABLE profile_mutes(actor TEXT,target TEXT);
+                CREATE TABLE platform_posts(content_id TEXT PRIMARY KEY,author_id TEXT,moderation_status TEXT);
+                CREATE TABLE platform_comments(content_id TEXT PRIMARY KEY,post_id TEXT,parent_id TEXT,author_id TEXT,moderation_status TEXT);""")
             for identifier, personal in (("member", True), ("other", True), ("staff", False)):
                 db.execute("INSERT INTO platform_users VALUES (?,?,1)", (identifier, json.dumps({"displayName": identifier, "personalProfile": personal})))
-            db.executemany("INSERT INTO platform_posts VALUES (?,'clean')", (("p1",), ("p2",), ("p3",)))
+            db.executemany("INSERT INTO platform_posts VALUES (?,'staff','clean')", (("p1",), ("p2",), ("p3",)))
             db.executescript(OLD_SCHEMA)
             db.executemany("""INSERT INTO member_notifications
                 (notification_id,recipient_id,actor_id,post_id,kind,created_at,read_at) VALUES (?,'member','staff',?,'mention','2026-12-08T12:00:00Z',?)""",

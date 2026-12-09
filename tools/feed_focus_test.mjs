@@ -33,8 +33,10 @@ stub("../store.js?v=4.24.1.brand1", {
   getConversationEnvelope:() => ({ conversationHistory:[] }),
   appendServerFeedPosts:() => [],
   hydrateServerPlatform:payload => { Object.assign(state, payload); remount(); },
+  currentMuteRevision:() => 0, isProfileMuted:() => false,
 });
 stub("../serverPlatform.js?v=4.24.1.brand1", {
+  getServerSession:() => ({authenticated:signedIn, user}),
   updateSocialPreference:async (kind, id, active) => {
     if (socialFailure) throw new Error(socialFailure);
     return { social:{kind, id, active} };

@@ -26,6 +26,7 @@ import { renderSafety } from "./pages/safety.js";
 import { renderSafetyDrill } from "./pages/safetyDrill.js";
 import { renderAccountSecurity } from "./pages/accountSecurity.js";
 import { renderPublicProfile } from "./pages/publicProfile.js?v=4.24.1.journeys1";
+import { renderMutedProfiles } from "./pages/mutedProfiles.js";
 import { renderDemoLab } from "./pages/demoLab.js?v=4.24.1.brand1";
 import { renderHateStressTest } from "./pages/hateStressTest.js?v=4.24.1.brand1";
 import { renderMediaLab } from "./pages/mediaLab.js?v=4.24.1.brand1";
@@ -63,7 +64,7 @@ const WORKSPACE_NAV = [
 function navCurrent(path) {
   if (path === "/") return "/feed";
   if (path === "/match-room") return "/arena";
-  if (path === "/verify" || path === "/appeals" || path === "/submissions" || path === "/owner" || path === "/recover-account" || path.startsWith("/user/")) return "/profile";
+  if (["/verify", "/appeals", "/submissions", "/muted-profiles", "/owner", "/recover-account"].includes(path) || path.startsWith("/user/")) return "/profile";
   return path;
 }
 
@@ -171,6 +172,7 @@ registerRoute("/arena-athlete", renderArenaAthlete);
 registerRoute("/create", renderCreate);
 registerRoute("/verify", renderVerify);
 registerRoute("/profile", renderProfile);
+registerRoute("/muted-profiles", renderMutedProfiles);
 registerRoute("/owner", (outlet) => renderOwnerControls(outlet, mountMemberReviewTools));
 registerRoute("/appeals", renderAppeals);
 registerRoute("/submissions", renderSubmissions);

@@ -1,4 +1,4 @@
-import { commitSocialSnapshot, getLegacySocialPreferences, hydrateServerIdentity, hydrateServerPlatform, getProfile, useCurrentUser } from "./store.js?v=4.24.1.brand1";
+import { commitSocialSnapshot, currentMuteRevision, getLegacySocialPreferences, hydrateServerIdentity, hydrateServerPlatform, getProfile, useCurrentUser } from "./store.js?v=4.24.1.brand1";
 import { clearMemberSafetyCache, replaceMemberReportCache } from "./lib/memberSafety.js";
 import { setStaffAccessConfig } from "./lib/staffAccess.js";
 import { setOwnerAccess } from "./lib/ownerAccess.js";
@@ -124,18 +124,32 @@ function clearClientSession(social = null) {
   hydrateServerIdentity(null, social);
 }
 
+async function restorePublicFeed() {
+  const guest = session;
+  try {
+    const payload = await serverRequest("/api/platform/bootstrap");
+    if (session === guest && payload.session?.authenticated === false) hydrateServerPlatform(payload);
+  } catch {
+    // Sign-out has already completed. A later visit can reload the public feed.
+  }
+}
+
 // Password recovery revokes target sessions on the server. Clear only a matching
 // current personal identity; an issuer recovering someone else stays signed in.
 export function clearRecoveredSession(handle) {
   const normalized = value => String(value || "").trim().replace(/^@/, "").toLowerCase();
   if (!session.authenticated || !session.user?.personalProfile || useCurrentUser()?.id !== session.user.id || normalized(session.user.handle) !== normalized(handle)) return false;
+  const reload = currentMuteRevision() > 0;
   clearClientSession();
+  if (reload) void restorePublicFeed();
   return true;
 }
 
 export async function logoutServerSession() {
+  const reload = currentMuteRevision() > 0;
   const payload = await serverRequest("/api/auth/logout", { method:"POST", headers:{ "Content-Type":"application/json" }, body:"{}" });
   clearClientSession(payload.social);
+  if (reload) await restorePublicFeed();
   return payload;
 }
 

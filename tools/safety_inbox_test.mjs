@@ -34,10 +34,10 @@ class Node {
 class Case extends Node {
   constructor(id, textarea, markup, list) {
     super();
-    this.dataset = {safetyCase:id};
+    this.dataset = list.corrections ? {safetyCorrection:id} : {safetyCase:id};
     this.markup = markup;
     this.list = list;
-    this.elements = {reply:Object.assign(new Node(), {value:textarea})};
+    this.elements = {[list.corrections ? "reason" : "reply"]:Object.assign(new Node(), {value:textarea})};
     this.buttons = [new Node(), new Node(), new Node()];
     this.nodes = new Map();
   }
@@ -50,10 +50,10 @@ class Case extends Node {
   remove() { this.isConnected = false; this.list.forms = this.list.forms.filter(form => form !== this); }
 }
 class List extends Node {
-  constructor() { super(); this.forms = []; }
+  constructor(corrections = false) { super(); this.forms = []; this.corrections = corrections; }
   set innerHTML(html) {
     this.html = html;
-    this.forms = [...html.matchAll(/<form[^>]+data-safety-case="([^"]+)">[\s\S]*?<textarea[^>]+>([\s\S]*?)<\/textarea>[\s\S]*?<\/form>/g)]
+    this.forms = [...html.matchAll(/<form[^>]+data-safety-(?:case|correction)="([^"]+)">[\s\S]*?<textarea[^>]+>([\s\S]*?)<\/textarea>[\s\S]*?<\/form>/g)]
       .map(([markup, id, textarea]) => new Case(id, textarea, markup, this));
   }
   get innerHTML() { return this.html || ""; }
@@ -63,7 +63,8 @@ class List extends Node {
 class Panel extends Node {
   constructor() {
     super();
-    this.children = new Map(["refresh", "rows", "error", "feedback", "count"].map(name => [`[data-safety-inbox-${name}]`, name === "rows" ? new List() : new Node()]));
+    this.children = new Map(["refresh", "rows", "error", "feedback", "count", "corrections", "correction-section"]
+      .map(name => [`[data-safety-inbox-${name}]`, ["rows", "corrections"].includes(name) ? new List(name === "corrections") : new Node()]));
   }
   querySelector(selector) { return this.children.get(selector); }
 }
@@ -154,4 +155,46 @@ test("lock, navigation, and server access errors wipe private material", async (
   await flush();
   assert.equal(inbox("rows").innerHTML, "");
   assert.equal(events.size, 0);
+});
+
+test("removal correction keeps the private reason on failure and closes only after a verified restore", async () => {
+  const candidate = {id:"safety_fictional", type:"comment", author:"<em>Fictional author</em>",
+    removedAt:"2026-12-08T11:00:00Z", preview:"<b>Fictional reply</b>"};
+  const reason = "The fictional case was resolved in favour of the safe text.";
+  const restoredAt = "2026-12-08T12:00:00Z";
+  let restored = false;
+  request = async path => path === "/api/safety/inbox"
+    ? {rows:[], corrections:[{...candidate, restoredAt:restored ? restoredAt : null}]}
+    : Promise.reject(new Error("fixture connection unavailable"));
+  const cleanup = mountSafetyInbox(panel, () => allowed);
+  await flush();
+  const list = inbox("corrections"), [form] = list.forms;
+  assert.match(form.markup, /&lt;b&gt;Fictional reply&lt;\/b&gt;/);
+  assert.match(form.markup, /Private reason for restoring/);
+  form.elements.reason.value = reason;
+  list.submit(form);
+  assert.equal(dialog.title, "Restore this contribution?");
+  assert.equal(requests.length, 1);
+  const confirm = () => dialog.buttons.find(button => button.label === "Restore contribution").onClick();
+  await confirm();
+  assert.deepEqual(requests.at(-1), {path:"/api/safety/correct-removal", body:{caseId:candidate.id,reason}});
+  assert.equal(form.elements.reason.value, reason);
+  assert.match(dialog.returnFocus().textContent, /Your reason is still here/);
+  const read = request;
+  request = async path => {
+    if (path === "/api/safety/correct-removal") {
+      restored = true;
+      return {correction:{id:candidate.id,restoredAt}};
+    }
+    return read(path);
+  };
+  list.submit(form);
+  await confirm();
+  await flush();
+  assert.equal(dialog.returnFocus(), inbox("feedback"));
+  assert.match(inbox("feedback").textContent, /Contribution restored/);
+  assert.match(list.innerHTML, /Reply restored/);
+  assert.doesNotMatch(list.innerHTML, /Fictional author/);
+  cleanup();
+  assert.equal(list.innerHTML, "");
 });
