@@ -14,6 +14,8 @@ import { getOwnerAccess } from "../lib/ownerAccess.js";
 import { mountProfilePhotoEditor } from "../lib/profilePhoto.js";
 import { mountSignupPhoto, signupPhotoFields } from "../lib/signupPhoto.js";
 import { conversationHref, visibleConversationComments } from "../lib/conversation.js";
+import { returnToPublicActivity, signupSignInHref } from "../lib/recoveryNavigation.js";
+import { navigate } from "../lib/router.js";
 
 const photoEditors = new WeakMap();
 let profileNavigationVersion = 0;
@@ -134,9 +136,13 @@ export function renderProfile(outlet) {
   photoEditors.get(outlet)?.(); photoEditors.delete(outlet);
   watchProfileNavigation();
   if (!isServerAuthenticated()) {
-    outlet.innerHTML = `<div class="profile-wrap member-profile-page"><div class="page-head"><div>
+    const search = window.location.search;
+    const resume = returnToPublicActivity(search);
+    outlet.innerHTML = `<div class="profile-wrap member-profile-page signup-page"><div class="page-head"><div>
       <span class="eyebrow">Your account</span><h1>Create a profile</h1></div></div>
-      <p>Already have a profile? <a class="text-link" data-link href="/sign-in?account=personal">Sign in with your handle</a>.</p>
+      <p class="signup-intro">Have your invitation code and a profile photo ready.${resume ? ` You’ll return to ${resume.label} after creating your profile.` : ""}</p>
+      <div class="signup-entry-links"><a class="text-link" data-link href="${escapeHtml(signupSignInHref(search))}">Sign in with your handle</a>
+        <a class="text-link" data-link href="${escapeHtml(resume?.href || "/feed")}">${resume ? "Back to " + resume.label : "Browse the feed"}</a></div>
       ${createProfileSection()}</div>`;
     attachProfileEdit(outlet);
     return;
@@ -189,7 +195,7 @@ export function renderProfile(outlet) {
             <span class="muted">Profile text is checked before it is saved.</span>
             <button class="btn btn-teal" type="submit">Save profile</button>
           </div>
-          <p class="form-error" role="alert" data-profile-error hidden></p>
+          <p class="form-error" role="alert" data-profile-error tabindex="-1" hidden></p>
           <section class="profile-photo-editor" data-profile-photo-panel aria-label="Profile photo"></section>
         </form>` : ""}
 
@@ -270,7 +276,7 @@ export function renderProfile(outlet) {
 }
 
 function createProfileSection(includeAccess = true) {
-  return `<section class="info-card stack" aria-labelledby="signup-invitation-title">
+  return `<section class="info-card stack signup-card" aria-labelledby="signup-invitation-title">
     <h2 id="signup-invitation-title">Start with your invitation</h2>
     <form class="profile-edit-form" data-create-personal>
       <label class="field"><span>Invitation code</span>
@@ -285,7 +291,7 @@ function createProfileSection(includeAccess = true) {
       </div>
       ${signupPhotoFields()}
       <label class="field"><span>Your new password</span><input name="password" type="password" autocomplete="new-password" minlength="12" maxlength="128" required><small>At least 12 characters.</small></label>
-      <p class="form-error" role="alert" data-profile-error hidden></p>
+      <p class="form-error" role="alert" data-profile-error tabindex="-1" hidden></p>
       <div><button class="btn btn-teal" type="submit">Create my profile</button></div>
       <details class="profile-invitation-secondary"><summary>Add a bio (optional)</summary>
         <label class="field"><span>Public bio</span><textarea name="bio" maxlength="180" rows="3"></textarea><small>Leave out contact details.</small></label>
@@ -318,6 +324,8 @@ function attachProfileEdit(outlet) {
       ? invalidInvitation : "Enter the profile invitation code from your host.", true));
     photoEditors.set(outlet, photo.cleanup);
     create.addEventListener("submit", (event) => submitProfile(event, async (data) => {
+      const url = profileUrl(), navigationVersion = profileNavigationVersion;
+      const resume = returnToPublicActivity(window.location.search);
       showInvitationError("");
       const code = data.get("invitation").trim();
       const retryingPhoto = photo.needsInvitation();
@@ -333,6 +341,7 @@ function attachProfileEdit(outlet) {
           displayName:data.get("displayName"), bio:data.get("bio"),
         }, selected).finally(() => photo.setSaving(false));
         toast("Your profile is ready. Your photo is awaiting approval.");
+        if (resume && url === profileUrl() && navigationVersion === profileNavigationVersion) navigate(resume.href, true);
       } catch (problem) {
         if (problem.code === "signup_invitation") {
           if (invitation.value.trim() === code) showInvitationError(invalidInvitation, true);
@@ -388,6 +397,7 @@ async function submitProfile(event, save) {
   if (["displayName", "handle", "bio", "location", "favouriteSport"].some((key) => hasUnsupportedEmoji(data.get(key)))) {
     error.textContent = UNSUPPORTED_EMOJI_MESSAGE;
     error.hidden = false;
+    error.focus();
     return;
   }
   submit.disabled = true;
@@ -395,8 +405,11 @@ async function submitProfile(event, save) {
   try {
     await save(data);
   } catch (problem) {
-    error.textContent = problem.code === "unsupported_emoji" ? UNSUPPORTED_EMOJI_MESSAGE : problem.message || "Unable to save your profile.";
-    error.hidden = false;
+    if (form.isConnected) {
+      error.textContent = problem.code === "unsupported_emoji" ? UNSUPPORTED_EMOJI_MESSAGE : problem.message || "Unable to save your profile.";
+      error.hidden = false;
+      error.focus();
+    }
   } finally {
     submit.disabled = false;
   }

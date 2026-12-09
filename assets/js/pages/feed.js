@@ -14,10 +14,10 @@ import { openReportDialog, savedReportFor } from "../lib/reportDialog.js";
 import { openTrustTrail } from "../lib/trustTrail.js?v=4.24.1.brand1";
 import { navigate, render as renderRoute } from "../lib/router.js";
 import { isPublicExperience } from "../lib/publicExperience.js?v=4.24.1.brand1";
-import { conversationRequest, conversationSignInHref, safeConversationId, visibleConversationComments } from "../lib/conversation.js";
+import { conversationHref, conversationRequest, conversationSignInHref, safeConversationId, visibleConversationComments } from "../lib/conversation.js";
 import { conversationShareButton, conversationShareStatusHtml, shareConversation } from "../lib/conversationShare.js";
 import { feedWelcomeHtml, attachFeedWelcome } from "../lib/feedWelcome.js";
-import { isPersonalPilotConversation, personalPilotHref } from "../lib/personalParticipation.js";
+import { isPersonalPilotConversation } from "../lib/personalParticipation.js";
 import { postDateHtml, showSocialError } from "../lib/socialPresentation.js";
 import { hideReportedLink, isSafetyHiddenPost, isSafetyHiddenComment } from "../lib/safetyVisibility.js";
 import { attachMentionSuggestions, renderMentions } from "../lib/mentions.js";
@@ -91,6 +91,14 @@ function visibleInFollowing(post, viewer) {
   return viewer && (post.authorId === viewer.id || isFollowing(viewer.id, post.authorId));
 }
 
+function availablePilotHref(posts, viewer) {
+  if (!viewer?.personalProfile) return "";
+  const available = posts.filter(post => isPersonalPilotConversation(post.id)
+    && !isSafetyHiddenPost(post.id) && !isProfileMuted(post.authorId) && canComment(viewer, post.id));
+  const preferred = available.find(post => !post.sampleDisplayAt) || available[0];
+  return preferred ? conversationHref(preferred.id) : "";
+}
+
 function addNewCards(root, payload, viewer, mode, request) {
   if ((payload.session?.user?.id || null) !== (viewer?.id || null)
       || !(payload.feedCursor === null || typeof payload.feedCursor === "string")
@@ -109,12 +117,13 @@ function addNewCards(root, payload, viewer, mode, request) {
   const newIds = new Set(visible.map(post => post.id));
   if (!newIds.size) return { count:0, focusTarget:anchor || root.querySelector('[data-action="feed-mode"][aria-pressed="true"]') };
   const state = getState();
+  const pilotHref = availablePilotHref(state.posts, viewer);
   const template = document.createElement("template");
   const ordered = state.posts.filter(post => newIds.has(post.id) || cards.has(`post-${post.id}`)).sort(comparePostDates).reverse();
   let next = feed.querySelector(".feed-samples"), firstAdded = null;
   for (const post of ordered) {
     if (newIds.has(post.id)) {
-      template.innerHTML = renderPost(post, viewer, state, true, request);
+      template.innerHTML = renderPost(post, viewer, state, true, request, pilotHref);
       const card = template.content.firstElementChild;
       feed.insertBefore(card, next);
       attachCommentDrafts(card);
@@ -207,7 +216,9 @@ function rememberConversationBackFocus(lookup) {
 
 function renderFocusedConversation(outlet, request, state, viewer, publicMode) {
   const entry = state.posts.find(post => post.id === request.postId);
-  const hidden = isSafetyHiddenPost(request.postId) || isSafetyHiddenComment(request.replyId) || isProfileMuted(entry?.authorId);
+  const reported = isSafetyHiddenPost(request.postId) || isSafetyHiddenComment(request.replyId);
+  const muted = isProfileMuted(entry?.authorId);
+  const hidden = reported || muted;
   const post = entry && entry.moderationStatus !== "removed"
     && !isSafetyHiddenPost(request.postId) && !isProfileMuted(entry.authorId) ? entry : null;
   const reply = post && request.replyId && visibleConversationComments(state, post.id, isProfileMuted).find(comment => comment.id === request.replyId);
@@ -224,7 +235,7 @@ function renderFocusedConversation(outlet, request, state, viewer, publicMode) {
       <button type="button" class="btn btn-ghost" data-action="conversation-retry">Try again</button></section>`
     : !post || missingReply ? `<section class="info-card conversation-notice" id="conversation-notice" tabindex="-1" role="status">
       <h2>${post ? "Reply unavailable" : "Conversation unavailable"}</h2>
-      <p>${hidden ? "You reported this content. It is hidden from your view." : post ? "This reply may have been removed. You can still read the conversation below." : "This post may have been removed or the link may be incorrect."}</p>
+      <p>${reported ? "You reported this content. It is hidden from your view." : muted ? "This post is from a profile you muted." : post ? "This reply may have been removed. You can still read the conversation below." : "This post may have been removed or the link may be incorrect."}</p>
     </section>` : "";
 
   outlet.innerHTML = `
@@ -237,7 +248,7 @@ function renderFocusedConversation(outlet, request, state, viewer, publicMode) {
           <h1 id="conversation-title">Conversation</h1>
         </header>
         ${notice}
-        ${post ? renderPost(post, viewer, state, publicMode, request) : ""}
+        ${post ? renderPost(post, viewer, state, publicMode, request, availablePilotHref(state.posts, viewer)) : ""}
       </section>
     </div>`;
   const root = outlet.querySelector(".feed-wrap");
@@ -328,7 +339,8 @@ export function renderFeed(outlet) {
     && (displayMode === "all" || (displayMode === "following" && viewer));
   const communityPosts = publicMode ? posts.filter((post) => !post.sampleDisplayAt) : posts;
   const samplePosts = publicMode ? posts.filter((post) => post.sampleDisplayAt) : [];
-  const renderCard = (post) => renderPost(post, viewer, s, publicMode, request);
+  const pilotHref = availablePilotHref(allPosts, viewer);
+  const renderCard = (post) => renderPost(post, viewer, s, publicMode, request, pilotHref);
   const discovery = displayMode === "all" ? null : {profiles:s.profiles, posts:allPosts, viewer, profilePath, isFollowing};
 
   outlet.innerHTML = `
@@ -346,7 +358,7 @@ export function renderFeed(outlet) {
           ${publicMode ? `<button class="feed-filter-btn ${displayMode === "people" ? "active" : ""}" data-action="feed-mode" data-mode="people" aria-pressed="${displayMode === "people"}">People</button>` : ""}
         </div>
         ${updatesAvailable ? feedUpdatesHtml() : ""}
-        ${signedIn && !canComment(user) && displayMode === "all" ? observerBanner(user) : ""}
+        ${signedIn && !canComment(user) && displayMode === "all" ? observerBanner(user, pilotHref) : ""}
         ${displayMode === "all" ? feedWelcomeHtml({signedIn, readingConversation:false}) : ""}
         ${displayMode === "following" && !viewer ? '<div class="activity-empty feed-empty"><b>See posts from people you follow</b><a class="btn btn-primary btn-sm" data-link href="/sign-in">Sign in to view Following</a></div>' : ""}
         ${discovery ? peopleDiscoveryHtml(discoveryView, discovery, !posts.length, displayMode === "people") : ""}
@@ -409,15 +421,16 @@ function feedSidebar(signedIn, posts) {
     </aside>`;
 }
 
-function observerBanner(user) {
-  if (user.personalProfile) return `<div class="observer-banner product-join-banner"><span>Replies are open on selected posts.</span><a data-link href="${personalPilotHref()}" class="text-link">Join a pilot conversation</a></div>`;
+function observerBanner(user, pilotHref) {
+  if (user.personalProfile) return pilotHref
+    ? `<div class="observer-banner product-join-banner"><a data-link href="${pilotHref}" class="text-link">Join a pilot conversation</a></div>` : "";
   return `<div class="observer-banner product-join-banner">
     <span>This sample account has browsing access.</span>
     <a class="btn btn-primary btn-sm" data-link href="/verify">View verification details</a>
   </div>`;
 }
 
-function renderPost(p, viewer, s, publicMode, request) {
+function renderPost(p, viewer, s, publicMode, request, pilotHref) {
   const a = getProfile(p.authorId) || { displayName: "Unknown", avatarUrl: "" };
   const liked = !!viewer && hasLiked(viewer.id, p.id);
   const likeCount = getLikeCount(p.id);
@@ -455,7 +468,7 @@ function renderPost(p, viewer, s, publicMode, request) {
         ${memberControl(viewer, "Like post", `act ${liked ? "act-on" : ""}`,
           `${heartIcon(liked)} <span>${likeCount}</span>`,
           `data-action="like" data-id="${escapeHtml(p.id)}" aria-pressed="${liked}"`, `${likeCount} likes`, p.id)}
-        <button class="act" data-action="thread" data-id="${p.id}" aria-label="Comments, ${comments.length}" aria-controls="thread-${p.id}" aria-expanded="${openThreads.has(p.id)}">${commentIcon()} <span>${comments.length}</span></button>
+        <button type="button" class="act feed-thread-action" data-action="thread" data-id="${p.id}" aria-label="Comments, ${comments.length}" aria-controls="thread-${p.id}" aria-expanded="${openThreads.has(p.id)}">${commentIcon()} <span>Comments</span>${comments.length ? ` <span class="feed-thread-count">${comments.length}</span>` : ""}</button>
         ${conversationShareButton(p.id)}
       </div>
       <p class="form-error social-action-error" data-social-error role="alert" hidden></p>
@@ -463,7 +476,7 @@ function renderPost(p, viewer, s, publicMode, request) {
       <div class="comments" id="thread-${p.id}" ${openThreads.has(p.id) ? "" : "hidden"}>
         ${focused ? `<h2 class="conversation-comments-heading">Comments</h2>${comments.length ? "" : '<p class="conversation-comments-empty">No comments yet.</p>'}` : ""}
         ${comments.filter((c) => !c.parentId).map((c) => renderComment(c, comments, viewer, publicMode, s.profiles, focused ? request.replyId : null)).join("")}
-        ${commentComposer(p, viewer, publicMode, request, comments)}
+        ${commentComposer(p, viewer, publicMode, request, comments, pilotHref)}
       </div>
     </article>`;
 }
@@ -554,9 +567,11 @@ function renderReply(c, user, publicMode, comments, profiles, linkedReplyId) {
   </div>${replies.length ? `<div class="comment-replies">${replies.map(reply => renderReply(reply, user, publicMode, comments, profiles, linkedReplyId)).join("")}</div>` : ""}</div>`;
 }
 
-function commentComposer(p, user, publicMode, request, comments) {
+function commentComposer(p, user, publicMode, request, comments, pilotHref) {
   if (!canComment(user, p.id)) {
-    if (user?.personalProfile) return `<div class="locked-note">Personal profiles can comment in designated pilot conversations. <a data-link href="${personalPilotHref()}">Find a pilot conversation</a></div>`;
+    if (user?.personalProfile) return pilotHref
+      ? `<div class="locked-note">Replies are open in selected pilot conversations. <a data-link href="${pilotHref}">Find a pilot conversation</a></div>`
+      : '<div class="locked-note">No pilot conversations are available to reply to right now.</div>';
     const signIn = conversationSignInHref(request.postId === p.id ? window.location.search : `?post=${encodeURIComponent(p.id)}`);
     return `<div class="locked-note"><a data-link href="${user ? "/verify" : escapeHtml(signIn)}">${user ? "View verification details" : "Sign in to comment"}</a></div>`;
   }

@@ -265,7 +265,7 @@ function fullComposer(user) {
             ${PHOTO_KEYS.map((k) => `<button type="button" class="cp-thumb ${postPhoto === k ? "sel" : ""}" data-photo="${k}" aria-pressed="${postPhoto === k}" aria-label="${PHOTO_LABELS[k]}"><img src="${DEMO_PHOTOS[k]}" alt="${PHOTO_ALTS[k]}"></button>`).join("")}
           </div></details>
         </div>
-        <p class="composer-photo-help" id="post-photo-help">One photo. Large photos and iPhone HEIC resize automatically. GIFs: up to 1.5 MB.</p>
+        <p class="composer-photo-help" id="post-photo-help">One photo. Large photos and iPhone HEIC resize automatically. GIFs: up to 1.5 MB. Pornography and intimate images are prohibited. <a class="text-link" data-link href="/about">Photo rules</a></p>
         <p class="composer-photo-read" data-photo-read-status role="status" aria-live="polite" ${pendingPhoto ? "" : "hidden"}>${pendingPhoto ? PREPARING_PHOTO : ""}</p>
         <p class="action-error" id="post-upload-error" data-upload-error role="alert" aria-atomic="true" hidden></p>
         <div class="composer-upload-preview" data-upload-preview>${uploadPreviewHtml()}</div>

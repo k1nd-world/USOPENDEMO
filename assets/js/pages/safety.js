@@ -137,6 +137,8 @@ export function renderSafety(outlet) {
     form.querySelector("[data-safety-contact-label]").textContent = urgent ? "Contact email (required)" : "Contact email (optional)";
   }
   form.elements.kind.addEventListener("change", configureForm);
+  const reasons = new URLSearchParams(window.location.search).getAll("reason");
+  if (reasons.length === 1 && reasons[0] === "intimate-image") form.elements.kind.value = reasons[0];
   configureForm();
   function updateLinkedContent() {
     linkField.removeAttribute("aria-invalid");

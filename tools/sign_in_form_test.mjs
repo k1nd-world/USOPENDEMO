@@ -62,6 +62,16 @@ test("personal handle/password is the initial form, including the existing perso
   assert.equal(form.querySelector("[data-handle-field]").hidden, false);
 });
 
+test("the invitation link carries public conversation context without reusing private or external destinations", () => {
+  render("?next=conversation&post=p2&reply=c7&from=fictionalplayer&tab=replies&case=private");
+  assert.match(outlet.innerHTML, /You’ll return to the conversation after signing in/);
+  assert.match(outlet.innerHTML, /href="\/profile\?next=conversation&amp;post=p2&amp;reply=c7&amp;from=fictionalplayer&amp;tab=replies"/);
+  render("?next=appeals&case=private-token");
+  assert.match(outlet.innerHTML, /Have an invitation code\?.*href="\/profile"/);
+  render("?next=public-profile&profile=%2F%2Fexternal.invalid");
+  assert.match(outlet.innerHTML, /Have an invitation code\?.*href="\/profile"/);
+});
+
 test("preview PIN accounts require an explicit choice and switching methods updates validation/focus", async () => {
   credentials(); await mode().fire("click");
   assert.equal(document.activeElement, form.elements.userId);

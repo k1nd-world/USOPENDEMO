@@ -24,7 +24,7 @@ export function mountProfilePhotoEditor(panel, { actor, isAllowed, onPublicPhoto
     <p role="status" aria-live="polite" data-avatar-status>Checking photo status…</p>
     <p class="action-error" id="profile-photo-error" role="alert" data-avatar-error hidden></p>
     <label class="field"><span>Choose a new photo</span><input type="file" accept="${ACCEPT}" aria-describedby="profile-photo-help profile-photo-error" data-avatar-file></label>
-    <p class="profile-section-help" id="profile-photo-help">Choose an original photo up to 32 MB, including iPhone HEIC or HEIF. Large photos are resized automatically and cropped to a square.</p>
+    <p class="profile-section-help" id="profile-photo-help">Use a photo up to 32 MB, including iPhone HEIC or HEIF. We resize it and crop it to a square. No pornography or intimate images.</p>
     <div class="profile-photo-actions">
       <button class="btn btn-teal" type="button" data-avatar-save disabled>Save photo for review</button>
       <button class="btn btn-ghost" type="button" data-avatar-discard hidden>Discard selection</button>

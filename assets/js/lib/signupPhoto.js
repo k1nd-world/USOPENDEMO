@@ -7,7 +7,7 @@ export function signupPhotoFields() {
       <input type="file" name="profilePhoto" accept="${AVATAR_PHOTO_ACCEPT}" required
         aria-describedby="signup-photo-help signup-photo-error" data-signup-photo-file>
     </label>
-    <p class="profile-section-help" id="signup-photo-help">Choose a photo up to 32 MB, including iPhone photos. We’ll resize it to fit. Your photo stays private until the owner approves it.</p>
+    <p class="profile-section-help" id="signup-photo-help">Choose a photo up to 32 MB, including iPhone photos. We’ll resize it. Your photo stays private until approval. No pornography or intimate images.</p>
     <div class="signup-photo-selection" data-signup-photo-selection hidden>
       <img alt="Selected profile photo preview" data-signup-photo-preview hidden>
       <button type="button" class="btn btn-ghost" data-signup-photo-clear>Remove photo</button>

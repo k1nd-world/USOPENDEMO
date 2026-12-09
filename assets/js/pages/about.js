@@ -10,6 +10,13 @@ export function renderAbout(outlet) {
       <section class="about-lead">
         <p>Debate the point, the tactics or the referee’s call. Strong opinions, swearing in frustration and celebrating a rival’s loss all have a place here. Threats, hateful language and personal attacks cross the line.</p>
       </section>
+      <section aria-labelledby="intimate-images-title">
+        <div class="sec-head"><h2 id="intimate-images-title">No pornography or intimate images</h2></div>
+        <p>Keep pornography and intimate images off K1ND.WORLD. That includes images showing sexual activity, exposed genitals, or someone undressed in an intimate setting. The rule applies to post and profile photos, including edited or AI-generated images, even when everyone depicted agreed to share them.</p>
+        <p>Ordinary, non-sexual sportswear and match photos are welcome.</p>
+        <p>If an intimate image of you or someone you represent was shared without consent, use the dedicated report below. Anyone can flag imagery that breaks this rule under <strong>Content that breaks the community standards</strong>. Share a link or tell us where you found it. Leave out the image itself.</p>
+        <a class="btn btn-ghost" data-link href="/safety?reason=intimate-image">Report an intimate image shared without consent</a>
+      </section>
       <section>
         <div class="sec-head"><h2>What happens when you post?</h2><p>K1ND.WORLD checks posts and comments before they appear in the feed.</p></div>
         <div class="ladder">

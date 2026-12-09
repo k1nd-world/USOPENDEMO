@@ -1,8 +1,10 @@
 // node --experimental-test-module-mocks --test tools/feed_focus_test.mjs
 import assert from "node:assert/strict";
 import { beforeEach, mock, test } from "node:test";
+import { canCommentInPersonalPilot, setPersonalParticipation } from "../assets/js/lib/personalParticipation.js";
+import { setSafetyVisibility } from "../assets/js/lib/safetyVisibility.js";
 
-let state, following, outlet, frames, signedIn = true, focusCalls, scrollCalls, socialFailure, lookupResponse, lookups;
+let state, following, muted, outlet, frames, signedIn = true, focusCalls, scrollCalls, socialFailure, lookupResponse, lookups;
 const navigationListeners = new Set();
 const user = { id:"fictional-viewer" };
 const people = {
@@ -17,7 +19,9 @@ stub("../store.js?v=4.24.1.brand1", {
   useCurrentUser:() => user, getState:() => state, getProfile:id => people[id],
   getProfileByHandle:handle => Object.values(people).find(profile => profile.handle === handle),
   getFollowerCount:() => 0, getFollowingCount:() => 0, getFollowers:() => [], getFollowing:() => [],
-  canComment:viewer => !!viewer, canPublish:() => false, isServerAuthenticated:() => signedIn,
+  canComment:(viewer, postId, parentId) => viewer?.personalProfile
+    ? canCommentInPersonalPilot(viewer, postId, parentId, {...state, authenticated:signedIn}) : !!viewer,
+  canPublish:() => false, isServerAuthenticated:() => signedIn,
   hasLiked:(userId, postId) => state.likes.some(item => item.userId === userId && item.postId === postId),
   getLikeCount:postId => state.likes.filter(item => item.postId === postId).length,
   commitSocialSnapshot:({kind, id, active}, userId, notify = true) => {
@@ -33,7 +37,7 @@ stub("../store.js?v=4.24.1.brand1", {
   getConversationEnvelope:() => ({ conversationHistory:[] }),
   appendServerFeedPosts:() => [],
   hydrateServerPlatform:payload => { Object.assign(state, payload); remount(); },
-  currentMuteRevision:() => 0, isProfileMuted:() => false,
+  currentMuteRevision:() => 0, isProfileMuted:id => muted.has(id),
 });
 stub("../serverPlatform.js?v=4.24.1.brand1", {
   getServerSession:() => ({authenticated:signedIn, user}),
@@ -132,6 +136,10 @@ function snapshot(overrides = {}) { return {...state, session:{user:signedIn ? u
 beforeEach(() => {
   state = { profiles:Object.values(people), posts:[{ id:"p1", authorId:"a", content:"First", createdAt:"2026-12-06T12:00:00Z" }, { id:"p2", authorId:"b", content:"Second", createdAt:"2026-12-06T11:00:00Z" }], likes:[], reposts:[], comments:[] };
   following = new Set(["a", "b"]); frames = []; focusCalls = []; scrollCalls = []; signedIn = true;
+  muted = new Set();
+  user.personalProfile = false;
+  setPersonalParticipation();
+  setSafetyVisibility(user.id);
   socialFailure = "";
   lookups = [];
   lookupResponse = async () => snapshot();
@@ -160,6 +168,40 @@ test("feed filters keep focus on their logical filter", () => {
   assert.equal(document.activeElement, outlet.root.filters[1]);
   activate(outlet.root.filters[0]); flush();
   assert.equal(document.activeElement, outlet.root.filters[0]);
+});
+test("a member sees only available pilot conversation links and reaches a community post first", () => {
+  user.personalProfile = true;
+  state.posts[0].sampleDisplayAt = "2026-12-07T12:00:00Z";
+  state.posts.forEach(post => { post.sport = "tennis"; });
+  state.posts.push({id:"p3", authorId:"owner", sport:"tennis", content:"Closed to pilot replies"});
+  setPersonalParticipation({personalCommentPostIds:["p1", "p2"]});
+  remount();
+  assert.match(outlet.root.html, /href="\/feed\?post=p2" class="text-link">Join a pilot conversation/);
+  assert.match(outlet.root.html, /href="\/feed\?post=p2">Find a pilot conversation/);
+  muted.add("b");
+  remount();
+  assert.match(outlet.root.html, /href="\/feed\?post=p1" class="text-link">Join a pilot conversation/);
+  state.posts[1].moderationStatus = "removed";
+  muted.clear();
+  setSafetyVisibility(user.id, [], ["/feed?post=p1"]);
+  remount();
+  assert.doesNotMatch(outlet.root.html, /Join a pilot conversation|Find a pilot conversation/);
+  assert.match(outlet.root.html, /No pilot conversations are available to reply to right now/);
+});
+test("comments use a visible label and keep exact disclosure and reporting controls", () => {
+  signedIn = false;
+  state.comments.push({ id:"c1", postId:"p1", authorId:"a", content:"First comment", createdAt:"2026-12-06T12:01:00Z" });
+  remount();
+  assert.match(outlet.root.html, /aria-label="Comments, 1" aria-controls="thread-p1" aria-expanded="false">\s*<span>Comments<\/span>\s+<span class="feed-thread-count">1<\/span>/);
+  assert.match(outlet.root.html, /aria-label="Comments, 0" aria-controls="thread-p2" aria-expanded="false">\s*<span>Comments<\/span><\/button>/);
+  assert.match(outlet.root.html, /href="\/safety\?post=p1&amp;reply=c1"[^>]*aria-label="Report comment"/);
+});
+test("a focused muted post is described as muted", () => {
+  muted.add("a");
+  window.location.search = "?post=p1";
+  remount();
+  assert.match(outlet.root.html, /This post is from a profile you muted/);
+  assert.doesNotMatch(outlet.root.html, /You reported this content|id="post-p1"/);
 });
 test("the guest post menu keeps the exact post when sending a guest to sign in to repost", () => {
   signedIn = false;

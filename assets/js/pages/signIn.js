@@ -3,10 +3,8 @@ import { loginServerSession } from "../serverPlatform.js?v=4.24.1.brand1";
 import { navigate } from "../lib/router.js";
 import { escapeHtml } from "../lib/util.js";
 import { toast } from "../lib/ui.js";
-import { conversationHref, conversationRequest } from "../lib/conversation.js";
-import { returnToSocialProfile } from "../lib/socialPresentation.js";
 import { staffPasswordRequired } from "../lib/staffAccess.js";
-import { recoveryHref } from "../lib/recoveryNavigation.js";
+import { recoveryHref, returnToPublicActivity, signupHref } from "../lib/recoveryNavigation.js";
 import { privateCaseId, privateCaseHref } from "../lib/privateCase.js";
 
 const PREVIEW_ACCOUNTS = [
@@ -24,9 +22,7 @@ export function signInDestination(search = window.location.search) {
   if (next === "notifications") return "/notifications";
   if (next === "safety-drill") return "/safety-drill";
   if (next === "account-security") return "/account-security";
-  if (next === "public-profile") return returnToSocialProfile(params);
-  const request = conversationRequest(search);
-  return next === "conversation" && request.postId ? conversationHref(request.postId, request) : "/feed";
+  return returnToPublicActivity(search)?.href || "/feed";
 }
 
 export function renderSignIn(outlet) {
@@ -42,9 +38,12 @@ export function renderSignIn(outlet) {
     </div></section>`;
     return;
   }
+  const search = window.location.search;
+  const resume = returnToPublicActivity(search);
   outlet.innerHTML = `<section class="auth-shell product-auth entry-sign-in">
     <div class="auth-intro"><span class="eyebrow">Your account</span><h1>Sign in</h1>
       <p data-auth-intro-copy>Use your public handle and password.</p>
+      ${resume ? `<p class="entry-return-note">You’ll return to ${resume.label} after signing in.</p>` : ""}
     </div>
     <form class="auth-card card card-pad stack" data-auth-form>
       <div id="preview-account-field" data-preview-account-field hidden>
@@ -61,7 +60,7 @@ export function renderSignIn(outlet) {
       <p class="form-error" data-auth-error role="alert" hidden></p>
       <button class="btn btn-quiet" type="button" data-auth-mode-toggle aria-expanded="false" aria-controls="preview-account-field">Use a supplied preview account</button>
     </form>
-    <p class="product-auth-note entry-auth-invitation">Have an invitation code? <a data-link class="text-link" href="/profile">Create a profile</a>.</p>
+    <p class="product-auth-note entry-auth-invitation">Have an invitation code? <a data-link class="text-link" href="${escapeHtml(signupHref(search))}">Create a profile</a>.</p>
   </section>`;
   const form = outlet.querySelector("[data-auth-form]");
   const introCopy = outlet.querySelector("[data-auth-intro-copy]");

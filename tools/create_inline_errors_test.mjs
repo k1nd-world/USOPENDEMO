@@ -109,6 +109,10 @@ beforeEach(async () => {
 });
 afterEach(() => mock.timers.reset());
 
+test("photo guidance explains the intimate imagery rule beside the upload", () => {
+  assert.match(outlet.innerHTML, /id="post-photo-help"[^>]*>[^<]*Pornography and intimate images are prohibited\. <a[^>]*href="\/about">Photo rules<\/a>/);
+});
+
 test("upload size/type errors remain beside the control and preserve the previous image", async () => {
   write("A fictional match caption."); await choose(photo());
   const previous = preview().innerHTML;

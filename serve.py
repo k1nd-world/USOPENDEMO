@@ -98,8 +98,9 @@ PHOTO_PREPARATION_SLOT = Lock()
 HOSTED_MEDIA_ENABLED = platform.system() == "Linux" or bool(os.environ.get("K1ND_MEDIA_MODEL_DIR"))
 COOKIE_NAME = "k1nd_session"
 ARENA_COOKIE_NAME = "k1nd_arena_session"
-APP_MODULE_PREFIX = "/assets/december-2026-r29/js/"
+APP_MODULE_PREFIX = "/assets/december-2026-r30/js/"
 PREVIOUS_APP_MODULE_PREFIXES = (
+    "/assets/december-2026-r29/js/",
     "/assets/december-2026-r28/js/",
     "/assets/december-2026-r27/js/",
     "/assets/december-2026-r26/js/",

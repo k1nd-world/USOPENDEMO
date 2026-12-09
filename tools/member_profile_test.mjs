@@ -6,6 +6,7 @@ const pages = new URL("../assets/js/pages/", import.meta.url);
 const stub = (path, exports) => mock.module(new URL(path, pages), { exports });
 let user, state, authenticated, publicMode, outlet, guards, saves, creates, saveProblem, toasts, afterSave, frames;
 let photoPreparations, preparePhoto;
+let navigations, afterCreate;
 const navigationListeners = new Set();
 stub("../store.js?v=4.24.1.brand1", {
   useCurrentUser:() => user, getState:() => state, isServerAuthenticated:() => authenticated,
@@ -15,10 +16,11 @@ stub("../store.js?v=4.24.1.brand1", {
 stub("../serverPlatform.js?v=4.24.1.brand1", {
   getServerSession:() => ({ user:authenticated ? user : null }),
   serverRequest:async () => ({ email:null }),
-  createPersonalProfile:async (...args) => { if (saveProblem) throw saveProblem; creates.push(args); },
+  createPersonalProfile:async (...args) => { if (saveProblem) throw saveProblem; creates.push(args); await afterCreate(); },
   savePersonalProfile:async data => { if (saveProblem) throw saveProblem; saves.push(data); await afterSave(data); },
 });
 stub("../lib/ui.js", { sealSvg:() => "", authorBadges:() => "", toast:message => toasts.push(message) });
+stub("../lib/router.js", { navigate:(...args) => navigations.push(args) });
 stub("../lib/publicExperience.js?v=4.24.1.brand1", { isPublicExperience:() => publicMode });
 stub("../lib/liveGuard.js?v=4.24.1.brand1", { attachLiveSafetyGuard:(field, options) => guards.push({ field, options }) });
 stub("../lib/photoResize.js", {
@@ -100,6 +102,7 @@ beforeEach(() => {
   user = { id:"fictional-member", handle:"fictionalplayer", displayName:"Fictional Player", bio:"Weekend tennis and thoughtful match talk.", avatarUrl:"", personalProfile:true, role:"observer", verificationStatus:"unverified", createdAt:"2026-12-01T12:00:00Z" };
   state = { moderationEvents:[], posts:[], comments:[], likes:[], reports:[], verificationEvents:[] };
   authenticated = true; publicMode = true; guards = []; saves = []; creates = []; toasts = []; saveProblem = null; afterSave = async () => {}; frames = [];
+  navigations = []; afterCreate = async () => {};
   photoPreparations = []; preparePhoto = async () => new File(["prepared"], "avatar.jpg", { type:"image/jpeg" });
   setOwnerAccess(null, user);
   globalThis.window ||= {
@@ -226,6 +229,26 @@ test("Edit still focuses the name, counts bio characters and Cancel restores the
   assert.equal(outlet.edit.hidden, true); assert.equal(outlet.edit.elements.bio.value, user.bio);
   assert.equal(outlet.edit.count.textContent, String(user.bio.length));
   assert.ok(guards.every(({ options }) => options.emojiOnly === true));
+});
+
+test("signup returns to the exact public reply and preserves the same target when switching back to sign-in", async () => {
+  window.location.search = "?next=conversation&post=p1&reply=c1&from=fictionalprofile&tab=replies";
+  const { form } = signupForm();
+  assert.match(outlet.innerHTML, /href="\/sign-in\?next=conversation&amp;post=p1&amp;reply=c1&amp;from=fictionalprofile&amp;tab=replies&amp;account=personal"/);
+  assert.match(outlet.innerHTML, /You’ll return to the conversation after creating your profile/);
+  await chooseSignupPhoto(form, new File(["source"], "photo.jpg", { type:"image/jpeg" }));
+  await form.fire("submit");
+  assert.deepEqual(navigations, [["/feed?post=p1&reply=c1&from=fictionalprofile&tab=replies", true]]);
+});
+
+test("a signup finishing after navigation does not pull the user back to the previous profile", async () => {
+  window.location.search = "?next=public-profile&profile=fictionalprofile&tab=posts&activity=p1";
+  const { form } = signupForm();
+  assert.match(outlet.innerHTML, /href="\/user\/fictionalprofile\?tab=posts#activity-post-p1"/);
+  await chooseSignupPhoto(form, new File(["source"], "photo.jpg", { type:"image/jpeg" }));
+  afterCreate = () => navigationListeners.forEach(listener => listener());
+  await form.fire("submit");
+  assert.deepEqual(navigations, []);
 });
 
 test("profile save and its emoji/failure guards preserve the existing editable fields", async () => {

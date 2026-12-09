@@ -44,6 +44,11 @@ function snapshot(revision, count=0) {
     roomStream:Array.from({length:count}, (_,i) => ({messageId:`message-${i}`,displayName:"Rory",safePreview:`Reaction ${i}`,outcome:"clean",deliveredToAthlete:true,category:"clean",latencyMs:1,createdAt:new Date().toISOString()})),
   };
 }
+const hostedEvent = {
+  id:"fictional-hosted", slug:"fictional-cup", hosted:true, name:"Fictional Cup",
+  court:"Main Court", status:"waiting", startsAt:"2026-12-09T18:30:00Z", timeZone:"Europe/London",
+  score:{player:"Tara", opponent:"Jo"},
+};
 class Node {
   constructor(owner, kind) {
     this.owner=owner; this.kind=kind; this.listeners={}; this._html="";
@@ -112,7 +117,7 @@ class Outlet {
     }
     if (!value.includes("data-arena-message>")) return;
     this.mounts++;
-    for (const name of ["input","form","submit","stream","score","court","intro","status","decision","leave","jump","notices","focusStatus"]) this.nodes[name]=new Node(this,name);
+    for (const name of ["input","form","submit","stream","conversationHeading","score","court","intro","status","decision","leave","jump","notices","focusStatus"]) this.nodes[name]=new Node(this,name);
     this.nodes.input.value=value.match(/<textarea[^>]*>([\s\S]*?)<\/textarea>/)?.[1] || "";
     for (const action of ["sync","send","rewrite","leave"]) {
       const region=new Node(this,`${action}Error`); region.hidden=true;
@@ -127,7 +132,8 @@ class Outlet {
     const key={
       '[name="message"]':"input", '[data-arena-message]':"form",
       '[data-arena-message] button[type="submit"]':"submit", 'button[type="submit"]':"submit",
-      '[data-fan-stream]':"stream", '[data-fan-score]':"score", '[data-fan-court]':"court",
+      '[data-fan-stream]':"stream", '#matchday-conversation-title':"conversationHeading",
+      '[data-fan-score]':"score", '[data-fan-court]':"court",
       '[data-fan-intro]':"intro", '[data-fan-room-status]':"status", '[data-fan-decision]':"decision",
       '[data-arena-leave]':"leave",
       '[data-jump-to-reaction]':"jump",
@@ -176,10 +182,49 @@ beforeEach(t => {
   rewriteSuggestion="A safer reaction.";
 });
 
-test("guests can jump to real scores before joining and only load Sportmicro after opening", async () => {
+test("a guest sees a clear no-event state, with Feed, sample room and Tour scores available", async () => {
   joined=false;
   await renderAudienceArena(outlet);
+  assert.match(outlet.innerHTML,/No hosted match right now/);
+  assert.match(outlet.innerHTML,/href="\/feed">Browse the feed/);
+  assert.match(outlet.innerHTML,/href="\/arena\?sample">Open a sample match/);
+  assert.match(outlet.innerHTML,/<summary>Tour scores<\/summary>/);
+  assert.doesNotMatch(outlet.innerHTML,/data-arena-join|Centre Court|<iframe/);
+  const reaction = "arena_msg_abcdef0123456789abcdef0123456789";
+  window.location.search = `?reaction=${reaction}`;
+  await renderAudienceArena(outlet);
+  assert.match(outlet.innerHTML,new RegExp(`href="/arena\\?sample&amp;reaction=${reaction}">`));
+});
+
+test("Matchday opens the hosted join form directly and an explicit join focuses the conversation", async () => {
+  joined=false;
+  previewRequest=async () => ({arena:{...latest,featuredEvent:hostedEvent}});
+  await renderAudienceArena(outlet);
+  assert.match(outlet.innerHTML,/<h1[^>]*>Fictional Cup<\/h1>/);
+  assert.match(outlet.innerHTML,/Waiting to start/);
+  assert.doesNotMatch(outlet.innerHTML,/Centre Court|Sample match|Open match page/);
+  assert.ok(outlet.nodes.joinForm);
+  outlet.nodes.name.value="River";
+  outlet.nodes.roomCode.value="TESTROOM3456";
+  joinRequest=async (...args) => {
+    assert.deepEqual(args,["River","TESTROOM3456",hostedEvent.slug]);
+    joined=true;
+    return {arena:{...latest,event:hostedEvent}};
+  };
+  await outlet.nodes.joinForm.fire("submit");
+  assert.equal(document.activeElement,outlet.nodes.conversationHeading);
+  assert.ok(outlet.nodes.input);
+  assert.match(outlet.innerHTML,/Reactions open when the host starts the match/);
+});
+
+test("an explicit sample route offers sample entry and loads Sportmicro only when opened", async () => {
+  joined=false;
+  window.location.search="?sample";
+  previewRequest=async () => ({arena:{...latest,featuredEvent:hostedEvent}});
+  await renderAudienceArena(outlet);
   const { scoresPanel, scoresDisclosure, scoresSummary, scoresFrame, scoresJump, roomCode }=outlet.nodes;
+  assert.match(outlet.innerHTML,/Sample match/);
+  assert.doesNotMatch(outlet.innerHTML,/Fictional Cup/);
   assert.match(outlet.innerHTML,/See live tour scores<\/button>[\s\S]*<form class="arena-join-card"/);
   assert.match(outlet.innerHTML,/Get the room code from your event host\. It’s separate from a profile invitation\./);
   assert.match(outlet.innerHTML,/href="https:\/\/sportmicro\.com\/embed\/livescore\?sport=tennis" target="_blank" rel="noopener noreferrer">Open scoreboard on Sportmicro/);
@@ -361,9 +406,9 @@ test("edit and rewrite controls remain active, and Leave invalidates the old str
   await outlet.nodes.leave.fire("click");
   await Promise.resolve();
   assert.equal(source.closed,true);
-  assert.match(outlet.innerHTML,/Join the match conversation with a room code/);
+  assert.match(outlet.innerHTML,/No hosted match right now/);
   source.emit(snapshot(9,9));
-  assert.match(outlet.innerHTML,/Join the match conversation with a room code/);
+  assert.match(outlet.innerHTML,/No hosted match right now/);
 });
 
 function failure(status,message) { return Object.assign(new Error(message),{status}); }
@@ -375,7 +420,7 @@ async function recover(region, rejoin=false) {
 }
 
 test("invalid room code stays beside its input and clears when edited", async () => {
-  joined=false; await renderAudienceArena(outlet);
+  joined=false; window.location.search="?sample"; await renderAudienceArena(outlet);
   outlet.nodes.name.value="River"; outlet.nodes.roomCode.value="WRONG";
   joinRequest=async () => { throw failure(403,"That Arena room code is not active."); };
   await outlet.nodes.joinForm.fire("submit");
@@ -400,7 +445,7 @@ test("initial service and join failures offer Retry and keep entered details", a
   await renderAudienceArena(outlet);
   assert.match(outlet.innerHTML,/Matchday is unavailable/);
   assert.doesNotMatch(outlet.innerHTML,/Sign in/);
-  previewRequest=async () => ({arena:latest}); joined=false;
+  previewRequest=async () => ({arena:latest}); joined=false; window.location.search="?sample";
   await outlet.nodes.pageRetry.fire("click");
   outlet.nodes.name.value="River"; outlet.nodes.roomCode.value="K1ND23";
   joinRequest=async () => {throw failure(503,"Unavailable");};
@@ -492,7 +537,7 @@ test("sync failure has local recovery and a paused room is not reported as expir
 });
 
 test("entry explains closed room access and offers the community feed", async () => {
-  joined=false; await renderAudienceArena(outlet);
+  joined=false; window.location.search="?sample"; await renderAudienceArena(outlet);
   assert.match(outlet.innerHTML,/id="matchday-room-code-help">Get the room code from your event host\. It’s separate from a profile invitation/);
   assert.match(outlet.innerHTML,/href="\/feed">Browse the community feed/);
   assert.match(outlet.innerHTML,/aria-describedby="matchday-room-code-help matchday-join-error"/);
