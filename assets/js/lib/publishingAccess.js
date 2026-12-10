@@ -10,7 +10,7 @@ export function mountPublishingAccess(panel, isAllowed) {
   let busy = false;
   let profile = null;
   panel.innerHTML = `<h2>Publishing access</h2>
-    <p>Choose who can start posts. Every post still goes through the usual safety checks.</p>
+    <p>Members can publish by default. Pause or restore publishing for an individual profile. Every post goes through safety checks.</p>
     <form class="stack" data-publish-access-form>
       <label class="field"><span>Public handle</span><input name="handle" type="text" maxlength="25" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="@handle" required></label>
       <div><button type="submit" class="btn btn-ghost">Find profile</button></div>
@@ -30,7 +30,7 @@ export function mountPublishingAccess(panel, isAllowed) {
     [find, field, change].forEach(control => { control.disabled = busy; });
     panel.setAttribute("aria-busy", String(busy));
     change.hidden = !profile;
-    change.textContent = profile?.canPost ? "Turn off publishing" : "Allow publishing";
+    change.textContent = profile?.canPost ? "Pause publishing" : "Restore publishing";
   }
 
   function showError(message = "") {
@@ -40,7 +40,7 @@ export function mountPublishingAccess(panel, isAllowed) {
 
   function profileStatus() {
     const identity = `${profile.displayName} (@${profile.handle})`;
-    return profile.canPost ? `${identity} can publish posts.` : `${identity} has commenting access.`;
+    return profile.canPost ? `${identity} can publish posts.` : `Publishing is paused for ${identity}.`;
   }
 
   async function save(values) {

@@ -148,6 +148,7 @@ class PlatformStore:
         self.seed = json.loads(seed_path.read_text(encoding="utf-8"))
         self.sample_posts = {post["id"]: post for post in self.seed["posts"]}
         self.sample_comments = {comment["id"]: comment for comment in self.seed["comments"]}
+        self.reported_conversation_targets = None
         self._initialize()
 
     def connect(self):
@@ -214,6 +215,8 @@ class PlatformStore:
                     can_post INTEGER NOT NULL CHECK(can_post IN (0,1)),
                     created_at TEXT NOT NULL
                 );
+                CREATE INDEX IF NOT EXISTS idx_publishing_access_user_change
+                    ON publishing_access_changes(user_id, change_id DESC);
                 CREATE TABLE IF NOT EXISTS platform_posts (
                     content_id TEXT PRIMARY KEY, publication_id TEXT UNIQUE, author_id TEXT NOT NULL,
                     content TEXT NOT NULL, sport TEXT NOT NULL, image_url TEXT, image_alt TEXT,
@@ -274,6 +277,13 @@ class PlatformStore:
                 self._seed(db)
             elif SHARED_DEMO_PIN:
                 self._apply_hosted_demo_pin(db)
+            # Older invitations defaulted to browse and reply only. A logged
+            # Owner restriction always takes precedence over the new default.
+            db.execute("""UPDATE platform_users AS member SET can_post=1
+                WHERE member.active=1 AND member.can_post=0 AND member.user_id GLOB 'member_*'
+                    AND json_type(member.profile_json,'$.personalProfile')='true'
+                    AND COALESCE((SELECT change.can_post FROM publishing_access_changes change
+                        WHERE change.user_id=member.user_id ORDER BY change.change_id DESC LIMIT 1), 1)=1""")
             apply_sample_seed(db, self.seed)
             record_pending_avatar_notifications(db, self.avatar_review_owner)
             if staff_password_required():
@@ -456,14 +466,14 @@ class PlatformStore:
             raise ValueError("Please choose a different public handle.")
         user_id = "member_" + handle
         profile = dict(public, id=user_id, handle=handle, personalProfile=True, role="observer",
-                       verificationStatus="unverified", canPost=False, trustScore=0, isAthlete=False,
+                       verificationStatus="unverified", canPost=True, trustScore=0, isAthlete=False,
                        baseFollowers=0, createdAt=now_iso(), avatarUrl=DEFAULT_AVATAR_URL)
         salt = secrets.token_bytes(16)
         verifier = _hash_pin(password, salt)
         with self.lock, closing(self.connect()) as db, db:
             db.execute("BEGIN IMMEDIATE")
             now = now_iso()
-            invite = db.execute("""SELECT token_hash, account_type, recipient_email, reserved_handle FROM profile_invitations
+            invite = db.execute("""SELECT token_hash, recipient_email, reserved_handle FROM profile_invitations
                 WHERE token_hash IN (?,?) AND used_at IS NULL AND revoked_at IS NULL AND expires_at>?""", (*hashes, now)).fetchone()
             if not invite:
                 raise InvalidProfileInvitation()
@@ -478,7 +488,6 @@ class PlatformStore:
                 raise ValueError("That handle is already in use.")
             if previous_session:
                 db.execute("UPDATE auth_sessions SET revoked_at=? WHERE token_hash=?", (now, previous_session["tokenHash"]))
-            profile["canPost"] = invite["account_type"] == "publisher"
             db.execute("""INSERT INTO platform_users
                 (user_id,role,verification_status,can_post,pin_salt,pin_hash,profile_json)
                 VALUES (?,'observer','unverified',?,?,?,?)""", (user_id, int(profile["canPost"]), salt, verifier, json.dumps(profile)))
@@ -812,13 +821,15 @@ class PlatformStore:
 
     @staticmethod
     def _conversation_post(db, post_id):
-        return db.execute("SELECT content_id,sport,moderation_status,author_id FROM platform_posts WHERE content_id=?", (post_id,)).fetchone()
+        return db.execute("""SELECT p.content_id,p.publication_id,p.sport,p.moderation_status,p.author_id,u.active AS author_active
+            FROM platform_posts p JOIN platform_users u ON u.user_id=p.author_id WHERE p.content_id=?""", (post_id,)).fetchone()
 
     @staticmethod
     def _conversation_comment(db, comment_id):
-        return db.execute("""SELECT content_id,post_id,parent_id,moderation_status,author_id FROM platform_comments
-            WHERE content_id=? AND NOT (content_id=? AND author_id=? AND post_id=? AND content=?)
-            AND NOT (content_id=? AND author_id=? AND post_id=? AND content=?)""",
+        return db.execute("""SELECT c.content_id,c.post_id,c.parent_id,c.moderation_status,c.author_id,u.active AS author_active
+            FROM platform_comments c JOIN platform_users u ON u.user_id=c.author_id
+            WHERE c.content_id=? AND NOT (c.content_id=? AND c.author_id=? AND c.post_id=? AND c.content=?)
+            AND NOT (c.content_id=? AND c.author_id=? AND c.post_id=? AND c.content=?)""",
             (comment_id, *DEMO_HIDDEN_COMMENT, *APPEARANCE_HIDDEN_COMMENT)).fetchone()
 
     @staticmethod
@@ -854,10 +865,21 @@ class PlatformStore:
             self._validate_block_for_comment(db, user.get("id"), post_id, parent_id)
         if user.get("personalProfile") is not True:
             return
+        if content_type != "comment":
+            validate_personal_participation(user, content_type)
+            return
+        actor = user["id"]
+        muted = {row["target"] for row in db.execute("SELECT target FROM profile_mutes WHERE actor=?", (actor,))}
+        hidden = self.reported_conversation_targets(db, actor) if self.reported_conversation_targets else set()
+
+        def visible(row, kind):
+            return row if (row and row["author_active"] and row["author_id"] not in muted
+                           and (kind, row["content_id"]) not in hidden) else None
+
         validate_personal_participation(user, content_type, post_id, parent_id,
-                                        lambda item: self._conversation_post(db, item),
-                                        lambda item: self._conversation_comment(db, item))
-        if content_type == "comment" and receipt_id is not None:
+                                        lambda item: visible(self._conversation_post(db, item), "post"),
+                                        lambda item: visible(self._conversation_comment(db, item), "comment"))
+        if receipt_id is not None:
             self._check_comment_receipt_scope(db, receipt_id, post_id, parent_id)
 
     def bind_personal_comment_receipt(self, receipt_id, metadata):

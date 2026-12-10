@@ -90,6 +90,7 @@ class SafetyIntake:
                 CREATE INDEX IF NOT EXISTS safety_intake_removal_target ON safety_intake_removals(target_type,target_id);
             """)
             self.copy_review.initialize(db)
+        self.platform.reported_conversation_targets = self.reported_conversation_targets
 
     def digest(self, namespace, value):
         return hmac.new(self.secret, f"safety-intake:{namespace}:{value}".encode(), hashlib.sha256).hexdigest()
@@ -227,6 +228,15 @@ class SafetyIntake:
             return []
         with self.lock, self.platform.connect() as db:
             return [row[0] for row in db.execute("SELECT link FROM safety_intake_hidden WHERE user_id=?", (reporter,))]
+
+    def reported_conversation_targets(self, db, reporter):
+        targets = {tuple(row) for row in db.execute(
+            "SELECT target_type,target_id FROM member_reports WHERE reporter_id=?", (reporter,))}
+        for row in db.execute("SELECT link FROM safety_intake_hidden WHERE user_id=?", (reporter,)):
+            target = self._target(row["link"])
+            if target and target[0] in {"post", "comment"}:
+                targets.add(target[:2])
+        return targets
 
     def check_abuse_controls(self, db, requester, now, kind, link, details, contact, *, original_id=None):
         hour = now.replace(minute=0, second=0, microsecond=0)

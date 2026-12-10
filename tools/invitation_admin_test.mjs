@@ -8,6 +8,7 @@ let user, authenticated, calls, request, clipboard, panel, cleanups, windowEvent
 stub("../store.js?v=4.24.1.brand1", { useCurrentUser:() => user, isServerAuthenticated:() => authenticated, isAdmin:person => person?.role === "admin" });
 stub("../serverPlatform.js?v=4.24.1.brand1", { serverRequest:async (path, options) => { calls.push({ path, options }); return request(path, options); } });
 const { mountInvitationAdmin } = await import(new URL("invitationAdmin.js", lib));
+const { mountPublishingAccess } = await import(new URL("publishingAccess.js", lib));
 
 class Node {
   constructor() { this.value = ""; this.textContent = ""; this.innerHTML = ""; this.hidden = false; this.disabled = false; this.events = new Map(); this.attrs = new Map(); this.selections = 0; }
@@ -24,7 +25,6 @@ class Panel {
   querySelector(selector) {
     if (!this.nodes.has(selector)) {
       const node = new Node();
-      if (selector === "[data-invitation-account-type]") node.value = "member";
       if (/error|code-section/.test(selector)) node.hidden = true;
       this.nodes.set(selector, node);
     }
@@ -62,11 +62,14 @@ test("staff-only mount updates only its panel and lists non-secret account/usage
   ] });
   await mount();
   assert.match(panel.innerHTML, /seven days/);
-  assert.match(node("list").innerHTML, /Personal profile|Publisher/);
+  assert.match(panel.innerHTML, /New members can publish posts/);
+  assert.doesNotMatch(panel.innerHTML, /<select|<option/);
+  assert.match(node("list").innerHTML, />Member</);
+  assert.match(node("list").innerHTML, /Publisher \(legacy\)/);
   assert.match(node("list").innerHTML, /Active/); assert.match(node("list").innerHTML, /Used/); assert.match(node("list").innerHTML, /Expired/);
   assert.doesNotMatch(node("list").innerHTML, /MUST-NOT-APPEAR/);
   assert.equal(sibling.innerHTML, "Untouched review queue"); assert.equal(sibling.writes, 1);
-  assert.equal(node("account-type").value, "member"); assert.equal(node("code").value, "");
+  assert.equal(node("code").value, "");
 });
 
 test("guest and non-staff mounts make no invitation requests", async () => {
@@ -85,10 +88,11 @@ test("owner can create a targeted invitation and cancel exactly the checked pend
   await mount();
   assert.equal(node("target").hidden, false);
   assert.doesNotMatch(node("list").innerHTML, /data-invitation-select="already-used"/);
-  node("email").value = created.email;
-  node("handle").value = created.handle;
+  node("email").value = created.email.toUpperCase();
+  node("handle").value = created.handle.toUpperCase();
   await node("create-form").fire("submit");
   assert.deepEqual(JSON.parse(calls.at(-1).options.body), {accountType:"member", email:created.email, handle:created.handle});
+  assert.match(node("code-expiry").textContent, /Member · @fixtureinvitee · Expires/);
   assert.match(node("list").innerHTML, /invitee@example.invalid/);
   for (const id of ["pending-one", "pending-two"]) {
     await node("list").fire("change", {dataset:{invitationSelect:id}, checked:true});
@@ -103,20 +107,18 @@ test("owner can create a targeted invitation and cancel exactly the checked pend
   assert.match(node("list").innerHTML, /Cancelled/);
 });
 
-test("creation sends only the selected type and exposes the one-time code only in the current field", async () => {
+test("creation sends a standard Member invitation and exposes the one-time code only in the current field", async () => {
   request = async (path, options) => options?.method === "POST"
-    ? { ok:true, code:"FICTIONAL-ONE-TIME-CODE", invitation:invitation("new-publisher", "publisher") }
+    ? { ok:true, code:"FICTIONAL-ONE-TIME-CODE", invitation:invitation("new-member") }
     : { ok:true, invitations:[] };
   const cleanup = await mount();
-  node("account-type").value = "publisher"; await node("account-type").fire("change");
-  assert.match(node("type-help").textContent, /can start posts/);
   await node("create-form").fire("submit");
   const post = calls.find(call => call.options?.method === "POST");
-  assert.deepEqual(JSON.parse(post.options.body), { accountType:"publisher" });
+  assert.deepEqual(JSON.parse(post.options.body), { accountType:"member" });
   assert.equal(node("code").value, "FICTIONAL-ONE-TIME-CODE"); assert.equal(node("code-section").hidden, false);
   assert.doesNotMatch(panel.innerHTML, /FICTIONAL-ONE-TIME-CODE/);
   assert.doesNotMatch(node("list").innerHTML, /FICTIONAL-ONE-TIME-CODE/);
-  assert.match(node("code-expiry").textContent, /Publisher.*Expires/);
+  assert.match(node("code-expiry").textContent, /Member.*Expires/);
   await node("copy").fire("click");
   assert.deepEqual(clipboard, ["FICTIONAL-ONE-TIME-CODE"]); assert.match(node("copy-status").textContent, /Code copied/);
   cleanup(); assert.equal(node("code").value, ""); assert.equal(node("code-section").hidden, true);
@@ -143,7 +145,7 @@ test("in-flight create is duplicate-safe and stale load responses do not replace
     ? new Promise(resolve => { finishCreate = resolve; }) : new Promise(resolve => { finishLoad = resolve; });
   await mount();
   const pending = node("create-form").fire("submit"); await settle();
-  assert.equal(node("create").disabled, true); assert.equal(node("account-type").disabled, true);
+  assert.equal(node("create").disabled, true);
   assert.equal(node("create-form").attrs.get("aria-busy"), "true");
   await node("create-form").fire("submit");
   assert.equal(calls.filter(call => call.options?.method === "POST").length, 1);
@@ -175,14 +177,61 @@ test("cleanup, replacement mount and lost staff access discard pending secret re
   assert.doesNotMatch(panel.innerHTML, /FICTIONAL-DO-NOT-REVEAL/);
 });
 
-test("invalid account types and malformed receipts stay explicit errors without a code", async () => {
-  await mount(); node("account-type").value = "admin";
-  await node("create-form").fire("submit"); assert.equal(calls.length, 1); assert.equal(node("create-error").hidden, false);
-  node("account-type").value = "member";
+test("wrong invitation types and malformed receipts stay explicit errors without a code", async () => {
+  await mount();
+  request = async () => ({ok:true, code:"FICTIONAL-WRONG-RECEIPT", invitation:invitation("wrong-type", "publisher")});
+  await node("create-form").fire("submit");
+  assert.equal(node("code").value, "");
+  assert.equal(node("create-error").hidden, false);
   request = async () => ({ ok:true, invitation:invitation("no-code") });
   await node("create-form").fire("submit");
   assert.equal(node("code").value, ""); assert.equal(node("code-section").hidden, true);
   assert.equal(node("create-error").hidden, false);
+});
+
+test("a scoped Member invite cannot be created or revealed without its exact confirmed recipient", async () => {
+  request = async () => ({ok:true, invitations:[], canManagePrivate:true});
+  await mount();
+  node("handle").value = "fixtureinvitee";
+  await node("create-form").fire("submit");
+  assert.equal(calls.length, 1);
+  assert.equal(document.activeElement, node("email"));
+  assert.match(node("create-error").textContent, /both a public handle and a private email/);
+  node("email").value = "fixture@example.invalid";
+  request = async () => ({ok:true, code:"FICTIONAL-UNSCOPED-CODE", invitation:invitation("missing-recipient")});
+  await node("create-form").fire("submit");
+  assert.equal(node("code").value, "");
+  assert.equal(node("code-section").hidden, true);
+  assert.match(node("create-error").textContent, /couldn’t confirm/);
+});
+
+test("Owner can pause and restore an individual member with the same access contract", async () => {
+  const field = new Node(), find = new Node(), change = new Node(), status = new Node();
+  const form = new Node();
+  form.elements = {handle:field};
+  form.querySelector = () => find;
+  const publishingPanel = new Node();
+  const controls = new Map([["form", form], ["change", change], ["status", status], ["error", new Node()]]);
+  publishingPanel.contains = () => true;
+  publishingPanel.querySelector = selector => controls.get(selector.slice("[data-publish-access-".length, -1));
+  publishingPanel.isConnected = true;
+  const cleanup = mountPublishingAccess(publishingPanel, () => true);
+  request = async (_path, options) => {
+    const {handle, canPost = true} = JSON.parse(options.body);
+    return {profile:{displayName:"Fictional Member",handle,canPost}};
+  };
+  assert.match(publishingPanel.innerHTML, /Members can publish by default/);
+  field.value = "@FixtureMember";
+  await form.fire("submit"); await settle();
+  assert.equal(change.textContent, "Pause publishing");
+  await change.fire("click"); await settle();
+  assert.deepEqual(JSON.parse(calls.at(-1).options.body), {handle:"fixturemember",canPost:false});
+  assert.match(status.textContent, /Publishing is paused for Fictional Member/);
+  assert.equal(change.textContent, "Restore publishing");
+  await change.fire("click"); await settle();
+  assert.deepEqual(JSON.parse(calls.at(-1).options.body), {handle:"fixturemember",canPost:true});
+  assert.match(status.textContent, /Fictional Member \(@fixturemember\) can publish posts/);
+  cleanup();
 });
 
 test("leaving the page or navigating away clears the visible one-time secret", async () => {

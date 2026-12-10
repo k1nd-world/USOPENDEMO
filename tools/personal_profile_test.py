@@ -86,10 +86,10 @@ class PersonalProfileTest(unittest.TestCase):
         invited.csrf = result["csrfToken"]
         user = result["user"]
         self.assertTrue(user["personalProfile"])
-        self.assertEqual((user["role"], user["verificationStatus"], user["canPost"]), ("observer", "unverified", False))
+        self.assertEqual((user["role"], user["verificationStatus"], user["canPost"]), ("observer", "unverified", True))
         self.assertIsNone(self.server.PLATFORM.session(original_cookie))
         self.assertEqual(invited.call(create, registration)[0], 403)
-        self.assertEqual(invited.call("/api/moderation/enforce", {"contentType":"post", "text":"A great rally."})[0], 403)
+        self.assertEqual(invited.call("/api/moderation/enforce", {"contentType":"post", "text":"A great rally."})[0], 200)
         self.assertEqual(invited.call("/api/moderation/enforce", {"contentType":"comment", "text":"A great rally."})[0], 403)
         self.assertEqual(invited.call("/api/cases")[0], 403)
         self.assertEqual(invited.call(save, fields, csrf=False)[0], 403)

@@ -17,7 +17,10 @@ export function renderAccountSecurity(outlet) {
     <h1>Account security</h1>
     ${isServerAuthenticated() ? '<section class="account-security-section" data-passkey-settings hidden></section><section class="account-security-section"><h2>Authenticator app</h2><p data-phone-status role="status">Checking two-step verification…</p><div class="account-security-panel" data-phone-settings></div></section>'
       : '<p>Sign in to manage two-step verification.</p><a class="btn btn-teal" data-link href="/sign-in?next=account-security">Sign in</a>'}
-    <a class="text-link" data-link href="/profile">Back to my profile</a>
+    <nav class="safety-links" aria-label="Account links">
+      <a class="text-link" data-link href="/safety#privacy-requests">Privacy requests</a>
+      <a class="text-link" data-link href="/profile">Back to my profile</a>
+    </nav>
   </div></section>`;
   const status = outlet.querySelector("[data-phone-status]"), settings = outlet.querySelector("[data-phone-settings]");
   if (!settings) return;

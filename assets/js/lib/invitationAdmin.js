@@ -4,9 +4,9 @@ import { escapeHtml } from "./util.js";
 
 const mountedPanels = new WeakMap();
 const ENDPOINT = "/api/profile/invitations";
-const TYPES = new Set(["member", "publisher"]);
+const MEMBER_TYPE = "member";
 
-function typeLabel(type) { return type === "publisher" ? "Publisher" : type === "member" ? "Personal profile" : "Unknown account type"; }
+function typeLabel(type) { return type === "publisher" ? "Publisher (legacy)" : type === MEMBER_TYPE ? "Member" : "Unknown invitation type"; }
 function dateLabel(value) {
   if (!value) return "Unavailable";
   const date = new Date(value);
@@ -44,12 +44,8 @@ export function mountInvitationAdmin(panel, hasAccess = () => isAdmin(useCurrent
   }
 
   panel.classList.add("invitation-admin");
-  panel.innerHTML = `<div class="adm-head"><div><h3>Profile invitations</h3><p class="adm-intro">Create a single-use invitation. Each code expires after seven days.</p></div></div>
+  panel.innerHTML = `<div class="adm-head"><div><h3>Profile invitations</h3><p class="adm-intro">New members can publish posts. Each invitation code works once and expires after seven days.</p></div></div>
     <form class="invitation-admin-create" data-invitation-create-form>
-      <label>Account type<select name="accountType" data-invitation-account-type aria-describedby="invitation-type-help">
-        <option value="member">Personal profile</option><option value="publisher">Publisher</option>
-      </select></label>
-      <p class="muted" id="invitation-type-help" data-invitation-type-help>Personal profiles can join designated pilot conversations; they cannot start new posts.</p>
       <details data-invitation-target hidden>
         <summary>Invite a specific person</summary>
         <p class="muted">Set both fields to reserve this handle and link a private email when they create their profile.</p>
@@ -83,7 +79,6 @@ export function mountInvitationAdmin(panel, hasAccess = () => isAdmin(useCurrent
       </div>
     </section>`;
   const form = panel.querySelector("[data-invitation-create-form]");
-  const select = panel.querySelector("[data-invitation-account-type]");
   const create = panel.querySelector("[data-invitation-create]");
   const createError = panel.querySelector("[data-invitation-create-error]");
   const loadError = panel.querySelector("[data-invitation-load-error]");
@@ -110,7 +105,7 @@ export function mountInvitationAdmin(panel, hasAccess = () => isAdmin(useCurrent
   function clearCode() { code.value = ""; codeSection.hidden = true; shownInvitationId = null; copyStatus.textContent = ""; }
   function busy() {
     const saving = creating || revoking;
-    create.disabled = saving || confirming; select.disabled = saving; refresh.disabled = saving || loading || confirming;
+    create.disabled = saving || confirming; refresh.disabled = saving || loading || confirming;
     email.disabled = saving || !canManagePrivate; handle.disabled = saving || !canManagePrivate;
     create.textContent = creating ? "Creating…" : "Create invitation";
     form.setAttribute("aria-busy", String(creating));
@@ -124,7 +119,7 @@ export function mountInvitationAdmin(panel, hasAccess = () => isAdmin(useCurrent
     revokeBack.disabled = revoking;
   }
   function renderList() {
-    list.innerHTML = invitations.length ? `<table><caption class="sr-only">Recent invitation account types and usage status</caption><thead><tr>${canManagePrivate ? '<th scope="col">Select</th>' : ''}<th scope="col">Account type</th><th scope="col">Status</th><th scope="col">Created</th><th scope="col">Expires</th></tr></thead>
+    list.innerHTML = invitations.length ? `<table><caption class="sr-only">Recent invitation types and usage status</caption><thead><tr>${canManagePrivate ? '<th scope="col">Select</th>' : ''}<th scope="col">Invitation type</th><th scope="col">Status</th><th scope="col">Created</th><th scope="col">Expires</th></tr></thead>
       <tbody>${invitations.map(invitation => {
         const status = invitationStatus(invitation);
         const contact = canManagePrivate && invitation.email ? `<small>@${escapeHtml(invitation.handle)} · ${escapeHtml(invitation.email)}</small>` : "";
@@ -156,34 +151,32 @@ export function mountInvitationAdmin(panel, hasAccess = () => isAdmin(useCurrent
       if (version === loadVersion) { loading = false; if (authorized()) busy(); }
     }
   }
-  select.addEventListener("change", () => {
-    panel.querySelector("[data-invitation-type-help]").textContent = select.value === "publisher"
-      ? "Publisher profiles can start posts. Choose this only for an approved publishing account."
-      : "Personal profiles can join designated pilot conversations; they cannot start new posts.";
-    createError.textContent = ""; createError.hidden = true;
-  });
   form.addEventListener("submit", async event => {
     event.preventDefault();
     if (!authorized() || creating || revoking || confirming) return;
-    const accountType = select.value;
-    if (!TYPES.has(accountType)) { createError.textContent = "Choose Personal profile or Publisher."; createError.hidden = false; return; }
+    const recipient = canManagePrivate ? email.value.trim().toLowerCase() : "";
+    const publicHandle = canManagePrivate ? handle.value.trim().toLowerCase() : "";
+    if (Boolean(recipient) !== Boolean(publicHandle)) {
+      createError.textContent = "Enter both a public handle and a private email to invite a specific person.";
+      createError.hidden = false;
+      (recipient ? handle : email).focus();
+      return;
+    }
     creating = true; createError.hidden = true; busy();
     try {
-      const payload = { accountType };
-      if (canManagePrivate && (email.value.trim() || handle.value.trim())) {
-        payload.email = email.value.trim();
-        payload.handle = handle.value.trim();
-      }
+      const payload = recipient ? { accountType:MEMBER_TYPE, email:recipient, handle:publicHandle } : { accountType:MEMBER_TYPE };
       const result = await serverRequest(ENDPOINT, { method:"POST", headers:{ "Content-Type":"application/json" }, body:JSON.stringify(payload) });
       if (!authorized()) return;
       if (typeof result.code !== "string" || !result.code.trim() || typeof result.invitation?.id !== "string"
-        || result.invitation.accountType !== accountType || typeof result.invitation.expiresAt !== "string"
+        || result.invitation.accountType !== MEMBER_TYPE || typeof result.invitation.expiresAt !== "string"
+        || (result.invitation.email || "") !== recipient || (result.invitation.handle || "") !== publicHandle
         || invitationStatus(result.invitation) !== "active") throw new Error("Missing invitation receipt");
       const invitation = metadata(result.invitation);
       loadVersion++; loading = false;
       invitations = [invitation, ...invitations.filter(item => item.id !== invitation.id)];
       clearCode(); shownInvitationId = invitation.id; code.value = result.code; codeSection.hidden = false;
-      expiry.textContent = `${typeLabel(invitation.accountType)} · Expires ${dateLabel(invitation.expiresAt)}`;
+      const recipientLabel = invitation.handle ? ` · @${invitation.handle}` : "";
+      expiry.textContent = `${typeLabel(invitation.accountType)}${recipientLabel} · Expires ${dateLabel(invitation.expiresAt)}`;
       email.value = ""; handle.value = "";
       renderList(); code.focus(); code.select();
     } catch (error) {

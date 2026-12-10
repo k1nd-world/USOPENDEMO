@@ -9,7 +9,7 @@ import { sealSvg, authorBadges, toast } from "../lib/ui.js";
 import { isPublicExperience } from "../lib/publicExperience.js?v=4.24.1.brand1";
 import { attachLiveSafetyGuard } from "../lib/liveGuard.js?v=4.24.1.brand1";
 import { hasUnsupportedEmoji, UNSUPPORTED_EMOJI_MESSAGE } from "../lib/unsupportedEmoji.js";
-import { PERSONAL_PILOT_ACCESS, PERSONAL_INVITATION_ACCESS, personalPilotHref } from "../lib/personalParticipation.js";
+import { PERSONAL_POSTING_PAUSED, PERSONAL_INVITATION_ACCESS } from "../lib/personalParticipation.js";
 import { getOwnerAccess } from "../lib/ownerAccess.js";
 import { mountProfilePhotoEditor } from "../lib/profilePhoto.js";
 import { mountSignupPhoto, signupPhotoFields } from "../lib/signupPhoto.js";
@@ -82,7 +82,7 @@ function statusPill(status) {
 }
 
 function accessNote(user) {
-  if (user.personalProfile) return canPublish(user) ? "You can also follow people, like posts, and comment or reply in designated pilot conversations." : PERSONAL_PILOT_ACCESS;
+  if (user.personalProfile) return canPublish(user) ? "You can also follow people and like posts." : PERSONAL_POSTING_PAUSED;
   if (isAdmin(user)) {
     const actions = [canPublish(user) ? "post" : "", canComment(user) ? "comment" : ""].filter(Boolean);
     return actions.length ? `This staff preview account can ${actions.join(", ")} and use the moderation workspace.` : "This staff preview account has browsing and moderation workspace access.";
@@ -120,10 +120,10 @@ function participationHome(user) {
   const publishing = canPublish(user);
   return `<section class="info-card profile-participation-home" aria-labelledby="profile-participation-title" ${publishing ? "data-profile-publishing" : "data-profile-member-access"}>
     <div><h2 id="profile-participation-title">${publishing ? "Publishing" : "Your access"}</h2>
-      ${publishing ? `<p class="profile-capability" data-profile-publishing-capability>You can publish posts as @${escapeHtml(user.handle || user.id)}.</p>` : ""}
+      ${publishing ? `<p class="profile-capability" data-profile-publishing-capability>${user.personalProfile ? "Post and reply in the feed as" : "You can publish posts as"} @${escapeHtml(user.handle || user.id)}.</p>` : ""}
       <p class="profile-access-note" data-profile-access>${escapeHtml(accessNote(user))}</p></div>
     ${publishing ? '<a class="btn btn-teal" data-link href="/create" data-profile-create-post>Create a post</a>'
-      : user.personalProfile ? `<a class="btn btn-ghost" data-link href="${escapeHtml(personalPilotHref())}" data-personal-pilot-link>Join a pilot conversation</a>` : ""}
+      : user.personalProfile ? '<a class="btn btn-ghost" data-link href="/feed">Browse the feed</a>' : ""}
   </section>`;
 }
 
@@ -247,7 +247,7 @@ export function renderProfile(outlet) {
                 <div class="txt">${visible ? `<a class="text-link" data-link href="${escapeHtml(conversationHref(a.postId, a))}">${escapeHtml(a.text)}</a>` : escapeHtml(a.text)}</div>
               </div>`;
             }).join("")
-            : `<div class="activity-empty">${user.personalProfile ? "Join a pilot conversation to leave your first comment." : "No posts or comments yet. " + (canComment(user) ? "Join the conversation on the feed." : "Get verified to participate.")}</div>`}
+            : `<div class="activity-empty">${user.personalProfile ? "When you take part in the feed, your recent activity will appear here." : "No posts or comments yet. " + (canComment(user) ? "Join the conversation on the feed." : "Get verified to participate.")}</div>`}
         </div>
       </section>` : ""}
     </div>`;

@@ -12,7 +12,6 @@ import { analyseUploadedMedia } from "../mediaIntelligence.js?v=4.24.1.brand1";
 import { prepareUploadedPhoto, bindPublicationPhoto, PhotoAttachmentError } from "../lib/photoAttachment.js";
 import { POST_PHOTO_ACCEPT, resizeSelectedPhoto } from "../lib/photoResize.js";
 import { attachMentionSuggestions } from "../lib/mentions.js";
-import { PERSONAL_PILOT_ACCESS, personalPilotHref } from "../lib/personalParticipation.js";
 import { conversationHref } from "../lib/conversation.js";
 import { dateForSchedule, mountScheduledPosts, scheduledPostsHtml } from "../lib/scheduledPosts.js";
 
@@ -234,7 +233,7 @@ export async function renderCreate(outlet) {
 
   let inner;
   if (canPublish(user)) inner = fullComposer(user);
-  else if (isServerAuthenticated() && user.personalProfile) inner = personalBrowseState();
+  else if (isServerAuthenticated() && user.personalProfile) inner = postingPausedState();
   else if (canComment(user)) inner = inviteOnlyState();   // verified, not approved to post
   else inner = observerState(isServerAuthenticated());                            // observer / unverified
 
@@ -329,13 +328,13 @@ function inviteOnlyState() {
     </div>`;
 }
 
-function personalBrowseState() {
+function postingPausedState() {
   return `
     <div class="locked-state">
-      <h2>Join a pilot conversation</h2>
-      <p>${escapeHtml(PERSONAL_PILOT_ACCESS)}</p>
+      <h2>Posting is paused</h2>
+      <p>You can still reply in the feed.</p>
       <div class="row gap-12 wrap" style="margin-top:18px">
-        <a class="btn btn-teal" data-link href="${escapeHtml(personalPilotHref())}">Open a pilot conversation</a>
+        <a class="btn btn-teal" data-link href="/feed">Go to the feed</a>
         <a class="btn btn-ghost" data-link href="/profile">View my profile</a>
       </div>
     </div>`;
@@ -345,12 +344,12 @@ function observerState(signedIn) {
   return `
     <div class="locked-state">
       <h2>${signedIn ? "Verification required" : "Sign in to post"}</h2>
-      <p>${signedIn ? "This account can browse. Commenting and posting are limited to designated preview accounts." : "Sign in to an account with publishing access to start a post."}</p>
+      <p>${signedIn ? "This account can browse. Commenting and posting are limited to designated preview accounts." : "Sign in with your personal profile to start a post."}</p>
       <div class="row gap-12 wrap" style="margin-top:18px">
         <a class="btn btn-teal" data-link href="${signedIn ? "/verify" : "/sign-in"}">${signedIn ? "View verification" : "Sign in"}</a>
         <a class="btn btn-ghost" data-link href="/feed">Back to the feed</a>
       </div>
-      ${signedIn ? "" : '<p>Have an invitation? <a class="text-link" data-link href="/profile">Create your profile</a>. Publisher invitations also let you start posts.</p>'}
+      ${signedIn ? "" : '<p>Have an invitation? <a class="text-link" data-link href="/profile">Create your profile</a> to post and reply.</p>'}
     </div>`;
 }
 

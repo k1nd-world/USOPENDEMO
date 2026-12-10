@@ -169,24 +169,28 @@ test("feed filters keep focus on their logical filter", () => {
   activate(outlet.root.filters[0]); flush();
   assert.equal(document.activeElement, outlet.root.filters[0]);
 });
-test("a member sees only available pilot conversation links and reaches a community post first", () => {
+test("a personal member can reply to published posts without an invitation banner and sample rules stay local", () => {
   user.personalProfile = true;
   state.posts[0].sampleDisplayAt = "2026-12-07T12:00:00Z";
-  state.posts.forEach(post => { post.sport = "tennis"; });
-  state.posts.push({id:"p3", authorId:"owner", sport:"tennis", content:"Closed to pilot replies"});
-  setPersonalParticipation({personalCommentPostIds:["p1", "p2"]});
+  state.posts[0].sport = "tennis";
+  Object.assign(state.posts[1], {publicationId:"pub_sample_for_test", sport:"football"});
+  state.posts.push({id:"p3", authorId:"owner", sport:"tennis", content:"Read-only sample", sampleDisplayAt:"2026-12-05T12:00:00Z"});
+  setPersonalParticipation({personalCommentPostIds:["p1"], personalCommentPublications:true});
   remount();
-  assert.match(outlet.root.html, /href="\/feed\?post=p2" class="text-link">Join a pilot conversation/);
-  assert.match(outlet.root.html, /href="\/feed\?post=p2">Find a pilot conversation/);
+  const card = id => outlet.root.html.match(new RegExp(`<article[^>]*id="post-${id}"[\\s\\S]*?<\\/article>`))?.[0] || "";
+  assert.match(card("p2"), /data-comment-input/);
+  assert.match(card("p1"), /data-comment-input/);
+  assert.doesNotMatch(card("p3"), /data-comment-input/);
+  assert.match(card("p3"), /This sample conversation is read-only/);
+  assert.doesNotMatch(outlet.root.html, /Join a pilot conversation|Find a pilot conversation|· Pilot conversation/);
   muted.add("b");
   remount();
-  assert.match(outlet.root.html, /href="\/feed\?post=p1" class="text-link">Join a pilot conversation/);
+  assert.equal(card("p2"), "");
   state.posts[1].moderationStatus = "removed";
   muted.clear();
   setSafetyVisibility(user.id, [], ["/feed?post=p1"]);
   remount();
-  assert.doesNotMatch(outlet.root.html, /Join a pilot conversation|Find a pilot conversation/);
-  assert.match(outlet.root.html, /No pilot conversations are available to reply to right now/);
+  assert.doesNotMatch(outlet.root.html, /id="post-p1"|id="post-p2"|data-comment-input/);
 });
 test("comments use a visible label and keep exact disclosure and reporting controls", () => {
   signedIn = false;

@@ -10,7 +10,7 @@
 import { uid, avatarDataUri } from "./lib/util.js";
 import { DEMO_PHOTOS } from "./lib/photos.js";
 import { moderateContent } from "./moderation.js?v=4.24.1.brand1";
-import { setPersonalParticipation, canCommentInPersonalPilot } from "./lib/personalParticipation.js";
+import { setPersonalParticipation, canCommentInPersonalPilot, PERSONAL_POSTING_PAUSED } from "./lib/personalParticipation.js";
 
 const LS_STATE = "k1nd_state_v4_15_authenticated_platform";
 const REPORT_STORAGE_PREFIX = "k1nd_device_report_v1:";
@@ -569,11 +569,11 @@ export function setCurrentUser(id) {
 // ---- permission logic (enforced here, not just in the UI) ------------------
 export function canComment(user = currentUser(), postId = null, parentId = null) {
   if (user?.personalProfile) return canCommentInPersonalPilot(user, postId, parentId,
-    { authenticated:serverAuthenticated && user.id === currentUserId, posts:state.posts, comments:state.comments });
+    { authenticated:serverAuthenticated && user.id === currentUserId, posts:state.posts, comments:state.comments, isAuthorHidden:isProfileHidden });
   return !!user && user.role !== ROLES.OBSERVER;
 }
 export function canPublish(user = currentUser()) {
-  return !!user && user.canPost === true;
+  return user?.canPost === true && (!user.personalProfile || (serverAuthenticated && user.id === currentUserId));
 }
 export function isAdmin(user = currentUser()) {
   return !!user && user.role === ROLES.ADMIN;
@@ -772,7 +772,7 @@ export function addComment(user, postId, content, moderationStatus = "clean", pa
 }
 
 export function addPost(user, content, opts = {}) {
-  if (!canPublish(user)) return { ok: false, error: "Posting access is invite-only for trusted users." };
+  if (!canPublish(user)) return { ok: false, error: user?.personalProfile ? PERSONAL_POSTING_PAUSED : "This preview account cannot start posts." };
   if (opts.moderationStatus !== "approved_after_review" && (!opts.serverReceipt?.receiptId || !opts.serverReceipt?.publicationId || opts.serverReceipt?.publicationAuthorized !== true)) {
     return { ok:false, error:"A server-verified publication authorization is required before publication." };
   }
@@ -931,7 +931,7 @@ export function submitForEnhancedReview(user, payload = {}) {
   if (payload.contentType === "comment" && !canComment(user, payload.postId, payload.parentId))
     return { ok: false, error: "You can’t comment in this conversation." };
   if (payload.contentType === "post" && !canPublish(user))
-    return { ok: false, error: "Posting access is invite-only for trusted users." };
+    return { ok: false, error: user.personalProfile ? PERSONAL_POSTING_PAUSED : "This preview account cannot start posts." };
 
   const row = {
     id: uid("er"), userId: user.id, contentType: payload.contentType,

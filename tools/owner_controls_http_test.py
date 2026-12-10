@@ -112,14 +112,12 @@ class OwnerControlsHTTPTest(unittest.TestCase):
         self.assertEqual(staff.call(path, access)[0], 403)
         self.assertEqual(member.call(path, access)[0], 403)
         self.assertEqual(owner.call(path, access, csrf=False)[0], 403)
-        self.assertFalse(owner.call(path, {"handle": "fixtureplayer"})[1]["profile"]["canPost"])
-        self.assertEqual(member.call(check, enforcement(text, content_type="post", context=meta))[0], 403)
+        self.assertTrue(owner.call(path, {"handle": "fixtureplayer"})[1]["profile"]["canPost"])
         self.assertEqual(owner.call(path, {"handle": "fixtureplayer", "canPost": "true"})[0], 400)
         self.assertEqual(owner.call(path, {"handle": "n1m", "canPost": False})[0], 400)
-        for _ in range(2):
-            status, updated = owner.call(path, access)
-            self.assertEqual(status, 200, updated)
-            self.assertEqual(updated["profile"], {"handle": "fixtureplayer", "displayName": "Fixture fixtureplayer", "canPost": True})
+        status, updated = owner.call(path, access)
+        self.assertEqual(status, 200, updated)
+        self.assertEqual(updated["profile"], {"handle": "fixtureplayer", "displayName": "Fixture fixtureplayer", "canPost": True})
         self.assertEqual(member.call("/api/auth/session")[1]["user"]["role"], "observer")
         self.assertEqual(member.call("/api/safety/inbox")[0], 403)
         status, receipt = member.call(check, enforcement(text, content_type="post", context=meta))
@@ -134,11 +132,21 @@ class OwnerControlsHTTPTest(unittest.TestCase):
         self.assertEqual((status, held["outcome"]), (200, "review"))
         self.assertEqual(member.call(publish, {**payload, "text": text,
             "receiptId": held["receiptId"], "signature": held["signature"]})[0], 400)
-        self.assertEqual(owner.call(path, {**access, "canPost": False})[0], 200)
+        status, ready = member.call(check, enforcement(text, content_type="post", context=meta))
+        self.assertEqual((status, ready["outcome"]), (200, "clean"))
+        ready_payload = {**payload, "text":text, "receiptId":ready["receiptId"], "signature":ready["signature"]}
+        for _ in range(2):
+            self.assertEqual(owner.call(path, {**access, "canPost": False})[0], 200)
+        self.assertFalse(member.call("/api/auth/session")[1]["user"]["canPost"])
         self.assertEqual(member.call(check, enforcement(text, content_type="post", context=meta))[0], 403)
+        self.assertEqual(member.call(publish, ready_payload)[0], 403)
+        for _ in range(2):
+            self.assertEqual(owner.call(path, access)[0], 200)
+        self.assertTrue(member.call("/api/auth/session")[1]["user"]["canPost"])
+        self.assertEqual(member.call(publish, ready_payload)[0], 201)
         with app["PLATFORM"].connect() as db:
             rows = db.execute("SELECT owner_id,can_post FROM publishing_access_changes ORDER BY change_id").fetchall()
-        self.assertEqual([tuple(row) for row in rows], [("member_n1m", 1), ("member_n1m", 0)])
+        self.assertEqual([tuple(row) for row in rows], [("member_n1m", 0), ("member_n1m", 1)])
 
     def check_owner_post_moderation(self, app, owner, hq, staff, guest):
         review_path = "/api/submissions"

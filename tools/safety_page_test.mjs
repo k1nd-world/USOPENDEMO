@@ -68,6 +68,14 @@ beforeEach(() => {
   };
 });
 
+test("privacy request link opens the privacy section without starting a safety report", () => {
+  window.location.hash = "#privacy-requests";
+  renderSafety(outlet);
+  assert.equal(document.activeElement, outlet.querySelector("#privacy-requests-title"));
+  assert.match(outlet.innerHTML, /mailto:info@k1nd\.world\?subject=K1ND\.WORLD%20privacy%20request/);
+  assert.deepEqual(requests, []);
+});
+
 test("intimate image receipt starts a linked complaint with a new private reference", async () => {
   window.location.search = "?reason=intimate-image";
   renderSafety(outlet);

@@ -8,9 +8,9 @@ const stub = (path, exports) => mock.module(new URL(path, pages), { exports });
 const user = { id:"fictional-author", displayName:"Fictional Author", avatarUrl:"" };
 const preparedPhoto = "data:image/png;base64,UFJFUEFSRUQ=";
 let renderCreate, root, outlet, moderate, saved, calls, toasts, destination, sequence = 0;
-let drafts, revisionSequence, storageStatus, currentUser, readers, photoPrepare, photoBind, publications;
+let drafts, revisionSequence, storageStatus, currentUser, readers, photoPrepare, photoBind, publications, publishAccess, signedIn;
 stub("../store.js?v=4.24.1.brand1", {
-  useCurrentUser:() => currentUser, canPublish:() => true, canComment:() => true, isServerAuthenticated:() => true, getState:() => ({profiles:[]}),
+  useCurrentUser:() => currentUser, canPublish:() => publishAccess, canComment:() => signedIn, isServerAuthenticated:() => signedIn, getState:() => ({profiles:[]}),
   addPost:(...args) => {publications.push(args);return saved;},
 });
 stub("../lib/moderationFlow.js?v=4.24.1.brand1", { submitWithModeration:async value => { calls.push(value); await moderate(value); } });
@@ -87,6 +87,7 @@ function stillVisible(node) { const before = node.textContent; mock.timers.tick(
 
 beforeEach(async () => {
   drafts=new Map(); revisionSequence=0; storageStatus="saved"; currentUser=user; readers=[];
+  publishAccess = true; signedIn = true;
   publications=[];
   photoPrepare=async upload => ({file:upload.file,imageUrl:upload.dataUrl});
   photoBind=async (_,analysis) => ({imageUrl:preparedPhoto,analysis});
@@ -112,6 +113,19 @@ afterEach(() => mock.timers.reset());
 
 test("photo guidance explains the intimate imagery rule beside the upload", () => {
   assert.match(outlet.innerHTML, /id="post-photo-help"[^>]*>[^<]*No pornography or sexually intimate images\. <a[^>]*href="\/about">Photo rules<\/a>/);
+});
+
+test("Create tells paused personal profiles they can reply and explains sign-in for guests", async () => {
+  currentUser = {...user, personalProfile:true};
+  publishAccess = false;
+  await renderCreate(outlet);
+  assert.match(outlet.innerHTML, /Posting is paused[\s\S]*You can still reply in the feed/);
+  assert.match(outlet.innerHTML, /href="\/feed">Go to the feed/);
+  assert.doesNotMatch(outlet.innerHTML, /data-post-input|pilot conversation|publisher invitation/);
+  signedIn = false;
+  await renderCreate(outlet);
+  assert.match(outlet.innerHTML, /Sign in with your personal profile to start a post/);
+  assert.match(outlet.innerHTML, /href="\/profile">Create your profile<\/a> to post and reply/);
 });
 
 test("upload size/type errors remain beside the control and preserve the previous image", async () => {

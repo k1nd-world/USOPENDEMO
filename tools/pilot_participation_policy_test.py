@@ -24,7 +24,8 @@ class PersonalPilotPolicyTest(unittest.TestCase):
         self.assertEqual(PILOT_POST_IDS, ("p1", "p2"))
         config = pilot_participation_config()
         self.assertEqual(config["personalCommentPostIds"], ["p1", "p2"])
-        self.assertFalse(config["personalPosts"])
+        self.assertTrue(config["personalPosts"])
+        self.assertTrue(config["personalCommentPublications"])
         config["personalCommentPostIds"].append("p3")
         self.assertEqual(pilot_participation_config()["personalCommentPostIds"], ["p1", "p2"])
 
@@ -33,7 +34,7 @@ class PersonalPilotPolicyTest(unittest.TestCase):
         self.validate(post_id="p1", parent_id="c2")
         self.validate(post_id="p2", parent_id="c3")
 
-    def test_posts_need_publisher_access_and_comments_remain_scoped(self):
+    def test_posting_obeys_account_access_and_unpublished_examples_remain_scoped(self):
         with self.assertRaises(PermissionError):
             self.validate(content_type="post")
         self.user["canPost"] = True
@@ -49,6 +50,15 @@ class PersonalPilotPolicyTest(unittest.TestCase):
         self.posts["p2"]["sport"] = "football"
         with self.assertRaises(PermissionError):
             self.validate(post_id="p2")
+
+    def test_normal_publications_allow_members_to_join_outside_sample_threads(self):
+        self.posts["live"] = {"id":"live", "publicationId":"publication", "sport":"football", "moderationStatus":"clean"}
+        self.comments["live-reply"] = {"id":"live-reply", "postId":"live", "parentId":None}
+        self.validate(post_id="live")
+        self.validate(post_id="live", parent_id="live-reply")
+        self.posts["live"]["moderationStatus"] = "removed"
+        with self.assertRaises(PermissionError):
+            self.validate(post_id="live")
 
     def test_reply_ancestors_must_be_present_public_acyclic_and_in_the_same_root(self):
         for parent_id in ("missing", "c3"):

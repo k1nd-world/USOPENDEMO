@@ -52,10 +52,10 @@ class PublisherInvitationTest(unittest.TestCase):
             status, created = account.call("/api/profile/create", profile)
             self.assertEqual(status, 201, created)
             self.assertEqual(created["user"]["role"], "observer")
-            self.assertIs(created["user"]["canPost"], account_type == "publisher")
+            self.assertIs(created["user"]["canPost"], True)
             account.csrf = created["csrfToken"]
             status, _ = account.call("/api/moderation/enforce", enforcement("The tennis was excellent today.", "post"))
-            self.assertEqual(status, 200 if account_type == "publisher" else 403)
+            self.assertEqual(status, 200)
             self.assertEqual(InviteForm(base).call("/api/profile/create", profile)[0], 403)
         self.assertTrue(all(row["usedAt"] for row in admin.call(path)[1]["invitations"]))
 

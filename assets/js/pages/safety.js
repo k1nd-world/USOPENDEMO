@@ -134,7 +134,12 @@ export function renderSafety(outlet) {
       <p>The safety team may temporarily hide content during an urgent review. If you disagree with a decision, use the complaints option and tell us what you want the team to reconsider.</p>
       <a href="#safety-form-title" data-safety-complaint>Make a complaint</a>
     </section>
-    <div class="safety-links"><a data-link href="/about">Community standards</a><a href="https://k1nd.world/privacy.html">Privacy</a></div>
+    <section class="info-card" id="privacy-requests" aria-labelledby="privacy-requests-title">
+      <h2 id="privacy-requests-title" tabindex="-1">Privacy requests</h2>
+      <p>Email us to ask for a copy of your personal information, a correction, account deletion or help with a privacy concern. Include your handle if you have one. Leave passwords, access codes and identity documents out of your first message.</p>
+      <a href="mailto:info@k1nd.world?subject=K1ND.WORLD%20privacy%20request">Email info@k1nd.world</a>
+    </section>
+    <div class="safety-links"><a data-link href="/about">Community standards</a><a href="https://k1nd.world/privacy.html">Website privacy notice</a></div>
   </div>`;
   const form = outlet.querySelector("[data-safety-form]");
   const statusForm = outlet.querySelector("[data-safety-status]");
@@ -316,7 +321,9 @@ export function renderSafety(outlet) {
       }
     } finally { button.disabled = false; }
   });
-  if (window.location.hash === "#moderation-actions") {
+  if (window.location.hash === "#privacy-requests") {
+    requestAnimationFrame(() => outlet.querySelector("#privacy-requests-title")?.focus());
+  } else if (window.location.hash === "#moderation-actions") {
     requestAnimationFrame(() => outlet.querySelector("#moderation-actions-title")?.focus());
   } else if (initialReason) {
     requestAnimationFrame(() => { if (form.isConnected) form.elements.kind.focus(); });

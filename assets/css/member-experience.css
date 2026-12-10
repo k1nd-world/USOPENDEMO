@@ -128,6 +128,11 @@ body.public-experience-active .product-topbar .account-popover #session-logout {
   line-height: .99;
   letter-spacing: -.058em;
 }
+/* The router focuses this static heading so assistive technology announces the new page. */
+#member-profile-name[tabindex="-1"]:focus {
+  outline: none;
+  box-shadow: none;
+}
 .member-profile-card .member-handle { color: #ffdb73; font-size: .91rem; font-weight: 640; }
 .member-profile-page .member-profile-card .member-profile-bio { margin: 9px 0 0; color: #eef1e8; line-height: 1.45; }
 .member-profile-page .member-profile-card .member-profile-meta { margin: 8px 0 0; color: #d0dbcd; }

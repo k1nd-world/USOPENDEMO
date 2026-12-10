@@ -17,7 +17,6 @@ import { isPublicExperience } from "../lib/publicExperience.js?v=4.24.1.brand1";
 import { conversationHref, conversationRequest, conversationSignInHref, safeConversationId, visibleConversationComments } from "../lib/conversation.js";
 import { conversationShareButton, conversationShareStatusHtml, shareConversation } from "../lib/conversationShare.js";
 import { feedWelcomeHtml, attachFeedWelcome } from "../lib/feedWelcome.js";
-import { isPersonalPilotConversation } from "../lib/personalParticipation.js";
 import { postDateHtml, showSocialError } from "../lib/socialPresentation.js";
 import { hideReportedLink, isSafetyHiddenPost, isSafetyHiddenComment, visibleAvatarUrl } from "../lib/safetyVisibility.js";
 import { attachMentionSuggestions, renderMentions } from "../lib/mentions.js";
@@ -93,14 +92,6 @@ function visibleInFollowing(post, viewer) {
   return viewer && (post.authorId === viewer.id || isFollowing(viewer.id, post.authorId));
 }
 
-function availablePilotHref(posts, viewer) {
-  if (!viewer?.personalProfile) return "";
-  const available = posts.filter(post => isPersonalPilotConversation(post.id)
-    && !isSafetyHiddenPost(post.id) && !isProfileHidden(post.authorId) && canComment(viewer, post.id));
-  const preferred = available.find(post => !post.sampleDisplayAt) || available[0];
-  return preferred ? conversationHref(preferred.id) : "";
-}
-
 function addNewCards(root, payload, viewer, mode, request) {
   if ((payload.session?.user?.id || null) !== (viewer?.id || null)
       || !(payload.feedCursor === null || typeof payload.feedCursor === "string")
@@ -119,14 +110,13 @@ function addNewCards(root, payload, viewer, mode, request) {
   const newIds = new Set(visible.map(post => post.id));
   if (!newIds.size) return { count:0, focusTarget:anchor || root.querySelector('[data-action="feed-mode"][aria-pressed="true"]') };
   const state = getState();
-  const pilotHref = availablePilotHref(state.posts, viewer);
   const template = document.createElement("template");
   const ordered = state.posts.filter(post => newIds.has(post.id) || cards.has(`post-${post.id}`)).sort(comparePostDates).reverse();
   const sampleSection = feed.querySelector(".feed-samples");
   let next = sampleSection, firstAdded = null;
   for (const post of ordered) {
     if (newIds.has(post.id)) {
-      template.innerHTML = renderPost(post, viewer, state, true, request, pilotHref, mode === "all");
+      template.innerHTML = renderPost(post, viewer, state, true, request, mode === "all");
       const card = template.content.firstElementChild;
       feed.insertBefore(card, next);
       attachCommentDrafts(card);
@@ -253,7 +243,7 @@ function renderFocusedConversation(outlet, request, state, viewer, publicMode) {
           <h1 id="conversation-title">Conversation</h1>
         </header>
         ${notice}
-        ${post ? renderPost(post, viewer, state, publicMode, request, availablePilotHref(state.posts, viewer)) : ""}
+        ${post ? renderPost(post, viewer, state, publicMode, request) : ""}
       </section>
     </div>`;
   const root = outlet.querySelector(".feed-wrap");
@@ -345,8 +335,7 @@ export function renderFeed(outlet) {
     && (displayMode === "all" || (displayMode === "following" && viewer));
   const communityPosts = publicMode ? posts.filter((post) => !post.sampleDisplayAt) : posts;
   const samplePosts = publicMode ? posts.filter((post) => post.sampleDisplayAt) : [];
-  const pilotHref = availablePilotHref(allPosts, viewer);
-  const renderCard = (post) => renderPost(post, viewer, s, publicMode, request, pilotHref,
+  const renderCard = (post) => renderPost(post, viewer, s, publicMode, request,
     publicMode && displayMode === "all" && !post.sampleDisplayAt);
   const timelineCards = communityPosts.map(renderCard);
   const welcome = displayMode === "all" ? feedWelcomeHtml({signedIn, readingConversation:false}) : "";
@@ -370,7 +359,7 @@ export function renderFeed(outlet) {
           ${publicMode ? `<button class="feed-filter-btn ${displayMode === "people" ? "active" : ""}" data-action="feed-mode" data-mode="people" aria-pressed="${displayMode === "people"}">People</button>` : ""}
         </div>
         ${updatesAvailable ? feedUpdatesHtml() : ""}
-        ${signedIn && !canComment(user) && displayMode === "all" ? observerBanner(user, pilotHref) : ""}
+        ${viewer && !viewer.personalProfile && !canComment(viewer) && displayMode === "all" ? observerBanner() : ""}
         ${welcomeAfterLead ? "" : welcome}
         ${displayMode === "following" && !viewer ? '<div class="activity-empty feed-empty"><b>See posts from people you follow</b><a class="btn btn-primary btn-sm" data-link href="/sign-in">Sign in to view Following</a></div>' : ""}
         ${discovery ? peopleDiscoveryHtml(discoveryView, discovery, !posts.length, displayMode === "people") : ""}
@@ -440,16 +429,14 @@ function feedSidebar(signedIn, posts) {
     </aside>`;
 }
 
-function observerBanner(user, pilotHref) {
-  if (user.personalProfile) return pilotHref
-    ? `<div class="observer-banner product-join-banner"><a data-link href="${pilotHref}" class="text-link">Join a pilot conversation</a></div>` : "";
+function observerBanner() {
   return `<div class="observer-banner product-join-banner">
     <span>This sample account has browsing access.</span>
     <a class="btn btn-primary btn-sm" data-link href="/verify">View verification details</a>
   </div>`;
 }
 
-function renderPost(p, viewer, s, publicMode, request, pilotHref, mediaFirst = false) {
+function renderPost(p, viewer, s, publicMode, request, mediaFirst = false) {
   const a = getProfile(p.authorId) || { displayName: "Unknown", avatarUrl: "" };
   const liked = !!viewer && hasLiked(viewer.id, p.id);
   const likeCount = getLikeCount(p.id);
@@ -473,7 +460,7 @@ function renderPost(p, viewer, s, publicMode, request, pilotHref, mediaFirst = f
             <span>@${escapeHtml(a.handle || a.id)}</span>
             ${postDateHtml(p.sampleDisplayAt || p.createdAt)}
             ${p.editedAt ? "<span>Edited</span>" : ""}
-            <span>${escapeHtml(p.sport)}${p.sampleDisplayAt ? " · Sample post" : ""}${isPersonalPilotConversation(p.id) ? " · Pilot conversation" : ""}</span>
+            <span>${escapeHtml(p.sport)}${p.sampleDisplayAt ? " · Sample post" : ""}</span>
             ${authorBadges(a, { hideRole: publicMode })}
           </div>
         </div>
@@ -498,7 +485,7 @@ function renderPost(p, viewer, s, publicMode, request, pilotHref, mediaFirst = f
       <div class="comments" id="thread-${p.id}" ${openThreads.has(p.id) ? "" : "hidden"}>
         ${focused ? `<h2 class="conversation-comments-heading">Comments</h2>${comments.length ? "" : '<p class="conversation-comments-empty">No comments yet.</p>'}` : ""}
         ${comments.filter((c) => !c.parentId).map((c) => renderComment(c, comments, viewer, publicMode, visibleProfiles, focused ? request.replyId : null)).join("")}
-        ${commentComposer(p, viewer, publicMode, request, comments, pilotHref)}
+        ${commentComposer(p, viewer, publicMode, request, comments)}
       </div>
     </article>`;
 }
@@ -589,11 +576,10 @@ function renderReply(c, user, publicMode, comments, profiles, linkedReplyId) {
   </div>${replies.length ? `<div class="comment-replies">${replies.map(reply => renderReply(reply, user, publicMode, comments, profiles, linkedReplyId)).join("")}</div>` : ""}</div>`;
 }
 
-function commentComposer(p, user, publicMode, request, comments, pilotHref) {
+function commentComposer(p, user, publicMode, request, comments) {
   if (!canComment(user, p.id)) {
-    if (user?.personalProfile) return pilotHref
-      ? `<div class="locked-note">Replies are open in selected pilot conversations. <a data-link href="${pilotHref}">Find a pilot conversation</a></div>`
-      : '<div class="locked-note">No pilot conversations are available to reply to right now.</div>';
+    if (user?.personalProfile) return `<div class="locked-note">${p.publicationId
+      ? "Comments are unavailable on this post." : "This sample conversation is read-only."}</div>`;
     const signIn = conversationSignInHref(request.postId === p.id ? window.location.search : `?post=${encodeURIComponent(p.id)}`);
     return `<div class="locked-note"><a data-link href="${user ? "/verify" : escapeHtml(signIn)}">${user ? "View verification details" : "Sign in to comment"}</a></div>`;
   }

@@ -50,7 +50,7 @@ class CommentSubmissionsHTTPTest(unittest.TestCase):
         status, created = client.call("/api/profile/create", {"invitation": invitation["code"], "handle": handle,
             "password": ACCOUNT_PASSWORD, "profile": {"displayName": "Review Fixture"}, "avatar": signup_photo()})
         self.assertEqual(status, 201)
-        self.assertFalse(created["user"]["canPost"])
+        self.assertTrue(created["user"]["canPost"])
         client.csrf = created["csrfToken"]
         return client
 
@@ -142,6 +142,27 @@ class CommentSubmissionsHTTPTest(unittest.TestCase):
         status, declined = self.staff.call(RESOLVE, {"submissionId": submission_id, "decision": "declined", "reason": REASON})
         self.assertEqual((status, declined["submission"]["status"], declined["submission"]["commentId"]), (200, "declined", None))
         self.assertEqual(self.totals(), before)
+
+    def test_held_personal_comment_on_a_live_post_can_only_publish_in_that_conversation(self):
+        author, poster = self.member("fixturereplier"), self.member("fixturewriter")
+        caption = "A good day for a practice set."
+        code, receipt = poster.call("/api/moderation/enforce", enforcement(caption))
+        self.assertEqual((code, receipt.get("outcome")), (200, "clean"), receipt)
+        code, published = poster.call("/api/publications/commit", {"contentType":"post", "text":caption,
+            "receiptId":receipt["receiptId"], "signature":receipt["signature"], "metadata":{"sport":"tennis"}})
+        self.assertEqual(code, 201, published)
+        post_id = published["content"]["id"]
+        text = "Fictional review of the placement near the baseline."
+        held = self.receipt_payload(author, text, post=post_id)
+        self.assertEqual(author.call("/api/publications/commit", held)[0], 400)
+        self.assertEqual(author.call(SUBMISSIONS, {**held, "metadata":{"postId":"p1", "parentId":None}})[0], 403)
+        code, queued = author.call(SUBMISSIONS, held)
+        self.assertEqual(code, 201, queued)
+        self.assertFalse(any(item["content"] == text for item in self.feed()))
+        code, resolved = self.staff.call(RESOLVE, {"submissionId":queued["submission"]["id"], "decision":"approved", "reason":REASON})
+        self.assertEqual(code, 200, resolved)
+        item = resolved["submission"]
+        self.assertEqual(item["url"], f"/feed?post={post_id}&reply={item['commentId']}")
 
     def test_comment_review_rolls_back_ledger_content_and_alert_when_update_fails(self):
         author = self.member("fixturemember")

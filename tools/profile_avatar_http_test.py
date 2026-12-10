@@ -68,7 +68,7 @@ class ProfileAvatarHTTPTest(unittest.TestCase):
             "password": MEMBER_PASSWORD, "profile": {"displayName": "Photo Fixture"}, "avatar": signup_photo()})
         self.assertEqual(status, 201, created)
         client.csrf = created["csrfToken"]
-        self.assertFalse(created["user"]["canPost"])
+        self.assertTrue(created["user"]["canPost"])
         if without_photo:
             self.assertEqual(client.call(PHOTO, {"remove": True})[0], 200)
         return client
@@ -349,7 +349,7 @@ class ProfileAvatarHTTPTest(unittest.TestCase):
 
         register_heif_opener()
         heic = fixture_photo("blue", image_format="HEIF")
-        self.assertEqual(self.request_binary(member, "/api/media/prepare-heic", heic, mime="image/heic")[0], 403)
+        self.assertEqual(self.request_binary(member, "/api/media/prepare-heic", heic, mime="image/heic")[0], 200)
         status, headers, jpeg = self.request_binary(member, PHOTO + "/prepare-heic", heic, mime="image/heic")
         self.assertEqual((status, headers.get_content_type()), (200, "image/jpeg"))
         self.assertEqual(self.request_binary(member, PHOTO, jpeg, mime="image/jpeg")[0], 200)

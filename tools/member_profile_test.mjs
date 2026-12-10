@@ -144,8 +144,7 @@ test("personal identity leads, Edit is primary and account actions are visible t
   assert.equal((html.match(/href="\/submissions"/g) || []).length, 1);
   assert.equal((html.match(/href="\/appeals"/g) || []).length, 1);
   assert.doesNotMatch(html, /status-pill|Can comment|Can publish posts|data-profile-participation|Recent contributions/);
-  assert.match(html, /comment or reply in designated pilot conversations/);
-  assert.match(html, /Starting new posts is not enabled/);
+  assert.match(html, /Posting is paused for this profile\. You can still reply in the feed\./);
   assert.match(html, /data-profile-summary[\s\S]*?href="\/account-security"[^>]*>[\s\S]*?Account security<\/span>[\s\S]*?<\/section>/);
   assert.doesNotMatch(html, /data-profile-create-post|data-profile-owner-tools/);
 });
@@ -170,16 +169,16 @@ test("private Owner controls link appears only for a server-eligible signed-in o
   assert.doesNotMatch(render(), /data-owner-controls-link/);
 });
 
-test("a publisher has one clear Create a post home and capability stated with its own identity", () => {
+test("a member with active posting has one clear Create a post home", () => {
   user.handle = "fictionalpublisher"; user.postAccess = true;
   const html = render();
   assert.match(html, /data-profile-publishing/);
-  assert.match(html, /You can publish posts as @fictionalpublisher/);
+  assert.match(html, /Post and reply in the feed as @fictionalpublisher/);
   assert.match(html, /class="btn btn-teal"[^>]*href="\/create" data-profile-create-post>Create a post/);
   assert.equal((html.match(/href="\/create"/g) || []).length, 1);
   assert.ok(html.indexOf("data-profile-account-activity") < html.indexOf("data-profile-publishing"));
   assert.equal((html.match(/data-profile-access/g) || []).length, 1);
-  assert.doesNotMatch(html, /Starting new posts is not enabled|data-profile-owner-tools|data-profile-member-access/);
+  assert.doesNotMatch(html, /Posting is paused|data-profile-owner-tools|data-profile-member-access/);
   assert.equal((html.match(/href="\/submissions"/g) || []).length, 1);
   assert.equal((html.match(/href="\/appeals"/g) || []).length, 1);
 });
@@ -218,7 +217,7 @@ test("preview permissions are explained once and staff workspace access remains 
 
 test("guest invitation and validation/sign-in route stay intact", () => {
   authenticated = false; const html = render();
-  assert.match(html, /invitation lets.*join designated pilot conversations.*publisher invitation also lets you start new posts/s);
+  assert.match(html, /invitation lets you create a profile, start posts, reply in the feed, like posts and follow people/);
   assert.match(html, /href="\/sign-in\?account=personal"/);
   assert.match(html, /name="invitation"[^>]*maxlength="64"[^>]*\{32\}[^>]* required aria-describedby="signup-invitation-help signup-invitation-error"/);
   assert.match(html, /K1ND.WORLD host for a single-use profile code\. Matchday room passes are issued separately\./);
