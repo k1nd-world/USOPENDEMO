@@ -830,10 +830,17 @@ body.public-experience-active .product-topbar .account-popover #session-logout {
   gap: 10px;
   max-width: 420px;
 }
-.owner-weekly-dates label { display: grid; gap: 4px; min-width: 0; font-size: .875rem; font-weight: 650; }
+.owner-weekly-dates label { display: flex; flex-direction: column; gap: 4px; min-width: 0; font-size: .875rem; font-weight: 650; }
 .owner-weekly-dates input {
+  appearance: none;
+  box-sizing: border-box;
+  display: block;
   width: 100%;
   min-width: 0;
+  max-width: 100%;
+  inline-size: 100%;
+  min-inline-size: 0;
+  max-inline-size: 100%;
   min-height: 46px;
   padding: 8px;
   border: 1px solid var(--line-strong);
@@ -858,6 +865,9 @@ body.public-experience-active .product-topbar .account-popover #session-logout {
 .owner-weekly-group dd { font-weight: 700; text-align: end; font-variant-numeric: tabular-nums; }
 .owner-weekly-snapshot { padding: 10px 12px; border-radius: 8px; background: var(--soft); }
 .owner-weekly-snapshot .owner-weekly-group { padding-block-start: 0; border-block-start: 0; }
+@media (max-width: 520px) {
+  .owner-weekly-dates { grid-template-columns: minmax(0, 1fr); }
+}
 @media (min-width: 760px) {
   .owner-weekly-groups { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
