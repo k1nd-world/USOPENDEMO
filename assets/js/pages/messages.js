@@ -527,7 +527,6 @@ export function renderMessages(outlet) {
       confirmBlockProfile(thread.peer, {returnFocus:() => root.querySelector(".message-thread-tools summary"),
         onBlocked:() => {
           if (getServerSession() !== auth || window.location.href !== source) return;
-          announceActivity();
           navigate("/messages", true);
         }});
       return;

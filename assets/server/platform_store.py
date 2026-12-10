@@ -915,7 +915,8 @@ class PlatformStore:
         record_publication_notifications(db, user["id"], text, post_id, comment_id=content_id, parent_id=parent_id)
         return self._comment(db, content_id)
 
-    def create_publication(self, publication_id, receipt_id, user, content_type, text, metadata=None, *, db=None):
+    def create_publication(self, publication_id, receipt_id, user, content_type, text, metadata=None, *, db=None,
+                           allow_legacy_media=False):
         metadata = metadata or {}
         if db is None:
             decision = self.evidence.get_decision(receipt_id) or {}
@@ -940,7 +941,8 @@ class PlatformStore:
                     return self._post(db, existing["content_id"])
                 content_id = "p_" + uuid.uuid4().hex
                 created = now_iso()
-                attachment = validate_post_attachment(metadata, decision, self.evidence.get_media)
+                attachment = validate_post_attachment(metadata, decision, lambda digest: self.evidence.get_media(digest, db=db),
+                                                      allow_legacy_media=allow_legacy_media)
                 db.execute("""INSERT INTO platform_posts
                     (content_id,publication_id,author_id,content,sport,image_url,image_alt,photo_key,moderation_status,moderation_json,created_at)
                     VALUES (?,?,?,?,?,?,?,?,?,?,?)""", (

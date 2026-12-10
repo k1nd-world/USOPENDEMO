@@ -6,6 +6,7 @@ import { MAX_PHOTO_BYTES, PHOTO_ACCEPT, PHOTO_TYPES, validatePhotoFile, PhotoAtt
 const pages = new URL("../assets/js/pages/", import.meta.url);
 const stub = (path, exports) => mock.module(new URL(path, pages), { exports });
 const user = { id:"fictional-author", displayName:"Fictional Author", avatarUrl:"" };
+const preparedPhoto = "data:image/png;base64,UFJFUEFSRUQ=";
 let renderCreate, root, outlet, moderate, saved, calls, toasts, destination, sequence = 0;
 let drafts, revisionSequence, storageStatus, currentUser, readers, photoPrepare, photoBind, publications;
 stub("../store.js?v=4.24.1.brand1", {
@@ -37,7 +38,7 @@ stub("../mediaIntelligence.js?v=4.24.1.brand1", { analyseUploadedMedia:async () 
 stub("../serverPlatform.js?v=4.24.1.brand1", { getCsrfToken:() => "fixture-csrf-token" });
 stub("../lib/photoAttachment.js", {
   MAX_PHOTO_BYTES, PHOTO_ACCEPT, PHOTO_TYPES, validatePhotoFile, PhotoAttachmentError,
-  prepareUploadedPhoto:upload => photoPrepare(upload), bindPhotoEvidence:(photo,analysis) => photoBind(photo,analysis),
+  prepareUploadedPhoto:upload => photoPrepare(upload), bindPublicationPhoto:(photo,analysis) => photoBind(photo,analysis),
 });
 
 class Node {
@@ -88,7 +89,7 @@ beforeEach(async () => {
   drafts=new Map(); revisionSequence=0; storageStatus="saved"; currentUser=user; readers=[];
   publications=[];
   photoPrepare=async upload => ({file:upload.file,imageUrl:upload.dataUrl});
-  photoBind=(_,analysis) => analysis;
+  photoBind=async (_,analysis) => ({imageUrl:preparedPhoto,analysis});
   calls = []; toasts = []; destination = null; saved = { ok:true }; moderate = async () => {};
   globalThis.FileReader = class {
     readAsDataURL(file) {
@@ -192,7 +193,7 @@ test("check/publish/review failure callbacks persist by Publish while preserving
     assert.equal(input().attrs.get("aria-invalid"), "false");
     assert.equal(input().value, "Fictional match analysis.");
     assert.equal(preview().innerHTML, previous);
-    assert.equal(calls.at(-1).imageUrl, "data:image/png;base64,RklDVElPTkFM");
+    assert.equal(calls.at(-1).imageUrl, preparedPhoto);
     write("Fictional match analysis.");
     assert.equal(error().hidden, true);
   }
@@ -437,18 +438,20 @@ test("discard is explicit and newer edits survive an older publication or review
   }
 });
 
-test("publication uses the verified attachment snapshot and proof failures preserve the draft", async () => {
+test("publication uses the verified server attachment and proof failures preserve the draft", async () => {
   write("A photo publication caption."); await choose(photo());
   const before=preview().innerHTML;
   photoBind=() => {throw new PhotoAttachmentError("The photo check did not match this image. Choose it again.");};
   await action().fire("click");
   assert.equal(calls.length,0); assert.match(uploadError().textContent,/did not match/);
   assert.equal(input().value,"A photo publication caption."); assert.equal(preview().innerHTML,before);
-  photoBind=(_,analysis) => analysis;
-  photoPrepare=async upload => ({file:upload.file,imageUrl:"data:image/png;base64,VERIFIED"});
+  photoBind=async (source,analysis) => {
+    assert.equal(source.imageUrl,"data:image/png;base64,RklDVElPTkFM");
+    return {imageUrl:preparedPhoto,analysis};
+  };
   moderate=async options => options.onPublish(options.text,{status:"clean"});
   await action().fire("click");
-  assert.equal(calls.at(-1).imageUrl,"data:image/png;base64,VERIFIED");
-  assert.equal(publications.at(-1)[2].imageUrl,"data:image/png;base64,VERIFIED");
+  assert.equal(calls.at(-1).imageUrl,preparedPhoto);
+  assert.equal(publications.at(-1)[2].imageUrl,preparedPhoto);
   assert.equal(destination,"/feed");
 });

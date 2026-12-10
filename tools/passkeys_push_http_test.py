@@ -192,7 +192,7 @@ class PasskeysPushHTTPTest(unittest.TestCase):
         self.record_notifications()
         worker.deliver_pending()
         worker.deliver_pending()
-        self.assertEqual(sent, [("member_fictionalmember", {"unreadCount":1})])
+        self.assertEqual(sent, [("member_fictionalmember", {"kind":"notifications"})])
         self.assertEqual(self.member.call("/api/auth/logout", {})[0], 200)
         self.record_notifications()
         worker.deliver_pending()

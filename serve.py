@@ -2,6 +2,7 @@
 from http.cookies import CookieError, SimpleCookie
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+import base64
 import hashlib
 import hmac
 import io
@@ -41,7 +42,8 @@ from owner_access import OwnerAccess
 from account_recovery import AccountRecovery, RecoveryInvalid, RecoveryPasswordInvalid, RecoveryRateLimited
 from pilot_participation import pilot_participation_config
 from photo_resize import HEIC_TYPES, MAX_HEIC_BYTES, PhotoResizeError, prepare_heic_photo
-from post_attachment import MAX_IMAGE_BYTES, POST_JSON_LIMIT, PhotoDescriptionError, validate_image_bytes, validate_post_attachment
+from post_attachment import MAX_IMAGE_BYTES, POST_JSON_LIMIT, PhotoDescriptionError, validate_post_attachment
+from post_photo_privacy import prepare_post_photo
 from post_link_removal import PostLinkRemoval
 from post_management import PostConflict, PostManagement
 from profile_avatar import (AVATAR_INPUT_TYPES, MAX_AVATAR_INPUT_BYTES, AvatarDecoderUnavailable,
@@ -76,7 +78,6 @@ POST_LINK_REMOVAL = PostLinkRemoval(PLATFORM)
 SOCIAL = SocialStore(PLATFORM)
 POST_MANAGEMENT = PostManagement(PLATFORM)
 NOTIFICATIONS = MemberNotifications(PLATFORM)
-HOME_SCREEN_PUSH = HomeScreenPush(PLATFORM, NOTIFICATIONS)
 MEMBER_SAFETY = MemberSafetyStore(PLATFORM, EVIDENCE)
 SUBMISSIONS = SubmissionStore(PLATFORM, EVIDENCE)
 CONTEXT = ContextualAdapter()
@@ -96,6 +97,7 @@ SAFETY_ALERTS = SafetyAlerts(PLATFORM)
 SAFETY_INTAKE = SafetyIntake(PLATFORM, EVIDENCE, arena=AUDIENCE_ARENA, alerts=SAFETY_ALERTS,
                             owner_id=os.environ.get("K1ND_OWNER_PROFILE_ID"))
 MESSAGES = DirectMessages(PLATFORM, SAFETY, SAFETY_INTAKE)
+HOME_SCREEN_PUSH = HomeScreenPush(PLATFORM, NOTIFICATIONS)
 SAFETY_DRILL = SafetyDrill(PLATFORM, SAFETY_ALERTS)
 MEMBER_SAFETY.safety_intake = SAFETY_INTAKE
 TOURNAMENT = TournamentOperations(EVIDENCE, AUDIENCE_ARENA, STARTUP_GATE, ROOT)
@@ -107,8 +109,9 @@ COOKIE_NAME = "k1nd_session"
 ARENA_COOKIE_NAME = "k1nd_arena_session"
 PASSKEY_COOKIE_NAME = "k1nd_passkey_request"
 PUSH_DEVICE_COOKIE = "k1nd_push_device"
-APP_MODULE_PREFIX = "/assets/december-2026-r38/js/"
+APP_MODULE_PREFIX = "/assets/december-2026-r39/js/"
 PREVIOUS_APP_MODULE_PREFIXES = (
+    "/assets/december-2026-r38/js/",
     "/assets/december-2026-r37/js/",
     "/assets/december-2026-r36/js/",
     "/assets/december-2026-r35/js/",
@@ -1012,14 +1015,15 @@ class SPAHandler(SimpleHTTPRequestHandler):
                                   {"Retry-After": "2"})
         try:
             data = bytes(self.read_photo_bytes(length))
-            content_type = validate_image_bytes(data, content_type)
-            return self.scan_media(data, content_type, session)
+            source_sha = hashlib.sha256(data).hexdigest()
+            data, content_type = prepare_post_photo(data, content_type)
+            return self.scan_media(data, content_type, session, source_sha)
         except TimeoutError:
             return self.send_json(408, {"ok": False, "error": "The upload took too long. Try Publish again."})
         finally:
             PHOTO_PREPARATION_SLOT.release()
 
-    def scan_media(self, data, content_type, session):
+    def scan_media(self, data, content_type, session, source_sha):
         suffixes = {"image/jpeg": ".jpg", "image/png": ".png", "image/webp": ".webp", "image/gif": ".gif"}
         suffix = suffixes.get(content_type.split(";", 1)[0], ".img")
         temp_path = None
@@ -1060,9 +1064,11 @@ class SPAHandler(SimpleHTTPRequestHandler):
                 "ocrConfidence": analysis.get("confidence", 0), "ocrStatus": "active" if analysis.get("ok") else "unavailable",
                 "visualProvider": provider, "visualStatus": visual_status,
                 "classifications": classifications, "safetySignals": visual["signals"], "serverOutcome": server_outcome, "serverReason": server_reason,
-            })
+            }, metadata_prepared=True)
             return self.send_json(200, {
                 "ok": True, "privacy": "processed on the K1ND.WORLD server", "sha256": sha256,
+                "sourceSha256": source_sha,
+                "preparedImage": f"data:{content_type};base64,{base64.b64encode(data).decode('ascii')}",
                 "authenticatedUserId": session["user"]["id"],
                 "media": {"contentType": content_type.split(";", 1)[0], "bytes": len(data), "width": analysis.get("width"), "height": analysis.get("height")},
                 "ocr": {key: analysis.get(key) for key in ["ok", "engine", "text", "confidence", "observations", "width", "height", "error"] if analysis.get(key) is not None},
@@ -1475,6 +1481,8 @@ class SPAHandler(SimpleHTTPRequestHandler):
                 actor = self.safety_drill_role(session)
                 return self.send_json(200, {"ok": True, **SAFETY_DRILL.view(actor),
                     "canStart": actor == "primary" and OWNER_ACCESS.status(session)["unlocked"]})
+            if clean == "/api/notifications/push/badge":
+                return self.send_json(200, {"ok": True, **HOME_SCREEN_PUSH.badge_status(self.cookie_value(PUSH_DEVICE_COOKIE))})
             if clean == "/api/notifications/push":
                 session = self.push_personal_session(csrf=False)
                 return self.send_json(200, {"ok": True, **HOME_SCREEN_PUSH.status(session["user"]["id"],

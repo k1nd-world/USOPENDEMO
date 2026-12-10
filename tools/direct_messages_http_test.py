@@ -1,7 +1,9 @@
 """Private requests, two-party settings and exact safety handling on loopback."""
 
+import base64
 import os
 import runpy
+import secrets
 import tempfile
 import threading
 import unittest
@@ -10,12 +12,17 @@ from pathlib import Path
 from unittest.mock import patch
 from uuid import uuid4
 
+from cryptography.hazmat.primitives.asymmetric import ec
+from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
+
 from issue_profile_invite import issue
 from personal_profile_test import InviteForm, signup_photo
 from server_contract_test import Client
 
 ROOT = Path(__file__).resolve().parents[1]
 STAFF_PASSWORD = "fictional moderator messaging fixture password"
+MEMBER_PASSWORD = "fictional private message member password"
+DEVICE_BADGE = "/api/notifications/push/badge"
 DECISION = "Thank you for raising this with the safety team."
 
 
@@ -47,7 +54,7 @@ class DirectMessagesHTTPTest(unittest.TestCase):
         handle = name.lower() + uuid4().hex[:7]
         status, result = client.call("/api/profile/create", {
             "invitation":issue(self.app["EVIDENCE"].db_path),
-            "handle":handle, "password":"fictional private message member password",
+            "handle":handle, "password":MEMBER_PASSWORD,
             "profile":{"displayName":name, "bio":"Tennis fan."}, "avatar":signup_photo(),
         })
         self.assertEqual(status, 201, result)
@@ -190,6 +197,95 @@ class DirectMessagesHTTPTest(unittest.TestCase):
             self.assertEqual(client.call("/api/messages")[1]["conversations"], [])
             self.assertEqual(client.call("/api/messages/unread")[1]["unread"], 0)
             self.act(client, "send", expected=404, chat=chat, text="Try again.", requestId=str(uuid4()))
+
+
+class MessagePushHTTPTest(unittest.TestCase):
+    setUpClass = classmethod(DirectMessagesHTTPTest.setUpClass.__func__)
+    member = DirectMessagesHTTPTest.member
+    act = DirectMessagesHTTPTest.act
+    pair = DirectMessagesHTTPTest.pair
+    follow = DirectMessagesHTTPTest.follow
+
+    def enable_push(self, client):
+        def encoded(value):
+            return base64.urlsafe_b64encode(value).decode().rstrip("=")
+        point = ec.generate_private_key(ec.SECP256R1()).public_key().public_bytes(Encoding.X962, PublicFormat.UncompressedPoint)
+        status, data = client.call("/api/notifications/push/subscribe", {"subscription":{
+            "endpoint":"https://web.push.apple.com/fictional-" + uuid4().hex,
+            "keys":{"p256dh":encoded(point), "auth":encoded(secrets.token_bytes(16))},
+        }})
+        self.assertEqual(status, 200, data)
+
+    def assert_badge(self, client, notifications, messages):
+        self.assertEqual(client.call(DEVICE_BADGE), (200, {"ok":True,"unreadCount":notifications + messages,
+            "messagesUnread":messages,"notificationsUnread":notifications}))
+
+    def test_opted_in_device_gets_private_message_push_and_combined_badge_after_login_expiry(self):
+        from member_notifications import record_decision_notification
+
+        sender, first = self.member("PushSender")
+        device, recipient = self.member("PushRecipient")
+        for client, target in ((sender, recipient), (device, first)):
+            self.follow(client, target["id"])
+        self.enable_push(device)
+        worker = self.app["HOME_SCREEN_PUSH"]
+        sent = []
+        with patch.object(worker, "sender", side_effect=lambda row, payload: sent.append((row["user_id"], payload)) or 201):
+            request = {"handle":recipient["handle"],"text":"A private match introduction.","requestId":str(uuid4())}
+            self.act(sender, "request", **request)
+            self.act(sender, "request", **request)
+            with closing(self.app["PLATFORM"].connect()) as db, db:
+                record_decision_notification(db, recipient["id"], "u_admin", "safety", "safety_" + uuid4().hex,
+                                             "removed", content_kind="avatar")
+                db.execute("UPDATE auth_sessions SET expires_at='2000-01-01T00:00:00+00:00' WHERE user_id=?", (recipient["id"],))
+            self.assertEqual(device.call("/api/messages/unread")[0], 401)
+            self.assert_badge(device, 1, 1)
+            self.assert_badge(sender, 0, 0)
+            self.assert_badge(Client(self.base), 0, 0)
+            worker.deliver_pending()
+            worker.deliver_pending()
+            self.assertEqual(sent, [(recipient["id"], {"kind":"messages"})])
+            self.assertEqual(device.login(first["id"], MEMBER_PASSWORD)[0], 200)
+            self.assert_badge(device, 0, 0)
+            worker.deliver_pending()
+            self.assertEqual(len(sent), 1)
+
+    def test_read_report_and_block_cancel_queued_pushes_without_reviving_old_unread(self):
+        sender, first, device, recipient, thread, _ = self.pair(accept=True)
+        chat = thread["id"]
+        first_message = device.call("/api/messages?chat=" + chat)[1]["thread"]["messages"][0]
+        self.act(device, "read", chat=chat, messageId=first_message["id"])
+        self.enable_push(device)
+        worker = self.app["HOME_SCREEN_PUSH"]
+        sends = []
+
+        def send(text):
+            result = self.act(sender, "send", chat=chat, text=text, requestId=str(uuid4()))
+            return result["thread"]["messages"][-1]["id"]
+
+        with patch.object(worker, "sender", side_effect=lambda row, payload: sends.append(payload) or 201):
+            read = send("The replay starts at noon.")
+            self.act(device, "read", chat=chat, messageId=read)
+            self.act(device, "report", chat=chat, messageId=send("A fictional report about the score."),
+                     reason="community-standards")
+            send("The court is open.")
+            for active in (True, False):
+                status, data = device.call("/api/social/preferences", {"kind":"block", "targetId":first["id"],"active":active})
+                self.assertEqual(status, 200, data)
+            self.assertEqual(device.call("/api/messages/unread")[1]["unread"], 0)
+            self.assert_badge(device, 0, 0)
+            worker.deliver_pending()
+            self.assertEqual(sends, [])
+            self.follow(device, first["id"])
+            self.follow(sender, recipient["id"])
+            new_message = send("There is a new match this week.")
+            self.assert_badge(device, 0, 1)
+            worker.deliver_pending()
+            self.assertEqual(sends, [{"kind":"messages"}])
+            self.act(device, "read", chat=chat, messageId=new_message)
+            self.assert_badge(device, 0, 0)
+            self.assertEqual(device.call("/api/auth/logout", {})[0], 200)
+            self.assert_badge(device, 0, 0)
 
 
 if __name__ == "__main__":

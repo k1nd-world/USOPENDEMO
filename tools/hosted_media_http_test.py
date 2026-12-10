@@ -56,20 +56,22 @@ class HostedMediaHTTPTest(unittest.TestCase):
         with self.author.opener.open(request, timeout=20) as response:
             self.assertEqual(response.status, 200)
             result = json.load(response)
-        self.assertEqual(result["sha256"], hashlib.sha256(raw).hexdigest())
+        self.assertEqual(result["sourceSha256"], hashlib.sha256(raw).hexdigest())
+        canonical = base64.b64decode(result["preparedImage"].split(",", 1)[1], validate=True)
+        self.assertEqual(result["sha256"], hashlib.sha256(canonical).hexdigest())
         self.assertTrue(result["ocr"]["ok"], result)
         self.assertIn("Tesseract", result["ocr"]["engine"])
         self.assertEqual(result["visualClassifier"]["status"], "active")
-        return raw, result
+        return result
 
     def test_cleared_photo_publishes_and_a_fresh_guest_sees_the_photo(self):
-        raw, result = self.scan("assets/images/clay-lines.jpg", "image/jpeg")
+        result = self.scan("assets/images/clay-lines.jpg", "image/jpeg")
         self.assertEqual(result["serverMediaDecision"]["outcome"], "clean")
         status, receipt = self.author.call("/api/moderation/enforce", enforcement(CAPTION, mediaSha256=result["sha256"]))
         self.assertEqual(status, 200, receipt)
         self.assertEqual(receipt["outcome"], "clean")
         self.assertTrue(receipt["mediaDecision"]["scanAvailable"])
-        url = "data:image/jpeg;base64," + base64.b64encode(raw).decode()
+        url = result["preparedImage"]
         status, post = self.author.call("/api/publications/commit", {"text": CAPTION, "contentType": "post",
             "receiptId": receipt["receiptId"], "signature": receipt["signature"],
             "metadata": {"imageUrl": url, "imageAlt": "White lines on an orange clay court", "sport": "tennis"}})
@@ -81,7 +83,7 @@ class HostedMediaHTTPTest(unittest.TestCase):
         self.assertEqual(published["imageAlt"], "White lines on an orange clay court")
 
     def test_embedded_threat_never_gets_a_clean_photo_receipt(self):
-        _, result = self.scan("assets/images/media-challenges/threat-text.png", "image/png")
+        result = self.scan("assets/images/media-challenges/threat-text.png", "image/png")
         self.assertEqual(result["serverMediaDecision"]["outcome"], "block")
         status, receipt = self.author.call("/api/moderation/enforce", enforcement(CAPTION, mediaSha256=result["sha256"]))
         self.assertEqual(status, 200, receipt)

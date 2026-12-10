@@ -164,11 +164,11 @@ class SubmissionTest(unittest.TestCase):
         self.assertEqual(self.totals()[:2], (1, 1))
 
     def test_attachment_must_match_receipt_and_is_retained_for_staff_and_publication(self):
-        raw = b"synthetic image fixture, never a user upload"
+        raw = (ROOT / "assets/images/k1nd-world-wordmark.png").read_bytes()
         digest = hashlib.sha256(raw).hexdigest()
         self.evidence.record_media({"sha256": digest, "bytes": len(raw), "ocrTextHash": "fixture",
             "ocrStatus": "fixture", "visualProvider": "fixture", "visualStatus": "fixture",
-            "serverOutcome": "review", "serverReason": "Synthetic image context needs review."})
+            "serverOutcome": "review", "serverReason": "Synthetic image context needs review."}, metadata_prepared=True)
         image = "data:image/png;base64," + base64.b64encode(raw).decode()
         payload = self.payload(metadata={"sport": "tennis", "imageUrl": image, "imageAlt": "Synthetic image"}, media=digest)
         for metadata in ({"sport": "tennis"}, {"sport": "tennis", "imageUrl": "https://example.invalid/image.png"},
@@ -180,6 +180,22 @@ class SubmissionTest(unittest.TestCase):
         self.assertNotIn(image, json.dumps(self.store.mine(self.author)))
         approved, _ = self.resolve(submission)
         published = next(post for post in self.platform.feed()["posts"] if post["id"] == approved["postId"])
+        self.assertEqual(published["imageUrl"], image)
+
+    def test_privacy_update_does_not_change_a_previously_queued_reviews_exact_image(self):
+        raw = (ROOT / "assets/images/tennis-ball.jpg").read_bytes()
+        digest = hashlib.sha256(raw).hexdigest()
+        self.evidence.record_media({"sha256":digest, "bytes":len(raw), "ocrTextHash":"fixture", "ocrStatus":"active",
+            "visualProvider":"fictional scanner", "visualStatus":"active", "serverOutcome":"review", "serverReason":"fixture"},
+            metadata_prepared=True)
+        image = "data:image/jpeg;base64," + base64.b64encode(raw).decode()
+        payload = self.payload(metadata={"sport":"tennis", "imageUrl":image}, media=digest)
+        old, _ = self.store.submit(self.author, payload, clean)
+        with self.evidence.connect() as db:
+            db.execute("DELETE FROM post_media_privacy WHERE sha256=?", (digest,))
+        self.assertEqual(self.store.submit(self.author, payload, clean), (old, False))
+        approved, _ = self.resolve(old)
+        published = next(row for row in self.platform.feed()["posts"] if row["id"] == approved["postId"])
         self.assertEqual(published["imageUrl"], image)
 
 

@@ -151,11 +151,12 @@ class PostManagementHTTPTest(unittest.TestCase):
     def test_edit_does_not_keep_a_photo_known_to_have_failed_a_new_safety_check(self):
         author = self.client()
         raw = (ROOT / "assets/images/tennis-ball.jpg").read_bytes()
+        raw, _ = self.app["prepare_post_photo"](raw, "image/jpeg")
         digest = hashlib.sha256(raw).hexdigest()
         evidence = {"sha256": digest, "bytes": len(raw), "ocrTextHash": hashlib.sha256(b"").hexdigest(),
                     "ocrStatus": "active", "visualProvider": "Isolated fixture", "visualStatus": "active",
                     "serverOutcome": "clean", "serverReason": "Isolated fixture"}
-        self.app["EVIDENCE"].record_media(evidence)
+        self.app["EVIDENCE"].record_media(evidence, metadata_prepared=True)
         post = self.publish(author, CAPTION, metadata={
             "imageUrl": "data:image/jpeg;base64," + base64.b64encode(raw).decode(),
         }, mediaSha256=digest)

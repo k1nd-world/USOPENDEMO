@@ -11,12 +11,14 @@ mock.module(new URL("../assets/js/serverPlatform.js?v=4.24.1.brand1", import.met
     requests.push({path, body:options?.body && JSON.parse(options.body)});
     if (path.endsWith("/subscribe")) return {subscribed:true};
     if (path.endsWith("/unsubscribe")) return {subscribed:false};
+    if (path === "/api/messages/unread") return {unread:7};
     if (path.endsWith("/unread")) return {unread:3};
     return configured;
   },
 }});
 const { mountDeviceNotifications } = await import("../assets/js/lib/deviceNotifications.js");
 const { applyNotificationCount, refreshNotificationBadge } = await import("../assets/js/lib/notificationBadge.js");
+const { refreshMessageBadge } = await import("../assets/js/lib/messageBadge.js");
 
 function ui() {
   const status = {};
@@ -110,35 +112,89 @@ test("remaining browser subscriptions only attach to an account after explicit o
   assert.deepEqual(requests.at(-1).body,{subscription:fixture.toJSON()});
 });
 
-test("foreground counts are capped and sign-out clears the icon and old activity alert", async () => {
+test("foreground icon combines the two distinct navigation badges and clears on sign-out", async () => {
+  const labels = {}, counts = {notifications:{},messages:{}};
+  document.querySelector = selector => {
+    const category = selector.includes("notifications") ? "notifications" : "messages";
+    return {querySelector:() => counts[category],setAttribute:(_name, value) => { labels[category] = value; }};
+  };
+  await Promise.all([refreshNotificationBadge(), refreshMessageBadge()]);
+  await settle();
+  assert.equal(badgeUpdates.at(-1),10);
+  assert.deepEqual(labels,{notifications:"Notifications, 3 unread",messages:"Messages, 7 unread"});
   applyNotificationCount(auth,120);
+  await settle();
   assert.equal(badgeUpdates.at(-1),99);
   auth = {authenticated:false,user:null};
   await refreshNotificationBadge();
+  await settle();
   assert.equal(badgeUpdates.at(-1),0);
-  assert.deepEqual(workerMessages.at(-1),{type:"clear-account-notifications"});
+  assert.ok(workerMessages.some(message => message.type === "clear-account-notifications"));
 });
 
-test("the worker ignores private payload content and only opens its own Notifications page", async () => {
+async function workerFixture() {
   const worker = await readFile(new URL("../push-sw.js",import.meta.url),"utf8");
   const listeners = new Map();
   const results = [];
+  let counts = {ok:true,unreadCount:9,notificationsUnread:3,messagesUnread:6};
   const self = {
     location:{origin:"https://app.example.invalid"},
     addEventListener:(name, callback) => listeners.set(name, callback),
     clients:{matchAll:async () => [{url:"https://app.example.invalid/create"}],openWindow:async url => results.push(url)},
-    registration:{showNotification:async (title, options) => results.push({title,...options})},
-    navigator:{setAppBadge:async unread => results.push(unread)},
+    registration:{showNotification:async (title, options) => results.push({title,...options}),
+      getNotifications:async ({tag}) => [{close:() => results.push("closed:" + tag)}]},
+    navigator:{setAppBadge:async unread => results.push(unread),clearAppBadge:async () => results.push(0)},
   };
-  runInNewContext(worker,{self,URL});
-  let pending;
-  const waitUntil = promise => { pending = promise; };
-  listeners.get("push")({data:{json:() => ({unreadCount:6, body:"private note", url:"https://external.invalid/"})},waitUntil});
-  await pending;
+  runInNewContext(worker,{self,URL,fetch:async (url, options) => {
+    assert.equal(url,"https://app.example.invalid/api/notifications/push/badge");
+    assert.equal(options.credentials,"same-origin");
+    assert.equal(options.cache,"no-store");
+    const snapshot = await counts;
+    if (snapshot === null) throw new Error("Fictional offline browser");
+    return {ok:true,json:async () => snapshot};
+  }});
+  return {results,setCounts(value) { counts = value; },fire(name, values) {
+    let pending;
+    listeners.get(name)({...values,waitUntil:promise => { pending = promise; }});
+    return pending;
+  }};
+}
+
+test("message and general pushes use fresh counts, generic copy and fixed first-party destinations", async () => {
+  const {results,fire} = await workerFixture();
+  await fire("push",{data:{json:() => ({kind:"messages", unreadCount:97,body:"private note", url:"https://external.invalid/"})}});
+  await fire("push",{data:{json:() => ({unreadCount:99})}});
   assert.deepEqual(results.map(value => typeof value === "object" ? value.body : value),[
-    "Open K1ND.WORLD to check your notifications.",6,
+    "Open K1ND.WORLD for an update.",9,"Open K1ND.WORLD for an update.",9,
   ]);
-  listeners.get("notificationclick")({notification:{tag:"k1nd-activity",close() {}},waitUntil});
-  await pending;
+  await fire("notificationclick",{notification:{tag:"k1nd-messages",close() {}}});
+  assert.equal(results.at(-1),"https://app.example.invalid/messages");
+  await fire("notificationclick",{notification:{tag:"k1nd-activity",close() {}}});
   assert.equal(results.at(-1),"https://app.example.invalid/notifications");
+});
+
+test("queued pushes cannot restore old counts after account switch or an exact message is read or hidden", async () => {
+  const {results,setCounts,fire} = await workerFixture();
+  setCounts({ok:true,unreadCount:3,notificationsUnread:3,messagesUnread:0});
+  await fire("push",{data:{json:() => ({kind:"messages",unreadCount:97})}});
+  assert.deepEqual(results.map(value => typeof value === "object" ? value.tag : value),["k1nd-messages",3]);
+  let resolveCounts;
+  setCounts(new Promise(resolve => { resolveCounts = resolve; }));
+  const push = fire("push",{data:{json:() => ({kind:"messages"})}});
+  await Promise.resolve();
+  const close = fire("message",{data:{type:"clear-account-notifications"}});
+  const paint = fire("message",{data:{type:"paint-account-badge",unread:0}});
+  resolveCounts({ok:true,unreadCount:9,notificationsUnread:3,messagesUnread:6});
+  await Promise.all([push,close,paint]);
+  assert.deepEqual(results.map(value => typeof value === "object" ? value.tag : value),
+    ["k1nd-messages",3,"k1nd-messages","closed:k1nd-activity","closed:k1nd-messages",0]);
+});
+
+test("an offline iPhone still receives an immediate generic alert without using a stale badge", async () => {
+  const {results,setCounts,fire} = await workerFixture();
+  setCounts(null);
+  const work = fire("push",{data:{json:() => ({kind:"messages",unreadCount:95,text:"old private text"})}});
+  assert.equal(results[0].body,"Open K1ND.WORLD for an update.");
+  await work;
+  assert.equal(results.length,1);
 });

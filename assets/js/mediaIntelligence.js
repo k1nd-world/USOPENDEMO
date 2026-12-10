@@ -73,6 +73,8 @@ export function combineMediaEvidence(evidence = {}, caption = "", context = {}) 
     manipulationDetector:evidence.manipulationDetector || { status:"not_configured", reason:"No production forensic model is connected" },
     privacy:evidence.privacy || "processed locally",
     sha256:evidence.sha256 || null,
+    sourceSha256:evidence.sourceSha256 || null,
+    preparedImage:evidence.preparedImage || null,
     media:evidence.media || null,
     productionBoundary:evidence.visualClassifier?.status === "active"
       ? "The server ran the configured visual check and attempted to read text in the image. Dedicated symbol and forensic checks are limited."

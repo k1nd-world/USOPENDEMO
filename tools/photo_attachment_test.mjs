@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { createHash } from "node:crypto";
-import { MAX_PHOTO_BYTES, validatePhotoFile, prepareUploadedPhoto, bindPhotoEvidence } from "../assets/js/lib/photoAttachment.js";
+import { MAX_PHOTO_BYTES, validatePhotoFile, prepareUploadedPhoto, bindPhotoEvidence, bindPublicationPhoto } from "../assets/js/lib/photoAttachment.js";
 
 const png=Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Y9Z8iUAAAAASUVORK5CYII=","base64");
 function upload(bytes=png,type="image/png") {
@@ -38,4 +38,19 @@ test("the accepted size is exactly 1.5 MB and unsupported/empty files are reject
   assert.throws(()=>validatePhotoFile(upload(Buffer.alloc(MAX_PHOTO_BYTES+1)).file),/1.5 MB/);
   assert.throws(()=>validatePhotoFile(new File([],"empty.png",{type:"image/png"})),/1.5 MB/);
   assert.throws(()=>validatePhotoFile(new File([png],"image.svg",{type:"image/svg+xml"})),/PNG, JPEG, WebP or GIF/);
+});
+test("the photo sent for publication is the independently verified server-prepared copy", async () => {
+  const original = await prepareUploadedPhoto(upload(Buffer.concat([png, Buffer.from("private file metadata")])));
+  const cleanHash = createHash("sha256").update(png).digest("hex");
+  const evidence = {outcome:"review", sourceSha256:original.sha256, sha256:cleanHash,
+    preparedImage:upload().dataUrl, media:{bytes:png.length,contentType:"image/png"}};
+  const bound = await bindPublicationPhoto(original,evidence);
+  assert.notEqual(bound.imageUrl,original.imageUrl);
+  assert.equal(bound.imageUrl,evidence.preparedImage);
+  assert.equal(bound.analysis.sha256,cleanHash);
+  assert.equal(bound.analysis.outcome,"review");
+  assert.equal(bound.analysis.preparedImage,undefined);
+  await assert.rejects(bindPublicationPhoto(original,{...evidence,sourceSha256:"a".repeat(64)}),/did not match/);
+  await assert.rejects(bindPublicationPhoto(original,{...evidence,preparedImage:original.imageUrl}),/did not match/);
+  await assert.rejects(bindPublicationPhoto(original,{outcome:"review"}),/draft is still here/);
 });

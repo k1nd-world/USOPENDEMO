@@ -122,10 +122,11 @@ class SafetyIntakeHTTPTest(unittest.TestCase):
         return result["content"]
 
     def published_photo(self, author, text, jpeg):
+        jpeg, _ = self.app["prepare_post_photo"](jpeg, "image/jpeg")
         digest = sha256(jpeg).hexdigest()
         self.app["EVIDENCE"].record_media({"sha256":digest,"bytes":len(jpeg),"ocrTextHash":sha256(b"").hexdigest(),
             "ocrStatus":"active","visualProvider":"fictional-test-fixture","visualStatus":"active",
-            "serverOutcome":"clean","serverReason":"Fictional illustration fixture"})
+            "serverOutcome":"clean","serverReason":"Fictional illustration fixture"}, metadata_prepared=True)
         value = "data:image/jpeg;base64," + base64.b64encode(jpeg).decode("ascii")
         post = self.publish(author, text, metadata={"imageUrl":value}, media_digest=digest)
         return "/feed?post=" + post["id"], post["id"]

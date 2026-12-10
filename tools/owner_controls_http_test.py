@@ -187,20 +187,20 @@ class OwnerControlsHTTPTest(unittest.TestCase):
         self.assertEqual(owner.call(publish_path, threat)[0], 400)
 
         upload = signup_photo()
-        raw = base64.b64decode(upload["data"])
+        raw, mime = app["prepare_post_photo"](base64.b64decode(upload["data"]), upload["type"])
         digest = hashlib.sha256(raw).hexdigest()
         evidence = {"sha256": digest, "bytes": len(raw), "ocrTextHash": hashlib.sha256(b"").hexdigest(),
                     "ocrStatus": "active", "visualProvider": "fixture scanner"}
         app["EVIDENCE"].record_media({**evidence, "visualStatus": "unavailable", "serverOutcome": "review",
-                                      "serverReason": "The fixture visual scan was unavailable."})
-        attachment = {"sport": "tennis", "imageUrl": f"data:{upload['type']};base64,{upload['data']}"}
+                                      "serverReason": "The fixture visual scan was unavailable."}, metadata_prepared=True)
+        attachment = {"sport": "tennis", "imageUrl": f"data:{mime};base64,{base64.b64encode(raw).decode()}"}
         unscanned, photo_draft = checked(owner, "View from the stands.", media=digest, metadata=attachment)
         self.assertEqual((unscanned["outcome"], unscanned["mediaDecision"]["verified"],
                           unscanned["mediaDecision"]["scanAvailable"]), ("review", True, False))
         self.assertEqual(owner.call(publish_path, photo_draft)[0], 400)
         self.assertEqual(owner.call(review_path, photo_draft)[0], 403)
         app["EVIDENCE"].record_media({**evidence, "visualStatus": "active", "serverOutcome": "clean",
-                                      "serverReason": "Both fixture checks completed."})
+                                      "serverReason": "Both fixture checks completed."}, metadata_prepared=True)
         self.assertEqual(owner.call(publish_path, photo_draft)[0], 400)
         checked_photo, ready_photo = checked(owner, "View from the stands.", media=digest, metadata=attachment)
         self.assertEqual((checked_photo["outcome"], checked_photo["mediaDecision"]["scanAvailable"]), ("clean", True))

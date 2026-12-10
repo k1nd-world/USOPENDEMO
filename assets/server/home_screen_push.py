@@ -1,4 +1,4 @@
-"""Opt-in, generic Web Push delivery for the notifications badge."""
+"""Opt-in, generic Web Push delivery for the Home Screen badge."""
 from contextlib import closing
 from datetime import datetime, timedelta, timezone
 import base64
@@ -11,6 +11,8 @@ import re
 import secrets
 from threading import Event, Thread
 from urllib.parse import urlsplit
+
+from direct_messages import DirectMessages, INBOUND_SEQUENCE
 
 try:
     from cryptography.hazmat.primitives.asymmetric import ec
@@ -30,6 +32,8 @@ PROVIDERS = {"web.push.apple.com", "fcm.googleapis.com", "updates.push.services.
 DEVICE = re.compile(r"[A-Za-z0-9_-]{43}")
 ENCODED = re.compile(r"[A-Za-z0-9_-]+")
 LOG = logging.getLogger(__name__)
+DELIVERY_MATCH = """ WHERE endpoint=? AND device_hash=? AND token_hash=? AND user_id=?
+    AND watermark=? AND message_watermark=?"""
 
 
 def _base64(value):
@@ -89,6 +93,10 @@ class HomeScreenPush:
                 WHEN NEW.revoked_at IS NOT NULL
                 BEGIN DELETE FROM home_screen_push WHERE token_hash=NEW.token_hash; END;
             """)
+            if "message_watermark" not in {column[1] for column in db.execute("PRAGMA table_info(home_screen_push)")}:
+                db.execute("ALTER TABLE home_screen_push ADD COLUMN message_watermark INTEGER NOT NULL DEFAULT 0")
+                prior_inbound = INBOUND_SEQUENCE.format(member="home_screen_push.user_id")
+                db.execute(f"UPDATE home_screen_push SET message_watermark=COALESCE(({prior_inbound}),0)")
         if Vapid is None:
             return
         try:
@@ -112,6 +120,22 @@ class HomeScreenPush:
             present = db.execute("""SELECT 1 FROM home_screen_push WHERE device_hash=? AND user_id=?
                 AND expires_at>?""", (_device_hash(device), user_id, self._now().isoformat())).fetchone()
         return {"available":bool(self.public_key), "publicKey":self.public_key, "subscribed":bool(present)}
+
+    def badge_status(self, device):
+        """Read current counts for an opted-in installation, including after web login expiry."""
+        notifications = messages = 0
+        digest = _device_hash(device)
+        if digest:
+            with closing(self.platform.connect()) as db, db:
+                db.execute("BEGIN")
+                row = db.execute("""SELECT p.user_id FROM home_screen_push p
+                    JOIN platform_users u ON u.user_id=p.user_id AND u.active=1
+                    WHERE p.device_hash=? AND p.expires_at>? AND json_extract(u.profile_json,'$.personalProfile')=1""",
+                    (digest, self._now().isoformat())).fetchone()
+                if row:
+                    notifications = self.notifications.push_counts(db, row["user_id"])[0]
+                    messages = DirectMessages.push_counts(db, row["user_id"])[0]
+        return {"unreadCount":notifications + messages, "messagesUnread":messages, "notificationsUnread":notifications}
 
     def subscribe(self, session, payload, device):
         if not self.public_key:
@@ -143,12 +167,14 @@ class HomeScreenPush:
                 raise ValueError("Turn off notifications on an unused device before adding another.")
             watermark = db.execute("SELECT COALESCE(MAX(notification_id),0) FROM member_notifications WHERE recipient_id=?",
                                    (user,)).fetchone()[0]
-            db.execute("""INSERT INTO home_screen_push(endpoint,user_id,device_hash,token_hash,p256dh,auth,expires_at,watermark)
-                VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(endpoint) DO UPDATE SET
+            message_watermark = db.execute(INBOUND_SEQUENCE.format(member="?1"), (user,)).fetchone()[0] or 0
+            db.execute("""INSERT INTO home_screen_push(endpoint,user_id,device_hash,token_hash,p256dh,auth,expires_at,watermark,message_watermark)
+                VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(endpoint) DO UPDATE SET
                 user_id=excluded.user_id,device_hash=excluded.device_hash,token_hash=excluded.token_hash,p256dh=excluded.p256dh,
-                auth=excluded.auth,expires_at=excluded.expires_at,watermark=excluded.watermark,next_attempt_at='',attempts=0""",
+                auth=excluded.auth,expires_at=excluded.expires_at,watermark=excluded.watermark,
+                message_watermark=excluded.message_watermark,next_attempt_at='',attempts=0""",
                 (endpoint, user, digest, session["tokenHash"], keys["p256dh"], keys["auth"],
-                 (now + DEVICE_AGE).isoformat(), watermark))
+                 (now + DEVICE_AGE).isoformat(), watermark, message_watermark))
         return device
 
     def unsubscribe(self, session, payload, device):
@@ -189,40 +215,47 @@ class HomeScreenPush:
 
     def deliver_pending(self):
         now = self._now()
+        inbound = INBOUND_SEQUENCE.format(member="p.user_id") + " AND m.seq>p.message_watermark"
         with closing(self.platform.connect()) as db:
-            rows = db.execute("""SELECT p.*,(
+            rows = db.execute(f"""SELECT p.*,(
                 SELECT MAX(n.notification_id) FROM member_notifications n
                 WHERE n.recipient_id=p.user_id AND n.notification_id>p.watermark
-                ) AS latest FROM home_screen_push p JOIN platform_users u ON u.user_id=p.user_id AND u.active=1
-                WHERE p.expires_at>? AND p.next_attempt_at<=? AND latest IS NOT NULL
+                ) AS latest, ({inbound}) AS latest_message
+                FROM home_screen_push p JOIN platform_users u ON u.user_id=p.user_id AND u.active=1
+                WHERE p.expires_at>? AND p.next_attempt_at<=? AND (latest IS NOT NULL OR latest_message IS NOT NULL)
                 ORDER BY p.next_attempt_at,p.endpoint LIMIT 8""", (now.isoformat(), now.isoformat())).fetchall()
         for row in rows:
             if self.stop_event.is_set():
                 return
             with closing(self.platform.connect()) as db:
                 db.execute("BEGIN")
-                current = db.execute("SELECT 1 FROM home_screen_push WHERE endpoint=? AND device_hash=? AND watermark=?",
-                                     (row["endpoint"], row["device_hash"], row["watermark"])).fetchone()
+                current = db.execute("SELECT 1 FROM home_screen_push" + DELIVERY_MATCH + " AND expires_at>?",
+                                     (*self._delivery_key(row), now.isoformat())).fetchone()
                 if not current:
                     continue
-                unread, latest_unread = self.notifications.push_counts(db, row["user_id"])
-            if latest_unread <= row["watermark"]:
-                self._delivered(row, row["latest"])
+                _, latest_unread = self.notifications.push_counts(db, row["user_id"])
+                _, latest_unread_message = DirectMessages.push_counts(db, row["user_id"])
+            notification_pending = latest_unread > row["watermark"]
+            message_pending = latest_unread_message > row["message_watermark"]
+            marks = (max(row["watermark"], row["latest"] or 0, latest_unread),
+                     max(row["message_watermark"], row["latest_message"] or 0, latest_unread_message))
+            if not notification_pending and not message_pending:
+                self._delivered(row, marks)
                 continue
             try:
-                code = self.sender(row, {"unreadCount":unread})
+                code = self.sender(row, {"kind":"messages" if message_pending else "notifications"})
             except (WebPushException, RequestException, OSError, ValueError) as error:
                 response = getattr(error, "response", None)
                 code = response.status_code if response is not None else 503
             if 200 <= code < 300:
-                self._delivered(row, max(row["latest"], latest_unread))
+                self._delivered(row, marks)
             elif code in (404, 410):
                 self._update(row, "DELETE FROM home_screen_push")
             elif row["attempts"] < 3:
                 wait = (now + timedelta(seconds=30 * 2 ** row["attempts"])).isoformat()
                 self._update(row, "UPDATE home_screen_push SET attempts=attempts+1,next_attempt_at=?", (wait,))
             else:
-                self._delivered(row, row["latest"])
+                self._delivered(row, marks)
                 LOG.warning("A Home Screen notification delivery could not be confirmed")
 
     @staticmethod
@@ -237,10 +270,13 @@ class HomeScreenPush:
                 ttl=DELIVERY_TTL, timeout=3, requests_session=session)
             return result.status_code
 
-    def _delivered(self, row, watermark):
-        self._update(row, "UPDATE home_screen_push SET watermark=?,next_attempt_at='',attempts=0", (watermark,))
+    def _delivered(self, row, marks):
+        self._update(row, "UPDATE home_screen_push SET watermark=?,message_watermark=?,next_attempt_at='',attempts=0", marks)
+
+    @staticmethod
+    def _delivery_key(row):
+        return tuple(row[key] for key in ("endpoint", "device_hash", "token_hash", "user_id", "watermark", "message_watermark"))
 
     def _update(self, row, sql, params=()):
         with self.platform.lock, closing(self.platform.connect()) as db, db:
-            db.execute(sql + " WHERE endpoint=? AND device_hash=? AND watermark=?",
-                       (*params, row["endpoint"], row["device_hash"], row["watermark"]))
+            db.execute(sql + DELIVERY_MATCH, (*params, *self._delivery_key(row)))

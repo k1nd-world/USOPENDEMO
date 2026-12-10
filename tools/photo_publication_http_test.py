@@ -1,16 +1,13 @@
 """Disposable HTTP photo persistence/binding checks on an ephemeral loopback port.
 
-Clean PNG/JPEG files are the existing bundled image assets. Near-limit variants
-add valid, non-visible PNG ancillary/JPEG comment padding. Approved/review/block
-media evidence is seeded directly into this test's fresh DB; the actual media
-scanner is not patched or declared accurate by this suite. Root/browser QA runs
-the real scanner separately. Moderation, commit, receipt binding and bootstrap
-requests use the unmodified HTTP application in every case.
+The image scanner uses deterministic outcomes for the metadata and binding
+checks. The independent hosted-media suite runs the actual OCR/classifier.
 """
 import base64
 import hashlib
 import http.client
 import importlib.util
+from io import BytesIO
 import json
 import os
 from pathlib import Path
@@ -19,9 +16,12 @@ import sys
 import tempfile
 import threading
 import unittest
+from unittest.mock import patch
 import urllib.error
 import urllib.request
 import zlib
+
+from PIL import Image, TiffImagePlugin
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from server_contract_test import Client, enforcement
@@ -91,7 +91,7 @@ class PhotoPublicationHTTPTest(unittest.TestCase):
         status, result = self.author.login("u_trusted", "6253")
         self.assertEqual(status, 200, result)
 
-    def seed_evidence(self, raw, outcome="clean"):
+    def seed_evidence(self, raw, outcome="clean", *, prepared=True):
         digest = hashlib.sha256(raw).hexdigest()
         self.server.EVIDENCE.record_media({
             "sha256":digest, "bytes":len(raw), "width":1, "height":1,
@@ -100,8 +100,29 @@ class PhotoPublicationHTTPTest(unittest.TestCase):
             "visualStatus":"active", "classifications":[{"label":"tennis court", "confidence":0.99}],
             "safetySignals":[] if outcome == "clean" else [{"outcome":outcome, "label":"synthetic safety hold"}],
             "serverOutcome":outcome, "serverReason":"Disposable integration fixture evidence",
-        })
+        }, metadata_prepared=prepared)
         return digest
+
+    def prepare(self, raw, mime):
+        request = urllib.request.Request(self.base + "/api/media/analyze", data=raw,
+            headers={"Content-Type":mime, "X-K1ND-CSRF":self.author.csrf})
+        scanned = []
+
+        def inspect(data):
+            scanned.append(data)
+            return {"ok":True, "engine":"deterministic scanner fixture", "text":"", "confidence":1,
+                    "observations":[], "visualOk":True, "classifications":[{"label":"tennis court", "confidence":.99}]}
+
+        with patch.object(self.server, "HOSTED_MEDIA_ENABLED", True), patch.object(self.server, "analyze_hosted_media", inspect):
+            with self.author.opener.open(request, timeout=20) as response:
+                self.assertEqual(response.headers["Cache-Control"], "no-store")
+                result = json.load(response)
+        prepared = base64.b64decode(result["preparedImage"].split(",", 1)[1], validate=True)
+        self.assertEqual(scanned, [prepared])
+        self.assertEqual(result["sourceSha256"], hashlib.sha256(raw).hexdigest())
+        self.assertEqual(result["sha256"], hashlib.sha256(prepared).hexdigest())
+        self.assertTrue(self.server.EVIDENCE.get_media(result["sha256"])["metadata_prepared"])
+        return prepared, result["sha256"]
 
     def check(self, digest):
         status, receipt = self.author.call("/api/moderation/enforce", enforcement(CAPTION, mediaSha256=digest))
@@ -123,7 +144,7 @@ class PhotoPublicationHTTPTest(unittest.TestCase):
                  ("limit JPEG", padded_jpeg(self.jpeg, MAX_PHOTO_BYTES), "image/jpeg"))
         for label, raw, mime in cases:
             with self.subTest(photo=label, bytes=len(raw)):
-                digest = self.seed_evidence(raw)
+                raw, digest = self.prepare(raw, mime)
                 receipt = self.check(digest)
                 self.assertEqual(receipt["outcome"], "clean")
                 payload = self.payload(receipt, raw, mime)
@@ -145,6 +166,66 @@ class PhotoPublicationHTTPTest(unittest.TestCase):
                     self.assertEqual(hashlib.sha256(published_bytes).hexdigest(), digest)
                 reopened = self.server.PlatformStore(ROOT, self.server.EVIDENCE).feed()
                 self.assertEqual(next(item for item in reopened["posts"] if item["id"] == post["id"])["imageUrl"], post["imageUrl"])
+
+    def test_gps_and_device_metadata_do_not_get_scanned_or_published(self):
+        with Image.new("RGB", (96, 60), "orange") as image, BytesIO() as encoded:
+            exif = Image.Exif()
+            exif[274] = 6
+            exif[271] = "Fictional camera"
+            exif[34853] = {1:"N", 2:tuple(TiffImagePlugin.IFDRational(value, 1) for value in (0, 1, 2)),
+                           3:"E", 4:tuple(TiffImagePlugin.IFDRational(value, 1) for value in (0, 3, 4))}
+            image.save(encoded, "JPEG", exif=exif, comment=b"private source comment")
+            original = encoded.getvalue()
+        with Image.open(BytesIO(original)) as source:
+            self.assertTrue(source.getexif().get_ifd(34853))
+        safe, digest = self.prepare(original, "image/jpeg")
+        self.assertNotEqual(original, safe)
+        with Image.open(BytesIO(safe)) as prepared:
+            self.assertEqual(prepared.size, (60, 96))
+            self.assertFalse(prepared.getexif())
+            self.assertNotIn("comment", prepared.info)
+        receipt = self.check(digest)
+        status, rejected = self.author.call("/api/publications/commit", self.payload(receipt, original, "image/jpeg"))
+        self.assertEqual(status, 400, rejected)
+        status, publication = self.author.call("/api/publications/commit", self.payload(receipt, safe, "image/jpeg"))
+        self.assertEqual(status, 201, publication)
+        _, guest = Client(self.base).call("/api/platform/bootstrap")
+        post = next(item for item in guest["posts"] if item["id"] == publication["content"]["id"])
+        self.assertEqual(base64.b64decode(post["imageUrl"].split(",", 1)[1]), safe)
+
+    def test_legacy_evidence_cannot_create_a_new_raw_attachment(self):
+        raw = self.jpeg + b"private legacy source data"
+        receipt = self.check(self.seed_evidence(raw, prepared=False))
+        status, rejected = self.author.call("/api/publications/commit", self.payload(receipt, raw, "image/jpeg"))
+        self.assertEqual((status, rejected["code"]), (400, "photo_attachment_invalid"))
+        self.assertIn("private metadata", rejected["error"])
+        receipt = self.check(self.seed_evidence(raw, "review", prepared=False))
+        payload = self.payload(receipt, raw, "image/jpeg")
+        payload["metadata"].pop("moderationStatus")
+        status, rejected = self.author.call("/api/submissions", payload)
+        self.assertEqual(status, 400, rejected)
+        self.assertIn("private metadata", rejected["error"])
+
+    def test_animated_media_keeps_frames_and_drops_private_file_details(self):
+        for container, mime, metadata in (
+            ("GIF", "image/gif", {"comment":b"private source comment"}),
+            ("WEBP", "image/webp", {"xmp":b"<xmp>private source comment</xmp>"}),
+        ):
+            with self.subTest(format=container), Image.new("RGBA", (50, 35), "red") as first, \
+                    Image.new("RGBA", (50, 35), "blue") as second, BytesIO() as encoded:
+                first.save(encoded, container, save_all=True, append_images=[second], loop=2,
+                           duration=[100, 230], **metadata)
+                safe, _ = self.prepare(encoded.getvalue(), mime)
+                self.assertNotIn(b"private source comment", safe)
+                with Image.open(BytesIO(safe)) as prepared:
+                    self.assertEqual(prepared.n_frames, 2)
+                    self.assertEqual(prepared.info["loop"], 2)
+                    sizes = []
+                    for frame in range(2):
+                        prepared.seek(frame)
+                        prepared.load()
+                        sizes.append(prepared.info["duration"])
+                    self.assertEqual(sizes, [100, 230])
 
     def test_swapped_omitted_or_mislabeled_bytes_fail_before_publication_and_can_retry(self):
         receipt = self.check(self.seed_evidence(self.png))
@@ -214,6 +295,16 @@ class PhotoPublicationHTTPTest(unittest.TestCase):
             self.assertEqual(response.status, 413, json.loads(response.read()))
         finally:
             connection.close()
+
+    def test_animated_png_has_an_actionable_format_error(self):
+        with Image.new("RGBA", (24, 24), "red") as first, Image.new("RGBA", (24, 24), "blue") as second, BytesIO() as encoded:
+            first.save(encoded, "PNG", save_all=True, append_images=[second], duration=[100, 230])
+            request = urllib.request.Request(self.base + "/api/media/analyze", data=encoded.getvalue(),
+                headers={"Content-Type":"image/png", "X-K1ND-CSRF":self.author.csrf})
+            with self.assertRaises(urllib.error.HTTPError) as rejected:
+                self.author.opener.open(request, timeout=10)
+        self.assertEqual(rejected.exception.status, 400)
+        self.assertIn("Animated PNG photos aren’t supported", json.loads(rejected.exception.read())["error"])
 
 
 if __name__ == "__main__":

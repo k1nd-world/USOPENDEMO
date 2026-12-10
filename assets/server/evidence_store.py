@@ -62,6 +62,7 @@ class EvidenceStore:
                     classifications_json TEXT NOT NULL, safety_signals_json TEXT NOT NULL,
                     server_outcome TEXT NOT NULL, server_reason TEXT NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS post_media_privacy (sha256 TEXT PRIMARY KEY);
                 CREATE TABLE IF NOT EXISTS appeals (
                     appeal_id TEXT PRIMARY KEY, receipt_id TEXT, local_event_id TEXT, user_id TEXT NOT NULL,
                     statement TEXT NOT NULL, status TEXT NOT NULL, created_at TEXT NOT NULL,
@@ -89,7 +90,7 @@ class EvidenceStore:
         canonical = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
         return hmac.new(self.secret, canonical, hashlib.sha256).hexdigest()
 
-    def record_media(self, evidence):
+    def record_media(self, evidence, *, metadata_prepared=False):
         with self.lock, self.connect() as db:
             db.execute("""INSERT OR REPLACE INTO media_evidence
                 (sha256,created_at,bytes,width,height,ocr_text_hash,ocr_confidence,ocr_status,visual_provider,visual_status,classifications_json,safety_signals_json,server_outcome,server_reason)
@@ -99,13 +100,18 @@ class EvidenceStore:
                 evidence["visualProvider"], evidence["visualStatus"], json.dumps(evidence.get("classifications", []), ensure_ascii=False),
                 json.dumps(evidence.get("safetySignals", []), ensure_ascii=False), evidence["serverOutcome"], evidence["serverReason"],
             ))
+            if metadata_prepared:
+                db.execute("INSERT OR IGNORE INTO post_media_privacy (sha256) VALUES (?)", (evidence["sha256"],))
 
-    def get_media(self, sha256):
+    def get_media(self, sha256, *, db=None):
         if not sha256:
             return None
-        with self.lock, self.connect() as db:
-            row = db.execute("SELECT * FROM media_evidence WHERE sha256=?", (sha256,)).fetchone()
-            return dict(row) if row else None
+        if db is None:
+            with self.lock, self.connect() as connection:
+                return self.get_media(sha256, db=connection)
+        row = db.execute("""SELECT m.*, EXISTS(SELECT 1 FROM post_media_privacy p WHERE p.sha256=m.sha256)
+            AS metadata_prepared FROM media_evidence m WHERE m.sha256=?""", (sha256,)).fetchone()
+        return dict(row) if row else None
 
     def get_decision(self, receipt_id):
         with self.lock, self.connect() as db:

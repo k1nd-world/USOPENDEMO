@@ -63,10 +63,10 @@ class ScheduledPosts:
                 "publishAt": row["due_at"], "updatedAt": row["updated_at"], "postId": row["post_id"],
                 "failure": row["failure"]}
 
-    def _publish(self, db, user, payload):
+    def _publish(self, db, user, payload, *, allow_legacy_media=False):
         ledger = self.evidence.record_publication(payload, db=db)
         post = self.platform.create_publication(ledger["publicationId"], payload["receiptId"], user, "post",
-                                                payload["text"], payload["metadata"], db=db)
+                                                payload["text"], payload["metadata"], db=db, allow_legacy_media=allow_legacy_media)
         return ledger, post
 
     def commit_now(self, user, payload):
@@ -90,6 +90,7 @@ class ScheduledPosts:
         digest = hashlib.sha256(json.dumps([payload["text"], immutable], sort_keys=True, ensure_ascii=False).encode()).hexdigest()
         saved_payload = {field: payload[field] for field in ("userId", "contentType", "receiptId", "signature", "text")}
         saved_payload["metadata"] = {**immutable, "moderationStatus": "rewritten" if metadata.get("moderationStatus") == "rewritten" else "clean"}
+        saved_payload["preparedMediaRequired"] = True
         with self.platform.lock, closing(self.platform.connect()) as db, db:
             db.execute("BEGIN IMMEDIATE")
             actor = self._actor(db, user["id"], personal=True)
@@ -190,7 +191,8 @@ class ScheduledPosts:
                 payload = json.loads(row["payload_json"])
                 user = self._actor(db, row["user_id"], personal=True)
                 self.check_current_rules(payload["text"], payload["metadata"].get("imageAlt") or "")
-                _, post = self._publish(db, user, payload)
+                # Older rows have already accepted their original signed attachment.
+                _, post = self._publish(db, user, payload, allow_legacy_media=payload.get("preparedMediaRequired") is not True)
             except (ValueError, PermissionError):
                 db.execute("ROLLBACK TO scheduled_publish")
                 db.execute("""UPDATE scheduled_posts SET status='failed',payload_json=NULL,updated_at=?,

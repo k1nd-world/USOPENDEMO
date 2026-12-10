@@ -1,4 +1,5 @@
 import { getServerSession, serverRequest } from "../serverPlatform.js?v=4.24.1.brand1";
+import { applyHomeScreenCount, observeBadgeAccount } from "./homeScreenBadge.js";
 
 const INTERVAL_MS = 30_000;
 let current;
@@ -15,7 +16,10 @@ function paint() {
 
 export async function refreshMessageBadge(force = false) {
   const session = getServerSession();
-  if (current?.session !== session) current = {session, unread:0, requestedAt:0, request:null};
+  if (current?.session !== session) {
+    observeBadgeAccount(session);
+    current = {session, unread:0, requestedAt:0, request:null};
+  }
   const state = current;
   paint();
   if (!session.authenticated || !session.user?.personalProfile || document.hidden ||
@@ -33,6 +37,7 @@ export async function refreshMessageBadge(force = false) {
         Number.isSafeInteger(unread) && unread >= 0) {
       state.unread = unread;
       paint();
+      applyHomeScreenCount(session, "messages", unread);
     }
   } catch { /* The inbox remains usable if a badge refresh is interrupted. */ }
   finally {

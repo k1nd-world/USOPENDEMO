@@ -1,5 +1,4 @@
 """Private, receipt-bound content review with atomic moderator publication."""
-import base64
 import hashlib
 import hmac
 import json
@@ -9,16 +8,10 @@ import uuid
 
 from evidence_store import now_iso
 from member_notifications import record_publication_notifications, record_decision_notification
-from post_attachment import PhotoDescriptionError
+from post_attachment import PhotoDescriptionError, validate_post_attachment
 from public_emoji import validate_public_emoji
 
 
-PHOTOS = {
-    "action": "/assets/images/player-action.jpg",
-    "stadium": "/assets/images/stadium.jpg",
-    "clay": "/assets/images/clay-lines.jpg",
-    "ball": "/assets/images/tennis-ball.jpg",
-}
 SPORTS = {"tennis", "football", "rugby", "cricket", "motorsport", "athletics", "basketball"}
 CONVERSATION_ID = re.compile(r"[A-Za-z0-9_.-]{1,160}")
 TABLES = {"post": ("post_submissions", "platform_posts"), "comment": ("comment_submissions", "platform_comments")}
@@ -84,39 +77,19 @@ class SubmissionStore:
                          metadata=json.loads(row["metadata_json"])) for row in db.execute(
                 f"SELECT * FROM ({SUBMISSIONS}) WHERE status='pending' ORDER BY created_at,submission_id")]
 
-    def _post_metadata(self, value, receipt, db, classify):
+    def _post_metadata(self, value, receipt, db, classify, *, allow_legacy_media=False):
         if not isinstance(value, dict) or set(value) - {"sport", "imageUrl", "imageAlt", "photoKey"}:
             raise ValueError("Only post attachment and sport details can accompany a submission.")
         sport = value.get("sport") or "tennis"
         if not isinstance(sport, str) or sport not in SPORTS:
             raise ValueError("Choose a supported sport.")
-        photo = value.get("photoKey") or None
-        image = value.get("imageUrl") or None
-        if (photo is not None and not isinstance(photo, str)) or (image is not None and not isinstance(image, str)):
-            raise ValueError("The image attachment must be a supported image address.")
         alt = str(value.get("imageAlt") or "")[:300]
-        if photo:
-            if photo not in PHOTOS or receipt["media_sha256"] or image != PHOTOS[photo]:
-                raise ValueError("The sample photo does not match the submitted attachment.")
-        elif image:
-            match = re.fullmatch(r"data:image/(png|jpeg|webp|gif);base64,([A-Za-z0-9+/=]+)", image)
-            if not match or not receipt["media_sha256"]:
-                raise ValueError("The uploaded attachment needs its own server safety receipt.")
-            try:
-                raw = base64.b64decode(match.group(2), validate=True)
-            except ValueError:
-                raise ValueError("The uploaded attachment could not be read.") from None
-            if len(raw) > 1.5 * 1024 * 1024 or not hmac.compare_digest(hashlib.sha256(raw).hexdigest(), receipt["media_sha256"]):
-                raise ValueError("The uploaded attachment does not match the moderated image.")
-            media = db.execute("SELECT server_outcome FROM media_evidence WHERE sha256=?", (receipt["media_sha256"],)).fetchone()
-            if not media or media["server_outcome"] == "block":
-                raise ValueError("This attachment cannot be sent for review.")
-        elif receipt["media_sha256"]:
-            raise ValueError("Keep the moderated attachment with this submission.")
+        attachment = validate_post_attachment({**value, "imageAlt": alt}, receipt,
+            lambda digest: self.evidence.get_media(digest, db=db), allow_review=True,
+            allow_legacy_media=allow_legacy_media)
         if alt and classify(alt)["outcome"] != "clean":
             raise PhotoDescriptionError("Review the wording in the photo description and try again.")
-        return {"sport": sport, "photoKey": photo, "imageUrl": image,
-                "imageAlt": alt or ("Uploaded image" if image else None)}
+        return {"sport": sport, **attachment}
 
     @staticmethod
     def _comment_metadata(value):
@@ -155,7 +128,8 @@ class SubmissionStore:
             if content_type == "post" and existing is None and not allow_post_review:
                 raise OwnerPostRevisionRequired("Your posts go live when they pass the automated checks. Edit the post or try the check again.")
             if content_type == "post":
-                metadata = self._post_metadata(payload.get("metadata") or {}, receipt, db, classify)
+                metadata = self._post_metadata(payload.get("metadata") or {}, receipt, db, classify,
+                                               allow_legacy_media=existing is not None)
             else:
                 if receipt["media_sha256"]:
                     raise ValueError("Only text can be sent for comment review.")
@@ -235,7 +209,8 @@ class SubmissionStore:
                     content = self.platform.publish_reviewed_comment(db, publication_id, author, row["original_text"], metadata, evidence, created)
                     content_id = content["id"]
                 else:
-                    metadata = self._post_metadata(metadata, receipt, db, classify)
+                    # An existing review keeps the original signed image bytes.
+                    metadata = self._post_metadata(metadata, receipt, db, classify, allow_legacy_media=True)
                     content_id = "p_" + uuid.uuid4().hex
                     db.execute("""INSERT INTO platform_posts
                         (content_id,publication_id,author_id,content,sport,image_url,image_alt,photo_key,moderation_status,moderation_json,created_at)

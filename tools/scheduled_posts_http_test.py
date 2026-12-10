@@ -1,5 +1,9 @@
 """Schedule, revise and publish through real local HTTP with fictional members."""
+import base64
 from datetime import datetime, timedelta, timezone
+import hashlib
+import json
+from pathlib import Path
 import secrets
 import unittest
 
@@ -10,9 +14,9 @@ class ScheduledPostsHTTPTest(unittest.TestCase):
     setUp = Fixture.setUp
     personal = Fixture.personal
 
-    def publication(self, client, text, metadata=None):
+    def publication(self, client, text, metadata=None, media_sha=None):
         status, receipt = client.call("/api/moderation/enforce", {
-            "contentType": "post", "text": text, "clientDecision": {"outcome": "clean"},
+            "contentType": "post", "text": text, "clientDecision": {"outcome": "clean"}, "mediaSha256":media_sha,
         })
         self.assertEqual(status, 200, receipt)
         self.assertEqual(receipt["outcome"], "clean", receipt)
@@ -64,6 +68,60 @@ class ScheduledPostsHTTPTest(unittest.TestCase):
         ending = self.member.call("/api/posts/scheduled")[1]["posts"][0]
         self.assertEqual((ending["status"], ending["postId"]), ("published", matches[0]["id"]))
         self.assertEqual(self.member.call("/api/posts/scheduled", {"id":receipt["id"], "action":"cancel"})[0], 400)
+
+    def test_scheduled_upload_keeps_only_the_prepared_attachment(self):
+        store = self.set_clock()
+        text = "Fictional prepared photo scheduled for the practice court."
+        source = (Path(__file__).resolve().parents[1] / "assets/images/tennis-ball.jpg").read_bytes()
+        original = source + b"fictional private camera metadata"
+        prepared, kind = self.app["prepare_post_photo"](original, "image/jpeg")
+        digest = hashlib.sha256(prepared).hexdigest()
+        self.app["EVIDENCE"].record_media({
+            "sha256":digest, "bytes":len(prepared), "ocrTextHash":"fixture", "ocrStatus":"active",
+            "visualProvider":"fictional scanner", "visualStatus":"active", "serverOutcome":"clean", "serverReason":"fixture",
+        }, metadata_prepared=True)
+        def image_url(data):
+            return f"data:{kind};base64,{base64.b64encode(data).decode()}"
+        metadata = {"sport":"tennis", "imageUrl":image_url(prepared)}
+        payload = self.publication(self.member, text, metadata, digest)
+        invalid = {**payload, "metadata":{**metadata, "imageUrl":image_url(original)}}
+        status, _ = self.member.call("/api/publications/commit", {**invalid,
+            "schedule":{"at":(self.now + timedelta(minutes=30)).isoformat(),"requestId":secrets.token_hex(16)}})
+        self.assertEqual(status, 400)
+        scheduled = self.new_schedule(payload)
+        self.assertFalse(any(row["content"] == text for row in self.feed()))
+        self.now += timedelta(minutes=31)
+        store.publish_due()
+        final = self.member.call("/api/posts/scheduled")[1]["posts"][0]
+        self.assertEqual((final["id"], final["status"]), (scheduled["id"], "published"))
+        public = next(row for row in self.feed() if row["id"] == final["postId"])
+        self.assertEqual(public["imageUrl"], image_url(prepared))
+
+    def test_pre_cutover_schedule_can_release_its_exact_existing_image(self):
+        store = self.set_clock()
+        text = "Fictional schedule accepted by the earlier release."
+        raw = (Path(__file__).resolve().parents[1] / "assets/images/tennis-ball.jpg").read_bytes()
+        digest = hashlib.sha256(raw).hexdigest()
+        self.app["EVIDENCE"].record_media({
+            "sha256":digest, "bytes":len(raw), "ocrTextHash":"fixture", "ocrStatus":"active",
+            "visualProvider":"fictional scanner", "visualStatus":"active", "serverOutcome":"clean", "serverReason":"fixture",
+        })
+        image = "data:image/jpeg;base64," + base64.b64encode(raw).decode()
+        payload = self.publication(self.member, text, {"sport":"tennis", "imageUrl":image}, digest)
+        due = {"at":(self.now + timedelta(minutes=30)).isoformat(),"requestId":secrets.token_hex(16)}
+        status, _ = self.member.call("/api/publications/commit", {**payload, "schedule":due})
+        self.assertEqual(status, 400)
+        owner = self.app["PLATFORM"].get_user("member_fictionalmember")
+        legacy = store.schedule(owner, {**payload, "userId":owner["id"], "schedule":due})
+        with self.app["PLATFORM"].connect() as db:
+            saved = db.execute("SELECT payload_json FROM scheduled_posts WHERE schedule_id=?", (legacy["id"],)).fetchone()
+            value = json.loads(saved["payload_json"])
+            del value["preparedMediaRequired"]
+            db.execute("UPDATE scheduled_posts SET payload_json=? WHERE schedule_id=?", (json.dumps(value), legacy["id"]))
+        self.now += timedelta(minutes=31)
+        store.publish_due()
+        published = next(post for post in self.feed() if post["content"] == text)
+        self.assertEqual(published["imageUrl"], image)
 
     def test_reschedule_cancel_and_lost_publishing_access_leave_private_items(self):
         store = self.set_clock()

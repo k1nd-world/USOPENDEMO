@@ -19,6 +19,12 @@ TONE_RULES = {"server-core-directed-profanity", "server-core-personal-degradatio
 MAX_INBOX = 100
 MESSAGE_PAGE_SIZE = 100
 
+# The candidate sequence includes unseen removals so the device can advance
+# past withdrawn or blocked activity without alerting later on the same row.
+INBOUND_SEQUENCE = """SELECT MAX(m.seq) FROM dm_conversations c
+    JOIN dm_messages m ON m.conversation_id=c.id
+    WHERE (c.member_low={member} OR c.member_high={member}) AND m.sender<>{member}"""
+
 
 class MessageUnavailable(ValueError):
     pass
@@ -75,6 +81,16 @@ class DirectMessages:
             if "accepted_at" not in {col[1] for col in db.execute("PRAGMA table_info(dm_conversations)")}:
                 db.execute("ALTER TABLE dm_conversations ADD COLUMN accepted_at TEXT")
                 db.execute("UPDATE dm_conversations SET accepted_at=updated_at WHERE status='open'")
+            suppress_blocked_inbox = """INSERT INTO dm_read_through(conversation_id,member,past_seq)
+                SELECT c.id, CASE WHEN m.sender=c.member_low THEN c.member_high ELSE c.member_low END, MAX(m.seq)
+                FROM dm_conversations c JOIN dm_messages m ON m.conversation_id=c.id
+                WHERE {pairs} GROUP BY c.id,m.sender
+                ON CONFLICT(conversation_id,member) DO UPDATE SET past_seq=max(past_seq,excluded.past_seq)"""
+            if not db.execute("SELECT 1 FROM sqlite_master WHERE type='trigger' AND name='suppress_blocked_dm_unread'").fetchone():
+                db.execute(suppress_blocked_inbox.format(pairs="""EXISTS (
+                    SELECT 1 FROM profile_block_pairs b WHERE b.viewer=c.member_low AND b.target=c.member_high)"""))
+                on_block = suppress_blocked_inbox.format(pairs="c.member_low=min(NEW.actor,NEW.target) AND c.member_high=max(NEW.actor,NEW.target)")
+                db.execute(f"CREATE TRIGGER suppress_blocked_dm_unread AFTER INSERT ON profile_blocks BEGIN {on_block}; END")
 
     @staticmethod
     def _personal(db, user):
@@ -190,7 +206,11 @@ class DirectMessages:
         with closing(self.platform.connect()) as db, db:
             db.execute("BEGIN")
             member = self._personal(db, user)
-            return db.execute("""SELECT COUNT(*)
+            return self.push_counts(db, member)[0]
+
+    @staticmethod
+    def push_counts(db, member):
+        return db.execute("""SELECT COUNT(*), COALESCE(MAX(m.seq),0)
                 FROM dm_conversations c
                 JOIN dm_messages m ON m.conversation_id=c.id AND m.visibility='visible'
                 JOIN platform_users peer ON peer.user_id=m.sender AND peer.active=1
@@ -201,7 +221,7 @@ class DirectMessages:
                                        WHERE r.conversation_id=c.id AND r.member=?),0)
                     AND NOT EXISTS (SELECT 1 FROM profile_block_pairs b WHERE b.viewer=? AND b.target=peer.user_id)
                     AND NOT EXISTS (SELECT 1 FROM dm_reports r WHERE r.message_id=m.id AND r.reporter=?)
-            """, (member, member, member, member, member, member)).fetchone()[0]
+            """, (member, member, member, member, member, member)).fetchone()
 
     @staticmethod
     def _handle(value):

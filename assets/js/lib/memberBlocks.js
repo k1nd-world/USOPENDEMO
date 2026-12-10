@@ -31,6 +31,7 @@ export async function saveProfileBlock(targetId, active) {
   if (refreshed) hydrateServerPlatform(payload);
   else commitSocialSnapshot(social, actor);
   if (inbox.status === "fulfilled") applyNotificationCount(auth, inbox.value.unread);
+  window.dispatchEvent?.(new Event("k1nd:messages-activity"));
   return { refreshed };
 }
 

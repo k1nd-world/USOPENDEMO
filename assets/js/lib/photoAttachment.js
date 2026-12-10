@@ -11,6 +11,11 @@ export function validatePhotoFile(file) {
   if (!Number.isInteger(file.size) || file.size <= 0 || file.size > MAX_PHOTO_BYTES) throw new PhotoAttachmentError("Choose an image up to 1.5 MB.");
 }
 
+async function photoHash(bytes) {
+  const digest = globalThis.crypto?.subtle ? await globalThis.crypto.subtle.digest("SHA-256", bytes) : null;
+  return digest ? Array.from(new Uint8Array(digest), value => value.toString(16).padStart(2, "0")).join("") : null;
+}
+
 export async function prepareUploadedPhoto(upload) {
   const file = upload?.file;
   validatePhotoFile(file);
@@ -29,8 +34,7 @@ export async function prepareUploadedPhoto(upload) {
   }
   // The server remains authoritative. Where Web Crypto is available, also
   // detect mismatched inspection responses before asking for publication.
-  const digest = globalThis.crypto?.subtle ? await globalThis.crypto.subtle.digest("SHA-256", bytes) : null;
-  const sha256 = digest ? [...new Uint8Array(digest)].map(value => value.toString(16).padStart(2, "0")).join("") : null;
+  const sha256 = await photoHash(bytes);
   return Object.freeze({file, imageUrl, sha256, bytes:bytes.length, type:file.type});
 }
 
@@ -47,4 +51,24 @@ export function bindPhotoEvidence(photo, analysis) {
     reason:"The image check did not return a verifiable result. The photo has not been cleared for publication.",
   };
   return analysis;
+}
+
+export async function bindPublicationPhoto(photo, analysis) {
+  const { preparedImage, sourceSha256, ...evidence } = analysis || {};
+  if (!preparedImage || !evidence.sha256 || !evidence.media) {
+    throw new PhotoAttachmentError("We couldn’t prepare this photo for publication. Your draft is still here. Try the photo check again.");
+  }
+  const match = /^data:(image\/(?:png|jpeg|webp|gif));base64,([A-Za-z0-9+/=]+)$/u.exec(preparedImage);
+  if (!/^[a-f0-9]{64}$/u.test(sourceSha256) || (photo.sha256 && photo.sha256 !== sourceSha256)
+      || !match || match[1] !== photo.type || match[2].length > Math.ceil(MAX_PHOTO_BYTES / 3) * 4) {
+    throw new PhotoAttachmentError("The prepared photo did not match your upload. Choose the photo again.");
+  }
+  let bytes;
+  try { bytes = Uint8Array.from(atob(match[2]), character => character.charCodeAt(0)); }
+  catch (_) { throw new PhotoAttachmentError("We couldn’t read the prepared photo. Try the photo check again."); }
+  if (!bytes.length || bytes.length > MAX_PHOTO_BYTES) throw new PhotoAttachmentError("Choose an image up to 1.5 MB.");
+  return {
+    imageUrl: preparedImage,
+    analysis: bindPhotoEvidence({type:match[1], bytes:bytes.length, sha256:await photoHash(bytes)}, evidence),
+  };
 }

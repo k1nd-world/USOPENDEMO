@@ -9,7 +9,7 @@ import { navigate, current } from "../lib/router.js";
 import { createPostDraftRevision, savePostDraft, loadPostDraft, clearPostDraft } from "../lib/postDraftStore.js";
 import { DEMO_PHOTOS, PHOTO_KEYS, PHOTO_LABELS, PHOTO_ALTS, analysePhoto } from "../lib/photos.js";
 import { analyseUploadedMedia } from "../mediaIntelligence.js?v=4.24.1.brand1";
-import { prepareUploadedPhoto, bindPhotoEvidence, PhotoAttachmentError } from "../lib/photoAttachment.js";
+import { prepareUploadedPhoto, bindPublicationPhoto, PhotoAttachmentError } from "../lib/photoAttachment.js";
 import { POST_PHOTO_ACCEPT, resizeSelectedPhoto } from "../lib/photoResize.js";
 import { attachMentionSuggestions } from "../lib/mentions.js";
 import { PERSONAL_PILOT_ACCESS, personalPilotHref } from "../lib/personalParticipation.js";
@@ -575,8 +575,9 @@ function attachComposer(root, user) {
       const file = selectedUpload ? restoreUploadFile(selectedUpload) : null;
       const preparedPhoto = file ? await prepareUploadedPhoto({...selectedUpload, file}) : null;
       if (!sameOwner()) return;
-      const imageAnalysis = preparedPhoto ? bindPhotoEvidence(preparedPhoto, await analyseUploadedMedia(preparedPhoto.file, caption)) : analysePhoto(selectedPhoto, caption);
-      const publicationImage = preparedPhoto?.imageUrl || (selectedPhoto ? DEMO_PHOTOS[selectedPhoto] : undefined);
+      const upload = preparedPhoto ? await bindPublicationPhoto(preparedPhoto, await analyseUploadedMedia(preparedPhoto.file, caption)) : null;
+      const imageAnalysis = upload?.analysis || analysePhoto(selectedPhoto, caption);
+      const publicationImage = upload?.imageUrl || (selectedPhoto ? DEMO_PHOTOS[selectedPhoto] : undefined);
       const publicationAlt = publicationImage
         ? selectedDescription || (selectedPhoto ? PHOTO_ALTS[selectedPhoto] : "Photo attached to this post") : undefined;
       if (!sameOwner()) return;

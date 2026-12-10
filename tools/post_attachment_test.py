@@ -15,7 +15,7 @@ class PostAttachmentTest(unittest.TestCase):
     def attachment(self, raw=PNG, mime="image/png", outcome="clean"):
         digest = hashlib.sha256(raw).hexdigest()
         metadata = {"imageUrl": "data:" + mime + ";base64," + base64.b64encode(raw).decode(), "imageAlt": "Fictional photo"}
-        return metadata, {"media_sha256": digest}, lambda _: {"bytes": len(raw), "server_outcome": outcome}
+        return metadata, {"media_sha256": digest}, lambda _: {"bytes": len(raw), "server_outcome": outcome, "metadata_prepared": True}
 
     def test_clean_exact_image_is_preserved_for_the_server_post(self):
         metadata, receipt, lookup = self.attachment()
@@ -41,6 +41,14 @@ class PostAttachmentTest(unittest.TestCase):
         blocked = lambda _: {"bytes": len(PNG), "server_outcome": "block"}
         with self.assertRaises(ValueError):
             validate_post_attachment(metadata, receipt, blocked, allow_review=True)
+
+    def test_preparation_proof_is_required_for_new_attachments(self):
+        metadata, receipt, _ = self.attachment()
+        legacy = lambda _: {"bytes": len(PNG), "server_outcome": "clean"}
+        with self.assertRaisesRegex(ValueError, "private metadata"):
+            validate_post_attachment(metadata, receipt, legacy)
+        self.assertEqual(validate_post_attachment(metadata, receipt, legacy, allow_legacy_media=True)["imageUrl"],
+                         metadata["imageUrl"])
 
     def test_sample_urls_are_canonical_and_mime_cannot_lie_about_bytes(self):
         self.assertEqual(validate_post_attachment({"photoKey":"ball", "imageUrl":"/assets/images/tennis-ball.jpg"}, {}, lambda _:None)["photoKey"], "ball")

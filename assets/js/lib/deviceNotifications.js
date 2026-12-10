@@ -61,7 +61,7 @@ export function mountDeviceNotifications(section, session) {
     }
     if (Notification.permission === "denied") return paint("Notifications are blocked here. Allow them in your browser or system settings, then reopen this page.");
     if (!publicKey || !registration) return paint(message || "Device notifications are unavailable right now.");
-    paint(message || "Get an alert when you have unread activity. Details stay inside K1ND.WORLD.", "enable", "Turn on device notifications");
+    paint(message || "Get alerts for new messages and activity. Details stay inside K1ND.WORLD.", "enable", "Turn on device notifications");
   }
 
   async function load() {

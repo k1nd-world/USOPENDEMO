@@ -43,7 +43,7 @@ def validate_image_bytes(data, declared_type):
     return detected
 
 
-def validate_post_attachment(metadata, receipt, media_lookup, *, allow_review=False):
+def validate_post_attachment(metadata, receipt, media_lookup, *, allow_review=False, allow_legacy_media=False):
     """Return normalized attachment fields; reject substitutions and omissions.
 
     `media_lookup(sha256)` returns its recorded evidence row (dict/sqlite Row).
@@ -83,6 +83,8 @@ def validate_post_attachment(metadata, receipt, media_lookup, *, allow_review=Fa
             raise ValueError("This photo has not been cleared for publication." if not allow_review else "This photo cannot be sent for review.")
         if _get(media, "bytes") != len(raw):
             raise ValueError("The photo does not match its recorded safety evidence.")
+        if not allow_legacy_media and not _get(media, "metadata_prepared"):
+            raise ValueError("Check this photo again so we can remove its private metadata before publishing.")
     elif digest:
         raise ValueError("Keep the inspected photo attached to this post, or check the post again without it.")
     return {"photoKey": photo, "imageUrl": image, "imageAlt": alt or ("Uploaded image" if image else None)}
