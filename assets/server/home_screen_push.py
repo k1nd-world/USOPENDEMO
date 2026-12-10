@@ -10,6 +10,7 @@ import os
 import re
 import secrets
 from threading import Event, Thread
+from time import monotonic
 from urllib.parse import urlsplit
 
 from direct_messages import DirectMessages, INBOUND_SEQUENCE
@@ -26,6 +27,10 @@ except ImportError:
 
 
 DEVICE_AGE = timedelta(days=90)
+DELIVERY_POLL_SECONDS = 7
+EXPIRY_BATCH = 100
+EXPIRY_INTERVAL_SECONDS = 15 * 60
+EXPIRY_RETRY_SECONDS = 60
 DELIVERY_TTL = 90
 PUSH_HOST = re.compile(r"(?:[a-z0-9-]+\.)+push\.apple\.com")
 PROVIDERS = {"web.push.apple.com", "fcm.googleapis.com", "updates.push.services.mozilla.com"}
@@ -89,6 +94,7 @@ class HomeScreenPush:
                 );
                 CREATE INDEX IF NOT EXISTS home_screen_push_user ON home_screen_push(user_id);
                 CREATE INDEX IF NOT EXISTS home_screen_push_session ON home_screen_push(token_hash);
+                CREATE INDEX IF NOT EXISTS home_screen_push_expiry ON home_screen_push(expires_at, endpoint);
                 CREATE TRIGGER IF NOT EXISTS detach_revoked_home_screen AFTER UPDATE OF revoked_at ON auth_sessions
                 WHEN NEW.revoked_at IS NOT NULL
                 BEGIN DELETE FROM home_screen_push WHERE token_hash=NEW.token_hash; END;
@@ -152,17 +158,20 @@ class HomeScreenPush:
         device = device if _device_hash(device) else secrets.token_urlsafe(32)
         digest = _device_hash(device)
         now = self._now()
+        cutoff = now.isoformat()
         with self.platform.lock, closing(self.platform.connect()) as db, db:
+            db.execute("PRAGMA secure_delete=ON")
             db.execute("BEGIN IMMEDIATE")
             if not db.execute("SELECT 1 FROM auth_sessions WHERE token_hash=? AND user_id=? AND revoked_at IS NULL AND expires_at>?",
-                              (session["tokenHash"], user, now.isoformat())).fetchone():
+                              (session["tokenHash"], user, cutoff)).fetchone():
                 raise PermissionError("Sign in again before changing notifications.")
-            db.execute("DELETE FROM home_screen_push WHERE expires_at<=?", (now.isoformat(),))
+            db.execute("DELETE FROM home_screen_push WHERE endpoint=? AND expires_at<=?", (endpoint, cutoff))
             existing = db.execute("SELECT * FROM home_screen_push WHERE endpoint=?", (endpoint,)).fetchone()
             if existing and existing["device_hash"] != digest and not hmac.compare_digest(existing["auth"], keys["auth"]):
                 raise PermissionError("Start a new notification subscription on this device.")
             db.execute("DELETE FROM home_screen_push WHERE device_hash=? AND endpoint<>?", (digest, endpoint))
-            count = db.execute("SELECT COUNT(*) FROM home_screen_push WHERE user_id=? AND endpoint<>?", (user, endpoint)).fetchone()[0]
+            count = db.execute("""SELECT COUNT(*) FROM home_screen_push WHERE user_id=?
+                AND endpoint<>? AND expires_at>?""", (user, endpoint, cutoff)).fetchone()[0]
             if count >= 8:
                 raise ValueError("Turn off notifications on an unused device before adding another.")
             watermark = db.execute("SELECT COALESCE(MAX(notification_id),0) FROM member_notifications WHERE recipient_id=?",
@@ -195,7 +204,7 @@ class HomeScreenPush:
                 AND expires_at>?""", (token_hash, (self._now() + DEVICE_AGE).isoformat(), digest, user, self._now().isoformat()))
 
     def start(self):
-        if self.public_key and not self.worker:
+        if not self.worker:
             self.stop_event.clear()
             self.worker = Thread(target=self._run, name="home-screen-push", daemon=True)
             self.worker.start()
@@ -207,11 +216,33 @@ class HomeScreenPush:
             self.worker = None
 
     def _run(self):
-        while not self.stop_event.wait(7):
-            try:
-                self.deliver_pending()
-            except Exception:
-                LOG.error("Could not poll Home Screen notifications")
+        next_expiry = monotonic()
+        while not self.stop_event.is_set():
+            tick = monotonic()
+            if tick >= next_expiry:
+                try:
+                    expired = self.expire_registrations()
+                    next_expiry = tick + (DELIVERY_POLL_SECONDS if expired == EXPIRY_BATCH else EXPIRY_INTERVAL_SECONDS)
+                except Exception:
+                    next_expiry = tick + EXPIRY_RETRY_SECONDS
+                    LOG.warning("Could not clear expired Home Screen registrations")
+            delay = DELIVERY_POLL_SECONDS if self.public_key else max(0, next_expiry - monotonic())
+            if self.stop_event.wait(delay):
+                return
+            if self.public_key:
+                try:
+                    self.deliver_pending()
+                except Exception:
+                    LOG.error("Could not poll Home Screen notifications")
+
+    def expire_registrations(self):
+        cutoff = self._now().isoformat()
+        with self.platform.lock, closing(self.platform.connect()) as db, db:
+            db.execute("PRAGMA secure_delete=ON")
+            return db.execute("""DELETE FROM home_screen_push WHERE endpoint IN (
+                SELECT endpoint FROM home_screen_push WHERE expires_at<=?
+                ORDER BY expires_at, endpoint LIMIT ?
+            )""", (cutoff, EXPIRY_BATCH)).rowcount
 
     def deliver_pending(self):
         now = self._now()

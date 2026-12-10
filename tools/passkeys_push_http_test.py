@@ -1,5 +1,7 @@
 """Exercise passkeys and private Push delivery with disposable accounts and keys."""
 import base64
+from contextlib import closing
+from datetime import datetime, timedelta, timezone
 import hashlib
 import json
 import os
@@ -7,7 +9,7 @@ from pathlib import Path
 import runpy
 import secrets
 import tempfile
-from threading import Thread
+from threading import Event, Thread
 import unittest
 from unittest.mock import patch
 from urllib.error import HTTPError
@@ -171,8 +173,7 @@ class PasskeysPushHTTPTest(unittest.TestCase):
 
     def test_notification_push_opt_in_generic_delivery_and_sign_out(self):
         endpoint = "https://web.push.apple.com/fictional-notification-fixture"
-        point = ec.generate_private_key(ec.SECP256R1()).public_key().public_bytes(Encoding.X962, PublicFormat.UncompressedPoint)
-        payload = {"subscription":{"endpoint": endpoint, "keys":{"p256dh":encode(point),"auth":encode(secrets.token_bytes(16))}}}
+        payload = self.push_payload(endpoint)
         self.assertEqual(self.guest.call("/api/notifications/push")[0], 401)
         self.assertEqual(self.member.call("/api/notifications/push/subscribe", payload, csrf=False)[0], 403)
         original = payload["subscription"]["endpoint"]
@@ -199,6 +200,81 @@ class PasskeysPushHTTPTest(unittest.TestCase):
         self.assertEqual(len(sent), 1)
         self.assertEqual(self.member.login("member_fictionalmember", PASSWORD)[0], 200)
         self.assertFalse(self.member.call("/api/notifications/push")[1]["subscribed"])
+
+    def test_worker_expires_in_batches_without_a_delivery_key(self):
+        from home_screen_push import EXPIRY_BATCH
+
+        endpoint = "https://web.push.apple.com/fictional-active-retention-fixture"
+        self.assertEqual(self.member.call("/api/notifications/push/subscribe", self.push_payload(endpoint))[0], 200)
+        worker = self.app["HOME_SCREEN_PUSH"]
+        now = datetime.now(timezone.utc).replace(microsecond=0)
+        cutoff = now.isoformat()
+        platform = self.app["PLATFORM"]
+        with closing(platform.connect()) as db, db:
+            db.executemany("""INSERT INTO home_screen_push
+                (endpoint,user_id,device_hash,token_hash,p256dh,auth,expires_at,watermark)
+                VALUES (?,'member_fictionalmember',?,'fictional-old-session','fictional-public','fictional-auth',?,0)""",
+                [(f"https://web.push.apple.com/fictional-expiry-{number}", f"fictional-fixture-{number}",
+                  (now - timedelta(days=1)).isoformat() if number < EXPIRY_BATCH + 2 else cutoff)
+                 for number in range(EXPIRY_BATCH + 3)])
+            db.execute("UPDATE home_screen_push SET expires_at=? WHERE endpoint=?",
+                       ((now + timedelta(microseconds=1)).isoformat(), endpoint))
+            sessions_before = db.execute("SELECT COUNT(*) FROM auth_sessions").fetchone()[0]
+
+        def registrations():
+            with closing(platform.connect()) as db:
+                return [row[0] for row in db.execute("SELECT endpoint FROM home_screen_push ORDER BY endpoint")]
+
+        finished = Event()
+        perform_expiry = worker.expire_registrations
+
+        def observe_expiry():
+            count = perform_expiry()
+            finished.set()
+            return count
+
+        with patch.object(worker, "_now", return_value=now), patch.object(worker, "public_key", None), \
+                patch.object(worker, "deliver_pending") as deliver:
+            with patch.object(worker, "expire_registrations", side_effect=observe_expiry):
+                worker.start()
+                try:
+                    self.assertTrue(finished.wait(3), "Worker failed to clear the expired registrations at startup")
+                finally:
+                    worker.stop()
+            deliver.assert_not_called()
+            self.assertEqual(len(registrations()), 4)
+            self.assertEqual(worker.expire_registrations(), 3)
+            self.assertEqual(registrations(), [endpoint])
+            self.assertEqual(worker.expire_registrations(), 0)
+            self.assertTrue(self.member.call("/api/notifications/push")[1]["subscribed"])
+        with closing(platform.connect()) as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM auth_sessions").fetchone()[0], sessions_before)
+        self.assertTrue(self.member.call("/api/auth/session")[1]["authenticated"])
+
+    def test_expired_registrations_do_not_consume_active_device_quota(self):
+        platform = self.app["PLATFORM"]
+        expired = "2000-01-01T00:00:00+00:00"
+        target = "https://web.push.apple.com/fictional-quota-0"
+        with closing(platform.connect()) as db, db:
+            db.executemany("""INSERT INTO home_screen_push
+                (endpoint,user_id,device_hash,token_hash,p256dh,auth,expires_at,watermark)
+                VALUES (?,'member_fictionalmember',?,'fictional-old-session','fictional-public','fictional-auth',?,0)""",
+                [(f"https://web.push.apple.com/fictional-quota-{number}", f"fictional-fixture-{number}", expired)
+                 for number in range(10)])
+        self.assertEqual(self.member.call("/api/notifications/push/subscribe", self.push_payload(target))[0], 200)
+        self.assertTrue(self.member.call("/api/notifications/push")[1]["subscribed"])
+        with closing(platform.connect()) as db, db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM home_screen_push WHERE expires_at=?", (expired,)).fetchone()[0], 9)
+            self.assertNotEqual(db.execute("SELECT expires_at FROM home_screen_push WHERE endpoint=?", (target,)).fetchone()[0], expired)
+            db.execute("UPDATE home_screen_push SET expires_at='2099-01-01T00:00:00+00:00'")
+        another = self.push_payload("https://web.push.apple.com/fictional-over-quota")
+        self.assertEqual(self.member.call("/api/notifications/push/subscribe", another)[0], 400)
+        self.assertTrue(self.member.call("/api/notifications/push")[1]["subscribed"])
+
+    @staticmethod
+    def push_payload(endpoint):
+        point = ec.generate_private_key(ec.SECP256R1()).public_key().public_bytes(Encoding.X962, PublicFormat.UncompressedPoint)
+        return {"subscription": {"endpoint": endpoint, "keys": {"p256dh": encode(point), "auth": encode(secrets.token_bytes(16))}}}
 
     def record_notifications(self):
         from member_notifications import record_decision_notification
