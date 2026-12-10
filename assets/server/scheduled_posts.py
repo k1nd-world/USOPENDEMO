@@ -168,8 +168,8 @@ class ScheduledPosts:
         while not self.stop_event.wait(5):
             try:
                 self.publish_due()
-            except Exception:
-                LOG.exception("Scheduled publishing worker could not finish its check")
+            except Exception as error:
+                LOG.error("Scheduled publishing worker could not finish its check (%s)", type(error).__name__)
 
     def publish_due(self):
         now = self.clock().isoformat()

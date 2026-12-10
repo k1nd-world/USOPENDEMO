@@ -327,6 +327,6 @@ class AccountDeletion:
             if self.notify_arena and erased.get("arenaRevision") is not None:
                 try:
                     self.notify_arena(erased["arenaRevision"])
-                except Exception:
-                    LOG.exception("Matchday could not announce the committed account erasure.")
+                except Exception as error:
+                    LOG.error("Matchday could not announce the committed account erasure (%s)", type(error).__name__)
             return result

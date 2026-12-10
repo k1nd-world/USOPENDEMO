@@ -208,10 +208,49 @@ def scheduled_post_rules(text, photo_description):
 SCHEDULED_POSTS = ScheduledPosts(PLATFORM, EVIDENCE, scheduled_post_rules)
 
 
+REQUEST_METHODS = {"GET", "HEAD", "POST", "OPTIONS"}
+REQUEST_API_AREAS = {
+    "account", "account-recovery", "audience-arena", "auth", "feed", "health",
+    "media", "messages", "moderation", "notifications", "owner", "posts",
+    "profile", "publications", "safety", "safety-drill", "submissions",
+}
+
+
+def request_log_area(path):
+    if path.startswith("/api/"):
+        area = path[5:].partition("/")[0].partition("?")[0]
+        return area if area in REQUEST_API_AREAS else "api"
+    if path.startswith("/assets/"):
+        return "asset"
+    return "page" if path.startswith("/") else "unparsed"
+
+
+class K1NDHTTPServer(ThreadingHTTPServer):
+    def handle_error(self, request, client_address):
+        kind = sys.exc_info()[0]
+        if kind and not issubclass(kind, ConnectionError):
+            print(f"http_worker_error type={kind.__name__}", file=sys.stderr)
+
+
 class SPAHandler(SimpleHTTPRequestHandler):
     server_version = "K1ND/4.24.1"
     sys_version = ""
     protocol_version = "HTTP/1.1"
+
+    def log_request(self, code="-", size="-"):
+        method = self.command if self.command in REQUEST_METHODS else "OTHER"
+        area = request_log_area(getattr(self, "path", ""))
+        status = int(code) if isinstance(code, int) else "-"
+        self.log_message("http_request method=%s area=%s status=%s", method, area, status)
+
+    def log_message(self, format, *args):
+        # The basic HTTP logger prefixes messages with the peer address.
+        print(f"[{self.log_date_time_string()}] {format % args}", file=sys.stderr)
+
+    def log_error(self, _format, *_args):
+        # The response status is logged separately. Parser error text may
+        # contain raw request lines, targets, or headers.
+        pass
 
     def send_head(self):
         # Relative imports inherit this release path, keeping the browser's
@@ -1740,7 +1779,7 @@ if __name__ == "__main__":
     print(f"K1ND v4.24.1 Tournament Operations running at http://{display_host}:{port}")
     if host != "127.0.0.1":
         print("Public/LAN binding enabled explicitly. Use HTTPS outside a trusted local network.")
-    with ThreadingHTTPServer((host, port), SPAHandler) as server:
+    with K1NDHTTPServer((host, port), SPAHandler) as server:
         SAFETY_ALERTS.start()
         SAFETY_INTAKE.copy_review.start()
         HOME_SCREEN_PUSH.start()
