@@ -538,3 +538,7 @@ body.public-experience-active .product-topbar .account-popover #session-logout {
   .member-profile-page .member-profile-card { grid-template-columns: 72px minmax(0,1fr); }
   .member-profile-page .member-profile-card h1 { font-size: 1.85rem; }
 }
+
+@media (max-width: 550px) {
+  .modal-dialog:has(.signup-complete-copy) .modal-actions { grid-template-columns: minmax(0, 1fr); }
+}

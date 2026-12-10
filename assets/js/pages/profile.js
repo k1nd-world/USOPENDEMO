@@ -17,6 +17,7 @@ import { conversationHref, visibleConversationComments } from "../lib/conversati
 import { returnToPublicActivity, signupSignInHref } from "../lib/recoveryNavigation.js";
 import { navigate } from "../lib/router.js";
 import { memberIcon } from "../lib/memberIcons.js";
+import { openModal } from "../lib/modal.js";
 
 const photoEditors = new WeakMap();
 let profileNavigationVersion = 0;
@@ -142,7 +143,7 @@ export function renderProfile(outlet) {
     const resume = returnToPublicActivity(search);
     outlet.innerHTML = `<div class="profile-wrap member-profile-page signup-page"><div class="page-head"><div>
       <span class="eyebrow">Your account</span><h1>Create a profile</h1></div></div>
-      <p class="signup-intro">Have your invitation code and a profile photo ready.${resume ? ` You’ll return to ${resume.label} after creating your profile.` : ""}</p>
+      <p class="signup-intro">Have your invitation code and a profile photo ready.</p>
       <div class="signup-entry-links"><a class="text-link" data-link href="${escapeHtml(signupSignInHref(search))}">Sign in with your handle</a>
         <a class="text-link" data-link href="${escapeHtml(resume?.href || "/feed")}">${resume ? "Back to " + resume.label : "Browse the feed"}</a></div>
       ${createProfileSection()}</div>`;
@@ -303,6 +304,34 @@ function createProfileSection(includeAccess = true) {
   </section>`;
 }
 
+function showSignupComplete(result, resume, url, navigationVersion) {
+  const stillHere = () => url === profileUrl() && navigationVersion === profileNavigationVersion
+    && isServerAuthenticated() && result.user.id === useCurrentUser().id;
+  if (!result?.user?.id || !stillHere()) return;
+
+  let destination = "/feed";
+  const buttons = [{label:"Go to feed", class:"btn-teal"}];
+  if (resume) buttons.push({
+    label:`Continue to ${resume.label}`,
+    onClick() { destination = resume.href; },
+  });
+
+  const waiting = result.avatarReview?.status === "pending";
+  const close = openModal({
+    title:"Profile setup complete",
+    bodyHtml:`<div class="signup-complete-copy">
+      <p>Your profile is set up and you’re signed in.</p>
+      ${waiting ? "<p>Your profile photo is awaiting review. You can use the feed in the meantime.</p>" : ""}
+    </div>`,
+    buttons,
+    onClose() {
+      window.removeEventListener("k1nd:navigate", close);
+      if (stillHere()) navigate(destination, true);
+    },
+  });
+  window.addEventListener("k1nd:navigate", close, {once:true});
+}
+
 function attachProfileEdit(outlet) {
   outlet.querySelectorAll('[name="displayName"], [name="handle"], [name="bio"], [name="location"], [name="favouriteSport"]').forEach((field) => {
     attachLiveSafetyGuard(field, {emojiOnly:true});
@@ -340,11 +369,10 @@ function attachProfileEdit(outlet) {
       photo.showError("");
       photo.setSaving(true);
       try {
-        await createPersonalProfile(code, data.get("handle"), data.get("password"), {
+        const result = await createPersonalProfile(code, data.get("handle"), data.get("password"), {
           displayName:data.get("displayName"), bio:data.get("bio"),
         }, selected).finally(() => photo.setSaving(false));
-        toast("Your profile is ready. Your photo is awaiting approval.");
-        if (resume && url === profileUrl() && navigationVersion === profileNavigationVersion) navigate(resume.href, true);
+        showSignupComplete(result, resume, url, navigationVersion);
       } catch (problem) {
         if (problem.code === "signup_invitation") {
           if (invitation.value.trim() === code) showInvitationError(invalidInvitation, true);
@@ -395,6 +423,7 @@ async function submitProfile(event, save) {
   event.preventDefault();
   const form = event.currentTarget;
   const submit = form.querySelector("button[type=submit]");
+  if (submit.disabled) return;
   const error = form.querySelector("[data-profile-error]");
   const data = new FormData(form);
   if (["displayName", "handle", "bio", "location", "favouriteSport"].some((key) => hasUnsupportedEmoji(data.get(key)))) {
