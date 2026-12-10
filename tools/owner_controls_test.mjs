@@ -78,9 +78,12 @@ test("fresh server status gates cached access and exposes a labelled password fo
   assert.equal(mounts.length, 0); assert.equal(node("workflows").hidden, true);
   assert.match(outlet.innerHTML, /type="password".*autocomplete="current-password".*aria-describedby="owner-password-help owner-access-error"/);
   assert.match(outlet.innerHTML, /<span>Owner password<\/span><input type="password" name="ownerPassword"/);
-  assert.match(outlet.innerHTML, /Owner password unlocks only Owner controls/);
   assert.match(outlet.innerHTML, /separate from your personal sign-in password/);
-  assert.match(outlet.innerHTML, /You stay signed in as/);
+  assert.match(outlet.innerHTML, /Private workspace · @n1m/);
+  assert.match(outlet.innerHTML, /aria-label="Owner shortcuts"/);
+  for (const route of ["/safety-drill", "/account-security", "/profile"]) {
+    assert.ok(outlet.innerHTML.includes(`href="${route}"`));
+  }
   assert.doesNotMatch(outlet.innerHTML, /moderator password|moderatorPassword/i);
   assert.match(outlet.innerHTML, /role="alert"/);
   finish(closed()); await settle();
@@ -100,6 +103,9 @@ test("unlock keeps identity, clears password immediately and mounts all four wor
   finish(opened()); await pending;
   assert.equal(user.role, "observer"); assert.equal(user.id, owner.id);
   assert.equal(mounts.length, 1); assert.equal(mounts[0].isAllowed(), true);
+  assert.equal(node("unlock-form").hidden, true);
+  assert.match(node("status").textContent, /^Locks at /);
+  assert.doesNotMatch(node("status").textContent, /password|personal profile/i);
   for (const selector of ["hosted-matchday-owner", "profile-invitations", "post-submissions-review", "server-reports", "server-appeals"]) assert.match(node("workflows").innerHTML, new RegExp(`data-${selector}`));
   assert.equal(document.activeElement, node("access-heading"));
   update(opened()); assert.equal(mounts.length, 1);

@@ -3,6 +3,7 @@ import { escapeHtml } from "../lib/util.js";
 import { mountAvatarReview } from "../lib/profilePhoto.js";
 import { mountHostedMatchdayOwner } from "../lib/hostedMatchdayOwner.js";
 import { mountPublishingAccess } from "../lib/publishingAccess.js";
+import { memberIcon } from "../lib/memberIcons.js";
 import {
   isOwnerActor, getOwnerAccess, subscribeOwnerAccess,
   refreshOwnerAccess, unlockOwnerAccess, lockOwnerAccess,
@@ -22,28 +23,35 @@ export function renderOwnerControls(outlet, mountWorkflows) {
   let alive = true, verified = false, busy = false, workflowCleanup = null, avatarCleanup = null,
     matchdayCleanup = null, publishingCleanup = null, mounted = false;
   outlet.innerHTML = `<div class="owner-controls-page" data-owner-controls>
-    <div class="page-head"><div><span class="eyebrow">Private account tools</span><h1>Owner controls</h1></div>
-      <div class="entry-auth-actions"><a class="text-link" data-link href="/safety-drill">Safety drill</a>
-      <a class="text-link" data-link href="/account-security">Account security</a>
-      <a class="text-link" data-link href="/profile">Back to my profile</a></div></div>
-    <p class="owner-controls-intro">You stay signed in as <strong>@${escapeHtml(actor.handle)}</strong>. Enter your separate Owner password to use these private tools.</p>
-    <section class="info-card owner-controls-access" aria-labelledby="owner-access-heading">
-      <h2 id="owner-access-heading" data-owner-access-heading tabindex="-1">Checking access</h2>
-      <p class="muted" role="status" aria-live="polite" data-owner-status>Checking your owner session…</p>
+    <header class="owner-controls-heading">
+      <div><p>Private workspace · @${escapeHtml(actor.handle)}</p><h1>Owner controls</h1></div>
+      <nav class="owner-controls-nav" aria-label="Owner shortcuts">
+        <a data-link href="/safety-drill">${memberIcon("report")}<span>Safety drill</span></a>
+        <a data-link href="/account-security">${memberIcon("security")}<span>Account security</span></a>
+        <a data-link href="/profile">${memberIcon("account")}<span>Back to profile</span></a>
+      </nav>
+    </header>
+    <section class="info-card owner-controls-access" aria-labelledby="owner-access-heading" data-owner-access data-owner-access-state="checking">
+      <div class="owner-access-overview">
+        <span class="owner-access-icon">${memberIcon("security")}</span>
+        <div>
+          <h2 id="owner-access-heading" data-owner-access-heading tabindex="-1">Checking access</h2>
+          <p class="muted" role="status" data-owner-status>Checking your owner session…</p>
+        </div>
+        <button class="btn btn-ghost" type="button" data-owner-lock aria-label="Lock owner controls" hidden>Lock</button>
+      </div>
       <p class="action-error" id="owner-access-error" role="alert" data-owner-error hidden></p>
       <form data-owner-unlock-form hidden>
         <label class="field"><span>Owner password</span><input type="password" name="ownerPassword" autocomplete="current-password" required maxlength="128" aria-describedby="owner-password-help owner-access-error" data-owner-password></label>
-        <p class="muted" id="owner-password-help">Your Owner password unlocks only Owner controls. It is separate from your personal sign-in password. Access locks automatically when the owner session expires.</p>
+        <p class="muted" id="owner-password-help">Your Owner password is separate from your personal sign-in password. Access locks automatically when the owner session expires.</p>
         <button class="btn btn-teal" type="submit" data-owner-unlock>Unlock owner controls</button>
       </form>
-      <div class="owner-controls-actions">
-        <button class="btn btn-ghost" type="button" data-owner-refresh hidden>Check access again</button>
-        <button class="btn btn-ghost" type="button" data-owner-lock hidden>Lock owner controls</button>
-      </div>
+      <button class="btn btn-ghost" type="button" data-owner-refresh hidden>Check access again</button>
     </section>
     <div class="owner-controls-workflows" data-owner-workflows hidden></div>
   </div>`;
   const page = outlet.querySelector("[data-owner-controls]");
+  const accessPanel = page.querySelector("[data-owner-access]");
   const heading = page.querySelector("[data-owner-access-heading]");
   const status = page.querySelector("[data-owner-status]");
   const error = page.querySelector("[data-owner-error]");
@@ -74,6 +82,7 @@ export function renderOwnerControls(outlet, mountWorkflows) {
   function paint() {
     if (!current()) return;
     const access = getOwnerAccess(actor), open = allowed();
+    accessPanel.setAttribute("data-owner-access-state", open ? "unlocked" : verified ? "locked" : "checking");
     form.hidden = !verified || !access.eligible || open;
     unlock.disabled = busy;
     password.disabled = busy;
@@ -82,12 +91,12 @@ export function renderOwnerControls(outlet, mountWorkflows) {
     refresh.hidden = busy || verified;
     lock.hidden = !access.unlocked;
     lock.disabled = busy;
-    heading.textContent = open ? "Owner controls unlocked" : verified ? "Owner controls locked" : "Confirm owner access";
+    heading.textContent = open ? "Unlocked" : verified ? "Owner controls locked" : "Confirm owner access";
     status.textContent = busy ? "Confirming owner access…" : open
-      ? `Private tools are available until ${new Date(access.expiresAt).toLocaleTimeString([], { hour:"2-digit", minute:"2-digit" })}. Your personal profile stays signed in.`
+      ? `Locks at ${new Date(access.expiresAt).toLocaleTimeString([], { hour:"2-digit", minute:"2-digit" })}`
       : !verified ? "Private tools stay hidden until the server confirms access."
       : !access.eligible ? "This account does not have owner access."
-      : "Enter your Owner password to unlock the private tools. Your personal profile stays signed in.";
+      : "Your personal profile stays signed in.";
     if (!open) { unmount(); return; }
     if (!mounted) {
       workflows.innerHTML = `<section class="adm-section" data-safety-inbox></section>

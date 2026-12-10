@@ -4,6 +4,7 @@ import { openModal } from "./modal.js";
 import { mountSafetyCopyReview } from "./safetyCopyReview.js";
 import { publicAvatarVersion } from "./safetyVisibility.js";
 import { escapeHtml } from "./util.js";
+import { memberIcon } from "./memberIcons.js";
 
 const TYPE_LABELS = {
   "community-standards":"Community standards report",
@@ -96,18 +97,20 @@ export function mountSafetyInbox(panel, hasAccess) {
   let alive = true, loading = false, loaded = false, closeConfirmation = null, copyBusy = false, canShowCopyReview = false;
   const rows = new Map(), drafts = new Map(), pending = new Set();
   const current = () => alive && panel.isConnected && hasAccess();
-  panel.innerHTML = `<div class="adm-head"><div><h3>Safety reports and complaints</h3></div><span class="adm-count" data-safety-inbox-count></span></div>
+  panel.innerHTML = `<div class="adm-head safety-inbox-overview">
+      <div><h2>Safety reports and complaints</h2><span class="adm-count" data-safety-inbox-count></span></div>
+      <button class="btn btn-ghost safety-inbox-refresh" type="button" data-safety-inbox-refresh aria-label="Refresh safety inbox">${memberIcon("refresh")}<span>Refresh</span></button>
+    </div>
     <p data-safety-inbox-alerts hidden></p>
-    <button class="btn btn-ghost" type="button" data-safety-inbox-refresh>Refresh safety inbox</button>
     <p class="form-error" role="alert" data-safety-inbox-error hidden></p>
     <p role="status" tabindex="-1" data-safety-inbox-feedback></p>
+    <div data-safety-inbox-rows></div>
     <details data-safety-inbox-copy-review hidden></details>
     <details data-safety-inbox-correction-section hidden>
       <summary>Recent removal corrections</summary>
       <p>You can restore an exact text contribution after confirming the removal was a mistake. Use manual review for photos and earlier removals.</p>
       <div data-safety-inbox-corrections></div>
-    </details>
-    <div data-safety-inbox-rows></div>`;
+    </details>`;
   const find = name => panel.querySelector(`[data-safety-inbox-${name}]`);
   const refresh = find("refresh"), list = find("rows"), error = find("error"), feedback = find("feedback");
   const correctionList = find("corrections"), correctionSection = find("correction-section");
@@ -147,10 +150,12 @@ export function mountSafetyInbox(panel, hasAccess) {
       const delivery = find("alerts");
       if (delivery && result.alerts) {
         const failed = (result.alerts.primary?.failed || 0) + (result.alerts.backup?.failed || 0);
+        delivery.setAttribute("data-delivery-tone",
+          result.alerts.ready && result.alerts.workerRunning && !failed ? "ready" : "attention");
         delivery.textContent = !result.alerts.ready ? "Urgent email needs a sender and two recipients. Check this inbox directly."
           : !result.alerts.workerRunning ? "Urgent email delivery is offline. Check this inbox directly."
           : failed ? "An urgent email could not be delivered. Check the inbox and contact the backup responder."
-          : "Urgent email is configured and its delivery worker is running.";
+          : "Urgent email delivery is running.";
         delivery.hidden = false;
       }
       for (const form of list.querySelectorAll("[data-safety-case]")) drafts.set(form.dataset.safetyCase, form.elements.reply.value);

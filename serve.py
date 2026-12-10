@@ -107,8 +107,9 @@ COOKIE_NAME = "k1nd_session"
 ARENA_COOKIE_NAME = "k1nd_arena_session"
 PASSKEY_COOKIE_NAME = "k1nd_passkey_request"
 PUSH_DEVICE_COOKIE = "k1nd_push_device"
-APP_MODULE_PREFIX = "/assets/december-2026-r37/js/"
+APP_MODULE_PREFIX = "/assets/december-2026-r38/js/"
 PREVIOUS_APP_MODULE_PREFIXES = (
+    "/assets/december-2026-r37/js/",
     "/assets/december-2026-r36/js/",
     "/assets/december-2026-r35/js/",
     "/assets/december-2026-r34/js/",
@@ -512,8 +513,11 @@ class SPAHandler(SimpleHTTPRequestHandler):
                 if clean.endswith("/start"):
                     if actor != "primary":
                         raise Forbidden("Only the owner can start a safety drill.")
+                    if not isinstance(payload, dict) or payload.keys() - {"mode"}:
+                        raise ValueError("Choose a safety drill.")
                     drill = SAFETY_DRILL.start(session["user"]["id"],
-                        lambda db: OWNER_ACCESS.status_in_transaction(db, session)["unlocked"])
+                        lambda db: OWNER_ACCESS.status_in_transaction(db, session)["unlocked"],
+                        mode=payload.get("mode", "handoff"))
                 else:
                     case_id = payload.get("id") if isinstance(payload, dict) else None
                     drill = SAFETY_DRILL.acknowledge(case_id, actor, session["user"]["id"])

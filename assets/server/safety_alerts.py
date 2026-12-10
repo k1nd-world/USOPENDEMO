@@ -132,11 +132,11 @@ class SafetyAlerts:
                   WHERE sent_at IS NULL AND exhausted_at IS NULL AND acknowledged_at IS NULL;
             """)
 
-    def enqueue(self, db, case_id, now, due=None):
-        """Run inside the transaction that records the urgent safety case."""
+    def enqueue(self, db, case_id, now, due=None, *, send_together=False):
+        """Queue alert deliveries in the same transaction as the case or drill."""
         created = _timestamp(now)
         backup_at = (_timestamp(datetime.fromisoformat(created) + BACKUP_AFTER)
-                     if "primary" in self.recipients else created)
+                     if "primary" in self.recipients and not send_together else created)
         due_at = _timestamp(due) if due else None
         db.executemany("""INSERT INTO safety_alert_outbox(case_id,tier,created_at,due_at,next_attempt_at)
                           VALUES(?,?,?,?,?) ON CONFLICT(case_id,tier) DO NOTHING""",

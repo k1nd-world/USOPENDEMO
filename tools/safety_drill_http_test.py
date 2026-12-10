@@ -65,6 +65,7 @@ class SafetyDrillHTTPTest(unittest.TestCase):
                     self.assertEqual(primary.call("/api/owner/unlock", {"password":OWNER_PASSWORD})[0], 200)
                     status, result = primary.call(DRILL + "/start", {})
                     self.assertEqual(status, 200, result)
+                    self.assertEqual(result["drill"]["mode"], "handoff")
                     drill_id = result["drill"]["id"]
                     self.assertEqual(primary.call(DRILL + "/start", {})[1]["drill"]["id"], drill_id)
                     self.assertEqual(backup.call(DRILL + "/ack", {"id":drill_id})[0], 400)
@@ -86,6 +87,26 @@ class SafetyDrillHTTPTest(unittest.TestCase):
                     self.assertEqual(result["drill"]["acknowledgedBy"], "backup")
                     self.assertFalse(primary.call(DRILL)[1]["drill"]["active"])
                     self.assertEqual(mail.run_pending(), 0)
+
+                    # Immediately retest without a cooldown and prove an early
+                    # acknowledgement cannot prevent delivery to either inbox.
+                    clock_offset = timedelta(seconds=1)
+                    self.assertEqual(primary.call(DRILL + "/start", {"mode":"unknown"})[0], 400)
+                    status, result = primary.call(DRILL + "/start", {"mode":"delivery"})
+                    self.assertEqual(status, 200, result)
+                    simultaneous = result["drill"]
+                    self.assertNotEqual(simultaneous["id"], drill_id)
+                    self.assertEqual(simultaneous["mode"], "delivery")
+                    self.assertEqual(simultaneous["deliveries"]["primary"]["nextAttemptAt"],
+                                     simultaneous["deliveries"]["backup"]["nextAttemptAt"])
+                    selected = {"id":simultaneous["id"]}
+                    self.assertEqual(primary.call(DRILL + "/ack", selected)[0], 400)
+                    self.assertEqual(backup.call(DRILL + "/ack", selected)[0], 400)
+                    self.assertEqual(mail.run_pending(), 2)
+                    status, result = backup.call(DRILL + "/ack", selected)
+                    self.assertEqual(status, 200, result)
+                    self.assertEqual(result["drill"]["acknowledgedBy"], "backup")
+                    self.assertTrue(all(d["status"] == "accepted" for d in result["drill"]["deliveries"].values()))
                 finally:
                     mail.stop()
                     if mail.thread:
