@@ -27,6 +27,7 @@ import { renderSafety } from "./pages/safety.js";
 import { renderSafetyDrill } from "./pages/safetyDrill.js";
 import { renderAccountSecurity } from "./pages/accountSecurity.js";
 import { renderDeleteAccount } from "./pages/deleteAccount.js";
+import { renderYourData } from "./pages/yourData.js";
 import { renderPublicProfile } from "./pages/publicProfile.js?v=4.24.1.journeys1";
 import { renderMutedProfiles } from "./pages/mutedProfiles.js";
 import { renderBlockedAccounts } from "./pages/blockedAccounts.js";
@@ -69,7 +70,7 @@ const WORKSPACE_NAV = [
 function navCurrent(path) {
   if (path === "/") return "/feed";
   if (path === "/match-room") return "/arena";
-  if (["/verify", "/appeals", "/submissions", "/muted-profiles", "/blocked-accounts", "/owner", "/recover-account", "/account-security", "/delete-account"].includes(path) || path.startsWith("/user/")) return "/profile";
+  if (["/verify", "/appeals", "/submissions", "/muted-profiles", "/blocked-accounts", "/owner", "/recover-account", "/account-security", "/delete-account", "/your-data"].includes(path) || path.startsWith("/user/")) return "/profile";
   return path;
 }
 
@@ -248,6 +249,7 @@ registerRoute("/safety", renderSafety);
 registerRoute("/safety-drill", renderSafetyDrill);
 registerRoute("/account-security", renderAccountSecurity);
 registerRoute("/delete-account", renderDeleteAccount);
+registerRoute("/your-data", renderYourData);
 registerRoute("/demo-lab", presenterOnly(renderDemoLab));
 registerRoute("/media-lab", presenterOnly(renderMediaLab));
 registerRoute("/hate-stress-test", presenterOnly(renderHateStressTest));

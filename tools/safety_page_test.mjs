@@ -68,11 +68,12 @@ beforeEach(() => {
   };
 });
 
-test("privacy request link opens the privacy section without starting a safety report", () => {
+test("existing privacy links reach the privacy section and the new data page without starting a report", () => {
   window.location.hash = "#privacy-requests";
   renderSafety(outlet);
   assert.equal(document.activeElement, outlet.querySelector("#privacy-requests-title"));
-  assert.match(outlet.innerHTML, /mailto:info@k1nd\.world\?subject=K1ND\.WORLD%20privacy%20request/);
+  assert.match(outlet.innerHTML, /href="\/your-data">Your data<\/a>/);
+  assert.match(outlet.innerHTML, /id="privacy-requests"[\s\S]*?href="\/your-data">Go to Your data<\/a>/);
   assert.deepEqual(requests, []);
 });
 

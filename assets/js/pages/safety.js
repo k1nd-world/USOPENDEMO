@@ -77,7 +77,7 @@ export function renderSafety(outlet) {
   outlet.innerHTML = `<div class="safety-wrap">
     <header class="page-head"><h1>Safety and support</h1></header>
     <p>Report something that worries you or ask us to review a safety decision. You can do either without an account.</p>
-    <div class="safety-links"><a data-link href="/safety?reason=child-safety">Report a concern about a child</a><a href="#safety-form-title" data-safety-complaint>Make a complaint</a><a href="#check-safety-request">Check a request</a></div>
+    <div class="safety-links"><a data-link href="/safety?reason=child-safety">Report a concern about a child</a><a href="#safety-form-title" data-safety-complaint>Make a complaint</a><a href="#check-safety-request">Check a request</a><a data-link href="/your-data">Your data</a></div>
     <p class="safety-emergency">If someone is in immediate danger in the UK, call 999.</p>
     <section class="info-card" aria-labelledby="safety-form-title">
       <h2 id="safety-form-title">Send a report or complaint</h2>
@@ -107,7 +107,7 @@ export function renderSafety(outlet) {
           <label class="safety-checkbox"><input type="checkbox" name="goodFaith"><span>I’m making this report in good faith. To the best of my knowledge, the information is true.</span></label>
         </fieldset>
         <label class="field"><span data-safety-contact-label>Contact email (optional)</span><input type="email" name="contact" autocomplete="email" maxlength="160" aria-describedby="safety-contact-help"></label>
-        <p id="safety-contact-help" class="muted">The safety team uses these details to review your request and contact you if needed. Your report and email never appear on the site.</p>
+        <p id="safety-contact-help" class="muted">The safety team uses these details to review your request and contact you if needed. We keep your report and email out of public view.</p>
         <p role="alert" data-safety-error class="form-error" tabindex="-1" hidden></p>
         <div><button type="submit" class="btn btn-teal">Send to the safety team</button></div>
       </form>
@@ -136,8 +136,8 @@ export function renderSafety(outlet) {
     </section>
     <section class="info-card" id="privacy-requests" aria-labelledby="privacy-requests-title">
       <h2 id="privacy-requests-title" tabindex="-1">Privacy requests</h2>
-      <p>Email us to ask for a copy of your personal information, a correction, account deletion or help with a privacy concern. Include your handle if you have one. Leave passwords, access codes and identity documents out of your first message.</p>
-      <div class="safety-links"><a href="mailto:info@k1nd.world?subject=K1ND.WORLD%20privacy%20request">Email info@k1nd.world</a><a data-link href="/delete-account">Delete your account</a></div>
+      <p>Find out how to ask for your information, correct it or request account deletion.</p>
+      <a data-link href="/your-data">Go to Your data</a>
     </section>
     <div class="safety-links"><a data-link href="/about">Community standards</a><a href="https://k1nd.world/privacy.html">Website privacy notice</a></div>
   </div>`;

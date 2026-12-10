@@ -20,7 +20,7 @@ export function renderAccountSecurity(outlet) {
       : '<p>Sign in to manage two-step verification.</p><a class="btn btn-teal" data-link href="/sign-in?next=account-security">Sign in</a>'}
     ${personal ? '<section class="account-security-section"><h2>Manage account</h2><p>Make or check a request to delete your personal profile.</p><div><a class="text-link" data-link href="/delete-account">Delete my account</a></div></section>' : ""}
     <nav class="safety-links" aria-label="Account links">
-      <a class="text-link" data-link href="/safety#privacy-requests">Privacy requests</a>
+      <a class="text-link" data-link href="/your-data">Your data</a>
       <a class="text-link" data-link href="/profile">Back to my profile</a>
     </nav>
   </div></section>`;

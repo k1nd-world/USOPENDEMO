@@ -84,7 +84,7 @@ export function renderDeleteAccount(outlet) {
       <section class="account-security-section">
         <h2>Need help?</h2>
         <p>If you can’t sign in or want to make a privacy request another way, email us. Include your handle if you have one. Keep passwords, codes and private references out of your first message.</p>
-        <div class="account-security-actions">${CONTACT}<a class="text-link" data-link href="/safety#privacy-requests">Privacy requests</a>
+        <div class="account-security-actions">${CONTACT}<a class="text-link" data-link href="/your-data">Your data</a>
         ${personal ? '<a class="text-link" data-link href="/account-security">Back to account security</a>' : ""}</div>
       </section>
     </div>

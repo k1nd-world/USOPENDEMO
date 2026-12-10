@@ -425,7 +425,7 @@ function feedSidebar(signedIn, posts) {
         <span>The sample accounts and match data are fictional.</span>
         ${signedIn ? "" : '<a data-link href="/sign-in">Sign in</a>'}
         <a data-link href="/about">Community standards</a>
-        <a href="https://k1nd.world/privacy.html">Privacy</a>
+        <a data-link href="/your-data">Your data</a>
       </div>
     </aside>`;
 }
