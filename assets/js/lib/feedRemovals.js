@@ -5,6 +5,9 @@ const INTERVAL = 30_000;
 const MAX_IDS = 64;
 const MAX_QUERY_LENGTH = 5000;
 const FOCUSABLE = 'a[href], button:not([disabled]), input, textarea, select, summary, [tabindex]';
+const RESPONSE_FIELDS = {
+  postIds:"post", commentIds:"comment", erasedPostIds:"post", erasedCommentIds:"comment",
+};
 const CONTROL_KEYS = ["href", "name", "type", "data-action", "data-id", "data-mode", "data-user",
   "data-people-search", "data-comment-input", "data-profile-tab", "data-profile-like", "data-share-post", "data-share-reply"];
 
@@ -37,22 +40,25 @@ export function startFeedRemovals({getContent, request, apply, onChange}) {
     if (running || document.hidden || lifetime.signal.aborted) return;
     clearTimeout(timer);
     running = true;
-    const postIds = [], commentIds = [];
+    const changes = { postIds:[], commentIds:[], erasedPostIds:[], erasedCommentIds:[] };
     try {
       for (const batch of removalBatches(getContent())) {
         if (document.hidden || lifetime.signal.aborted) break;
         const result = await request(`/api/feed/removals?${batch}`, lifetime.signal);
-        if (Array.isArray(result.postIds)) postIds.push(...result.postIds.filter(id => batch.getAll("post").includes(id)));
-        if (Array.isArray(result.commentIds)) commentIds.push(...result.commentIds.filter(id => batch.getAll("comment").includes(id)));
+        for (const [field, type] of Object.entries(RESPONSE_FIELDS)) {
+          if (!Array.isArray(result[field])) continue;
+          const asked = new Set(batch.getAll(type));
+          changes[field].push(...result[field].filter(id => asked.has(id)));
+        }
       }
     } catch (_) {
       // A missed check must leave the user's reading and writing uninterrupted.
     } finally {
       running = false;
       if (lifetime.signal.aborted) return;
-      if (postIds.length || commentIds.length) {
-        const changed = apply({postIds, commentIds});
-        if (changed.postIds.length || changed.commentIds.length) onChange(changed);
+      if (Object.values(changes).some(ids => ids.length)) {
+        const changed = apply(changes);
+        if (Object.values(changed).some(ids => ids.length)) onChange(changed);
       }
       if (!document.hidden) timer = setTimeout(check, INTERVAL);
     }
@@ -74,18 +80,30 @@ export function startFeedRemovals({getContent, request, apply, onChange}) {
 
 // Only redraw pages containing a withdrawn public post or reply. A session form
 // elsewhere in the app, and controls in the persistent header, stay untouched.
-export function refreshRemovedContent({postIds, commentIds}, render) {
+export function refreshRemovedContent({postIds, commentIds, erasedPostIds = [], erasedCommentIds = []}, render) {
+  const changedPosts = [...postIds, ...erasedPostIds], changedComments = [...commentIds, ...erasedCommentIds];
   const photo = document.querySelector?.(".modal-overlay.show [data-open-photo-post]");
-  if (photo && postIds.includes(photo.dataset.openPhotoPost)) {
+  if (photo && changedPosts.includes(photo.dataset.openPhotoPost)) {
     photo.remove();
     closeModal();
   }
+  const preview = document.querySelector?.(".modal-overlay.show [data-feed-post-preview]");
+  if (preview && changedPosts.includes(preview.dataset.feedPostPreview)) {
+    preview.textContent = "";
+    closeModal();
+  }
+  const report = document.querySelector?.("[data-feed-report-id]");
+  if (report && (report.dataset.feedReportType === "post" ? changedPosts : changedComments).includes(report.dataset.feedReportId)) {
+    report.textContent = "This contribution is no longer available.";
+  }
   const outlet = document.getElementById("outlet");
   const candidates = [
-    ...postIds.flatMap(id => [`post-${id}`, `activity-post-${id}`]),
-    ...commentIds.flatMap(id => [`comment-${id}`, `activity-reply-${id}`]),
+    ...changedPosts.flatMap(id => [`post-${id}`, `activity-post-${id}`]),
+    ...changedComments.flatMap(id => [`comment-${id}`, `activity-reply-${id}`]),
   ];
-  if (!outlet || !candidates.some(id => outlet.contains(document.getElementById(id)))) return;
+  const quotes = [...(outlet?.querySelectorAll?.("[data-feed-quote-post]") || [])];
+  if (!outlet || (!candidates.some(id => outlet.contains(document.getElementById(id)))
+    && !quotes.some(quote => changedPosts.includes(quote.dataset.feedQuotePost)))) return;
   const active = document.activeElement;
   const scope = outlet.contains(active) ? active.closest("[id]") : null;
   const matches = element => element.tagName === active.tagName
@@ -96,6 +114,8 @@ export function refreshRemovedContent({postIds, commentIds}, render) {
   if (!scope || document.activeElement !== document.body) return;
   const replacement = document.getElementById(scope.id);
   let target = replacement && (active === scope ? replacement : [...replacement.querySelectorAll(FOCUSABLE)].filter(matches)[position]);
+  if (!target && active.matches?.("[data-comment-input]")) target = replacement?.querySelector("[data-comment-draft-copy]");
+  if (!target && replacement?.hasAttribute?.("tabindex")) target = replacement;
   if (!target) target = outlet.querySelector('.conversation-back, [data-profile-tab][aria-pressed="true"], [data-action="feed-mode"][aria-pressed="true"]');
   target?.focus({preventScroll:true});
   if (selection && target?.tagName === active.tagName) target.setSelectionRange?.(...selection);

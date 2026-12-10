@@ -1,0 +1,122 @@
+.launch-screen[hidden], #app[hidden] { display: none; }
+
+.launch-screen {
+  display: grid;
+  min-block-size: 100vh;
+  min-block-size: 100svh;
+  place-items: center;
+  padding-block: max(24px, env(safe-area-inset-top)) max(24px, env(safe-area-inset-bottom));
+  padding-inline: max(20px, env(safe-area-inset-left)) max(20px, env(safe-area-inset-right));
+  background: #080a09;
+  color: #fff;
+  box-sizing: border-box;
+}
+
+.launch-screen-content {
+  display: grid;
+  justify-items: center;
+  inline-size: min(100%, 27rem);
+  text-align: center;
+}
+
+.launch-screen .launch-screen-wordmark {
+  display: block;
+  inline-size: min(100%, 22.5rem);
+  max-inline-size: 100%;
+  block-size: auto;
+}
+
+.launch-screen .launch-screen-tagline {
+  margin: clamp(12px, 3vw, 21px) 0 0;
+  color: #f4f3ef;
+  font-size: clamp(1rem, 3.5vw, 1.36rem);
+  font-weight: 550;
+  letter-spacing: 0;
+  line-height: 1.35;
+}
+
+.launch-screen-progress {
+  inline-size: 35px;
+  block-size: 2px;
+  overflow: hidden;
+  margin-block: 22px 12px;
+  border-radius: 2px;
+  background: #64512d;
+}
+
+.launch-screen-progress::after {
+  display: block;
+  inline-size: 65%;
+  block-size: 100%;
+  background: #ffcf5c;
+  content: "";
+  animation: launch-progress 1.6s ease-in-out infinite alternate;
+}
+
+@keyframes launch-progress {
+  from { transform: translateX(-37%); }
+  to { transform: translateX(89%); }
+}
+
+.launch-screen-feedback {
+  display: grid;
+  justify-items: center;
+  align-content: start;
+  min-block-size: 80px;
+  gap: 5px;
+}
+
+.launch-screen .launch-screen-message,
+.launch-screen noscript p {
+  margin: 0;
+  color: #dddcd7;
+  font-size: .93rem;
+}
+
+.launch-screen[data-launch-stage="opening"] .launch-screen-message {
+  position: absolute;
+  inline-size: 1px;
+  block-size: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.launch-screen .launch-screen-retry {
+  display: inline-grid;
+  align-items: center;
+  min-block-size: 44px;
+  padding: 0 15px;
+  border: 1px solid #785e33;
+  border-radius: 999px;
+  color: #ffcf5c;
+  font-size: .95rem;
+  font-weight: 650;
+  text-decoration: none;
+  visibility: hidden;
+  animation: launch-recovery 0s 10s forwards;
+}
+
+@keyframes launch-recovery {
+  to { visibility: visible; }
+}
+
+.launch-screen[data-launch-stage="slow"] .launch-screen-retry,
+.launch-screen[data-launch-stage="failed"] .launch-screen-retry {
+  visibility: visible;
+  animation: none;
+}
+
+.launch-screen[data-launch-stage="failed"] .launch-screen-progress,
+.launch-screen:has(noscript p) .launch-screen-progress {
+  visibility: hidden;
+}
+
+.launch-screen .launch-screen-retry:focus-visible {
+  outline: 2px solid #ffcf5c;
+  outline-offset: 3px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .launch-screen-progress::after { animation: none; }
+}

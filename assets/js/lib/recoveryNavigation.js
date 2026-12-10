@@ -23,10 +23,10 @@ function publicContinuation(search) {
 
 function continuation(search) {
   const next = new URLSearchParams(search).get("next");
-  if (!["appeals", "submissions", "notifications"].includes(next)) return publicContinuation(search);
+  if (!["appeals", "submissions", "notifications", "delete-account"].includes(next)) return publicContinuation(search);
   const result = new URLSearchParams({next});
   const id = privateCaseId(search);
-  if (id && next !== "notifications") result.set("case", id);
+  if (id && ["appeals", "submissions"].includes(next)) result.set("case", id);
   return result;
 }
 

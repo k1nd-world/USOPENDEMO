@@ -25,6 +25,7 @@ export function signInDestination(search = window.location.search) {
   if (next === "messages") return messagesHref(messagesSelection(search));
   if (next === "safety-drill") return "/safety-drill";
   if (next === "account-security") return "/account-security";
+  if (next === "delete-account") return "/delete-account";
   if (next === "blocked-accounts") return "/blocked-accounts";
   return returnToPublicActivity(search)?.href || "/feed";
 }
@@ -33,7 +34,7 @@ export function renderSignIn(outlet) {
   if (isServerAuthenticated()) {
     const user = useCurrentUser();
     const next = new URLSearchParams(window.location.search).get("next");
-    const continueLabel = { conversation:"Return to conversation", "public-profile":"Return to profile", appeals:"View appeals", submissions:"View submissions", notifications:"View notifications", messages:"Open messages", "safety-drill":"Open the safety drill", "account-security":"Open account security", "blocked-accounts":"View blocked accounts" }[next] || "Continue to feed";
+    const continueLabel = { conversation:"Return to conversation", "public-profile":"Return to profile", appeals:"View appeals", submissions:"View submissions", notifications:"View notifications", messages:"Open messages", "safety-drill":"Open the safety drill", "account-security":"Open account security", "delete-account":"Manage account deletion", "blocked-accounts":"View blocked accounts" }[next] || "Continue to feed";
     outlet.innerHTML = `<section class="auth-shell product-auth entry-sign-in entry-sign-in-complete"><div class="auth-card card card-pad stack">
       <span class="eyebrow">Your account</span><h1>Signed in as ${escapeHtml(user.displayName)}</h1>
       <p class="muted">Pick up where you left off.</p>
@@ -48,6 +49,7 @@ export function renderSignIn(outlet) {
     <div class="auth-intro"><span class="eyebrow">Your account</span><h1>Sign in</h1>
       <p data-auth-intro-copy>Use your public handle and password.</p>
       ${resume ? `<p class="entry-return-note">You’ll return to ${resume.label} after signing in.</p>` : ""}
+      ${new URLSearchParams(search).get("next") === "delete-account" ? '<p class="entry-return-note">After signing in, you’ll return to manage account deletion.</p>' : ""}
     </div>
     <form class="auth-card card card-pad stack" data-auth-form>
       <div id="preview-account-field" data-preview-account-field hidden>

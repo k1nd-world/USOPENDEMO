@@ -7,6 +7,7 @@ import uuid
 from contextlib import closing
 from datetime import datetime, timedelta, timezone
 
+from account_erasure import initialize_erasure_schema
 from profile_blocks import block_exists
 from public_emoji import validate_public_emoji
 
@@ -81,6 +82,7 @@ class DirectMessages:
             if "accepted_at" not in {col[1] for col in db.execute("PRAGMA table_info(dm_conversations)")}:
                 db.execute("ALTER TABLE dm_conversations ADD COLUMN accepted_at TEXT")
                 db.execute("UPDATE dm_conversations SET accepted_at=updated_at WHERE status='open'")
+            initialize_erasure_schema(db)
             suppress_blocked_inbox = """INSERT INTO dm_read_through(conversation_id,member,past_seq)
                 SELECT c.id, CASE WHEN m.sender=c.member_low THEN c.member_high ELSE c.member_low END, MAX(m.seq)
                 FROM dm_conversations c JOIN dm_messages m ON m.conversation_id=c.id
@@ -129,14 +131,23 @@ class DirectMessages:
     def _other(row, member):
         return row["member_high"] if member == row["member_low"] else row["member_low"]
 
-    def _chat(self, db, member, value):
+    def _chat(self, db, member, value, *, read_erased=False):
         if not isinstance(value, str) or not CHAT_ID.fullmatch(value):
             raise MessageUnavailable("This conversation is unavailable.")
         row = db.execute("""SELECT * FROM dm_conversations WHERE id=? AND (member_low=? OR member_high=?)""",
                          (value, member, member)).fetchone()
         if not row:
             raise MessageUnavailable("This conversation is unavailable.")
-        return row, self._peer(db, member, user_id=self._other(row, member))[1]
+        other = self._other(row, member)
+        if read_erased and row["erasure_archive"] and row["status"] == "closed" and db.execute("""
+            SELECT 1 FROM platform_users WHERE user_id=? AND active=0 AND json_extract(profile_json,'$.erasedAt') IS NOT NULL
+        """, (other,)).fetchone() and not block_exists(db, member, other):
+            return row, self._erased_peer()
+        return row, self._peer(db, member, user_id=other)[1]
+
+    @staticmethod
+    def _erased_peer():
+        return {"id":"", "handle":"", "displayName":"Deleted member", "avatarUrl":"", "deleted":True}
 
     @staticmethod
     def _visible_messages(db, chat, member, before, limit):
@@ -178,18 +189,21 @@ class DirectMessages:
             rows = db.execute("""SELECT c.*,u.user_id AS peer_id,u.profile_json AS peer_profile
                 FROM dm_conversations c JOIN platform_users u ON u.user_id=CASE
                     WHEN c.member_low=? THEN c.member_high ELSE c.member_low END
-                WHERE (c.member_low=? OR c.member_high=?) AND u.active=1
-                  AND json_extract(u.profile_json,'$.personalProfile')=1
+                WHERE (c.member_low=? OR c.member_high=?) AND (
+                    (u.active=1 AND json_extract(u.profile_json,'$.personalProfile')=1)
+                    OR (c.erasure_archive=1 AND c.status='closed' AND u.active=0
+                        AND json_extract(u.profile_json,'$.erasedAt') IS NOT NULL)
+                  )
                   AND NOT EXISTS (SELECT 1 FROM profile_block_pairs b WHERE b.viewer=? AND b.target=u.user_id)
                 ORDER BY c.updated_at DESC,c.id DESC LIMIT ?""", (member, member, member, member, MAX_INBOX))
             conversations = []
             for row in rows:
                 profile = json.loads(row["peer_profile"])
-                peer = self._public_peer(profile, row["peer_id"])
+                peer = self._erased_peer() if row["erasure_archive"] else self._public_peer(profile, row["peer_id"])
                 conversations.append(self._summary(db, row, member, peer))
             result = {"conversations":conversations, "thread":None, "target":None}
             if chat is not None:
-                row, peer = self._chat(db, member, chat)
+                row, peer = self._chat(db, member, chat, read_erased=True)
                 before_seq = self._message(db, chat, before)["seq"] if before else None
                 result["thread"] = self._summary(db, row, member, peer, thread=True, before=before_seq)
             elif handle is not None:

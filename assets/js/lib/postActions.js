@@ -54,10 +54,11 @@ export function openPostActions(button, viewOptions, extraActions = []) {
 }
 
 function previewHtml(post) {
-  if (!post.content || post.imageUrl && post.content === "📷") return '<p class="post-action-preview">Photo post</p>';
+  const identifier = `data-feed-post-preview="${escapeHtml(post.id)}"`;
+  if (!post.content || post.imageUrl && post.content === "📷") return `<p class="post-action-preview" ${identifier}>Photo post</p>`;
   const characters = [...post.content];
   const excerpt = characters.length > 140 ? characters.slice(0, 140).join("") + "…" : post.content;
-  return `<p class="post-action-preview">${escapeHtml(excerpt)}</p>`;
+  return `<p class="post-action-preview" ${identifier}>${escapeHtml(excerpt)}</p>`;
 }
 
 function openPostDialog(options) {
@@ -99,7 +100,7 @@ function openPostEdit(post, context) {
   const isOpen = openPostDialog({
     title:"Edit post",
     returnFocus:context.returnFocus,
-    bodyHtml:`<div class="post-author-edit">
+    bodyHtml:`<div class="post-author-edit" data-feed-post-preview="${escapeHtml(post.id)}">
       <label class="field"><span>${isPhotoPost ? "Caption" : "Post text"}</span><textarea data-post-edit-caption rows="5" maxlength="5000">${escapeHtml(caption)}</textarea></label>
       ${isPhotoPost ? `<label class="field"><span>Photo description <small>(optional)</small></span>
         <textarea data-post-edit-description rows="2" maxlength="300" aria-describedby="post-edit-photo-help">${escapeHtml(description)}</textarea>

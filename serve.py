@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+from contextlib import closing
 from http.cookies import CookieError, SimpleCookie
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -40,6 +41,7 @@ from safety_intake import DuplicateSafetyIntake, InvalidOriginalSafetyReference,
 from moderator_access import staff_password_required
 from owner_access import OwnerAccess
 from account_recovery import AccountRecovery, RecoveryInvalid, RecoveryPasswordInvalid, RecoveryRateLimited
+from account_deletion import AccountDeletion, DeletionConflict, DeletionLimited, DeletionUnavailable
 from pilot_participation import pilot_participation_config
 from photo_resize import HEIC_TYPES, MAX_HEIC_BYTES, PhotoResizeError, prepare_heic_photo
 from post_attachment import MAX_IMAGE_BYTES, POST_JSON_LIMIT, PhotoDescriptionError, validate_post_attachment
@@ -99,6 +101,8 @@ SAFETY_INTAKE = SafetyIntake(PLATFORM, EVIDENCE, arena=AUDIENCE_ARENA, alerts=SA
 MESSAGES = DirectMessages(PLATFORM, SAFETY, SAFETY_INTAKE)
 HOME_SCREEN_PUSH = HomeScreenPush(PLATFORM, NOTIFICATIONS)
 SAFETY_DRILL = SafetyDrill(PLATFORM, SAFETY_ALERTS)
+ACCOUNT_DELETION = AccountDeletion(PLATFORM, OWNER_ACCESS, PHONE_AUTH,
+                                   notify_arena=AUDIENCE_ARENA.notify_safety_revision)
 MEMBER_SAFETY.safety_intake = SAFETY_INTAKE
 TOURNAMENT = TournamentOperations(EVIDENCE, AUDIENCE_ARENA, STARTUP_GATE, ROOT)
 JSON_LIMIT = 512 * 1024
@@ -109,8 +113,9 @@ COOKIE_NAME = "k1nd_session"
 ARENA_COOKIE_NAME = "k1nd_arena_session"
 PASSKEY_COOKIE_NAME = "k1nd_passkey_request"
 PUSH_DEVICE_COOKIE = "k1nd_push_device"
-APP_MODULE_PREFIX = "/assets/december-2026-r40/js/"
+APP_MODULE_PREFIX = "/assets/december-2026-r41/js/"
 PREVIOUS_APP_MODULE_PREFIXES = (
+    "/assets/december-2026-r40/js/",
     "/assets/december-2026-r39/js/",
     "/assets/december-2026-r38/js/",
     "/assets/december-2026-r37/js/",
@@ -464,6 +469,24 @@ class SPAHandler(SimpleHTTPRequestHandler):
             if clean == "/api/submissions/resolve": return self.handle_submission_resolution()
             if clean == "/api/appeals": return self.handle_appeal()
             if clean == "/api/appeals/adjudicate": return self.handle_adjudication()
+            if clean in {"/api/account/deletion/request", "/api/account/deletion/reference"}:
+                session = self.require_session()
+                request, reference, created = ACCOUNT_DELETION.request(
+                    session, self.read_json(limit=2048), reference_only=clean.endswith("/reference"))
+                return self.send_json(201 if created else 200, {"ok": True, "request": request, "reference": reference})
+            if clean == "/api/account/deletion/cancel":
+                request = ACCOUNT_DELETION.cancel(self.require_session(), self.read_json(limit=256))
+                return self.send_json(200, {"ok": True, "request": request})
+            if clean == "/api/account/deletion/status":
+                self.close_connection = True
+                if (self.headers.get("X-K1ND-Deletion-Form") != "public"
+                        or self.headers.get("Sec-Fetch-Site", "same-origin") != "same-origin"):
+                    raise Forbidden("Open the account deletion page on this site.")
+                request = ACCOUNT_DELETION.public_status(self.read_json(limit=512))
+                return self.send_json(200, {"ok": True, "request": request})
+            if clean == "/api/owner/account-deletions/fulfil":
+                request = ACCOUNT_DELETION.fulfil(self.require_session(), self.read_json(limit=512))
+                return self.send_json(200, {"ok": True, "request": request})
             if clean in {"/api/safety/submit", "/api/safety/status"}:
                 self.close_connection = True
                 if (self.headers.get("X-K1ND-Safety-Form") != "public"
@@ -587,6 +610,12 @@ class SPAHandler(SimpleHTTPRequestHandler):
             return self.send_json(404, {"ok": False, "error": str(error)})
         except MessageConflict as error:
             return self.send_json(409, {"ok": False, "error": str(error)})
+        except DeletionConflict as error:
+            return self.send_json(409, {"ok": False, "error": str(error)})
+        except DeletionLimited as error:
+            return self.send_json(429, {"ok": False, "error": str(error), "retryAfter": 600}, {"Retry-After": "600"})
+        except DeletionUnavailable as error:
+            return self.send_json(503, {"ok": False, "error": str(error)})
         except (SafetyIntakeLimited, MessageRateLimited) as error:
             return self.send_json(429, {"ok": False, "error": str(error)})
         except DuplicateSafetyIntake as error:
@@ -902,13 +931,16 @@ class SPAHandler(SimpleHTTPRequestHandler):
             "category": source[1], "reason": source[2], "policyVersion": server.get("policyVersion", SAFETY.version),
             "matchedRuleIds": server["matchedRuleIds"], "mediaSha256": media_sha, "targetUserId": target_id,
         }
-        receipt = EVIDENCE.record_decision(row)
-        if (content_type == "comment" and isinstance(context.get("postId"), str) and context["postId"]
-                and (context.get("parentId") is None or isinstance(context["parentId"], str))):
-            PLATFORM.bind_personal_comment_receipt(receipt["receiptId"], context)
-        case_id = PLATFORM.create_case(receipt, context)
-        operations = PILOT.after_decision(receipt, context, case_id)
-        event_command = EVENT.after_decision(receipt, context, operations, text)
+        with PLATFORM.lock:
+            # A moderation check can finish while staff fulfil an erasure.
+            self.require_session()
+            receipt = EVIDENCE.record_decision(row)
+            if (content_type == "comment" and isinstance(context.get("postId"), str) and context["postId"]
+                    and (context.get("parentId") is None or isinstance(context["parentId"], str))):
+                PLATFORM.bind_personal_comment_receipt(receipt["receiptId"], context)
+            case_id = PLATFORM.create_case(receipt, context)
+            operations = PILOT.after_decision(receipt, context, case_id)
+            event_command = EVENT.after_decision(receipt, context, operations, text)
         ensemble = ENSEMBLE.explain(client_outcome, server, context_decision, media_outcome, final)
         safety_intelligence = SAFETY.explain(text, server, context_decision, context, client_outcome, media_outcome, final)
         response = {
@@ -1134,8 +1166,10 @@ class SPAHandler(SimpleHTTPRequestHandler):
         if content_type == "post":
             ledger, content = SCHEDULED_POSTS.commit_now(user, publication)
         else:
-            ledger = EVIDENCE.record_publication(publication)
-            content = PLATFORM.create_publication(ledger["publicationId"], payload.get("receiptId"), user, content_type, text, payload.get("metadata"))
+            with PLATFORM.lock:
+                self.require_session()
+                ledger = EVIDENCE.record_publication(publication)
+                content = PLATFORM.create_publication(ledger["publicationId"], payload.get("receiptId"), user, content_type, text, payload.get("metadata"))
         return self.send_json(201, {"ok": True, "authorized": True, "durable": True, **ledger, "content": content, "authenticatedUserId": user["id"]})
 
     def handle_submission(self):
@@ -1145,8 +1179,10 @@ class SPAHandler(SimpleHTTPRequestHandler):
             raise ValueError("Provide the submission and its moderation receipt.")
         allow_post_review = not self.owner_post_requires_revision(session, payload.get("contentType", "post"))
         try:
-            submission, created = SUBMISSIONS.submit(session["user"], payload, SAFETY.classify,
-                                                     allow_post_review=allow_post_review)
+            with PLATFORM.lock:
+                session = self.require_session()
+                submission, created = SUBMISSIONS.submit(session["user"], payload, SAFETY.classify,
+                                                         allow_post_review=allow_post_review)
         except OwnerPostRevisionRequired as error:
             return self.send_json(403, {"ok": False, "code": "owner_post_revision_required", "error": str(error)})
         except PhotoDescriptionError as error:
@@ -1168,8 +1204,11 @@ class SPAHandler(SimpleHTTPRequestHandler):
         return self.send_json(200, {"ok": True, "durable": True, "changed": changed, "submission": submission})
 
     def handle_appeal(self):
-        session = self.require_session(csrf=True)
-        result = MEMBER_SAFETY.submit_appeal(session["user"], self.read_json())
+        self.require_session()
+        payload = self.read_json()
+        with PLATFORM.lock:
+            session = self.require_session()
+            result = MEMBER_SAFETY.submit_appeal(session["user"], payload)
         return self.send_json(200 if result["idempotent"] else 201, {"ok": True, "durable": True, **result})
 
     def handle_adjudication(self):
@@ -1464,6 +1503,12 @@ class SPAHandler(SimpleHTTPRequestHandler):
             if clean == "/api/owner/status":
                 session = self.require_session(csrf=False)
                 return self.send_json(200, {"ok": True, "ownerAccess": OWNER_ACCESS.status(session)})
+            if clean == "/api/account/deletion":
+                session = self.require_session(csrf=False)
+                return self.send_json(200, {"ok": True, **ACCOUNT_DELETION.member_status(session)})
+            if clean == "/api/owner/account-deletions":
+                session = self.require_session(csrf=False)
+                return self.send_json(200, {"ok": True, **ACCOUNT_DELETION.owner_queue(session)})
             if clean == "/api/posts/scheduled":
                 session = self.require_session(csrf=False)
                 return self.send_json(200, {"ok": True, "posts": SCHEDULED_POSTS.mine(session["user"])})
@@ -1536,17 +1581,21 @@ class SPAHandler(SimpleHTTPRequestHandler):
                     not re.fullmatch(r"[A-Za-z0-9_.-]{1,160}", value) for value in (*posts, *comments)
                 ):
                     raise ValueError("Choose up to 64 post or comment identifiers.")
-                result = {"ok": True, "postIds": [], "commentIds": []}
-                with PLATFORM.connect() as db:
-                    for table, ids, field in (
-                        ("platform_posts", posts, "postIds"), ("platform_comments", comments, "commentIds"),
+                result = {"ok": True, "postIds": [], "commentIds": [], "erasedPostIds": [], "erasedCommentIds": []}
+                with closing(PLATFORM.connect()) as db, db:
+                    db.execute("BEGIN")
+                    for table, ids, removed, erased in (
+                        ("platform_posts", posts, "postIds", "erasedPostIds"),
+                        ("platform_comments", comments, "commentIds", "erasedCommentIds"),
                     ):
                         if ids:
                             placeholders = ",".join("?" for _ in ids)
-                            result[field] = [row[0] for row in db.execute(
-                                f"SELECT content_id FROM {table} WHERE moderation_status='removed' "
+                            for content_id, status in db.execute(
+                                f"SELECT content_id,moderation_status FROM {table} "
+                                f"WHERE moderation_status IN ('removed','account_erased') "
                                 f"AND content_id IN ({placeholders})", ids,
-                            )]
+                            ):
+                                result[removed if status == "removed" else erased].append(content_id)
                 return self.send_json(200, result)
             if clean == "/api/profile/invitations":
                 session = self.require_admin()

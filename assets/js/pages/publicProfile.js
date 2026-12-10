@@ -190,11 +190,12 @@ function renderReplies(replies, state, profile) {
   if (!replies.length) return emptyState("No replies yet", "This user hasn't joined a public conversation.");
   return `<div class="profile-reply-list">${replies.map((reply) => {
     const post = state.posts.find((item) => item.id === reply.postId);
-    const postAuthor = post ? getProfile(post.authorId) : null;
+    const erasedPost = post?.moderationStatus === "account_erased";
+    const postAuthor = post && !erasedPost ? getProfile(post.authorId) : null;
     return `<article class="profile-reply-card" id="activity-reply-${escapeHtml(reply.id)}" tabindex="-1">
       <div class="post-time">Replying on ${postAuthor ? `<a data-link href="${profilePath(postAuthor)}">${escapeHtml(postAuthor.displayName)}</a>` : "a post"} · ${timeAgo(reply.sampleDisplayAt || reply.createdAt)} ago</div>
       <div class="profile-reply-text">${renderMentions(reply.content, state.profiles, profilePath)}</div>
-      ${post ? `<div class="quoted-post">${renderMentions(post.content, state.profiles, profilePath)}</div>` : ""}
+      ${post ? `<div class="quoted-post" data-feed-quote-post="${escapeHtml(post.id)}">${erasedPost ? "Post deleted" : renderMentions(post.content, state.profiles, profilePath)}</div>` : ""}
       <div class="conversation-share-profile-actions">
         <a class="text-link" data-link href="${escapeHtml(conversationHref(reply.postId, { replyId:reply.id, from:profile.id, tab:"replies" }))}">View conversation</a>
         ${conversationShareButton(reply.postId, reply.id)}

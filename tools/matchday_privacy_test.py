@@ -16,6 +16,7 @@ sys.path.insert(0,str(ROOT/'assets'/'server'))
 sys.path.insert(0,str(ROOT/'tools'))
 from evidence_store import EvidenceStore
 from live_audience_arena import LiveAudienceArena, ARENA_ID, ARENA_CODE, REMOVED_REACTION_SENTINEL
+from platform_store import PlatformStore
 from server_contract_test import Client
 
 
@@ -30,9 +31,11 @@ class MatchdayPrivacyTest(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory(); self.addCleanup(self.temp.cleanup)
         env = patch.dict(os.environ,{'K1ND_DATA_DIR':self.temp.name}); env.start(); self.addCleanup(env.stop)
-        self.arena = LiveAudienceArena(EvidenceStore(ROOT),FictionalSafety())
+        evidence = EvidenceStore(ROOT)
+        PlatformStore(ROOT, evidence)
+        self.arena = LiveAudienceArena(evidence,FictionalSafety())
         self.sender = self.arena.join({'displayName':'Fictional Sender','roomCode':ARENA_CODE},
-                                      member_id="fictional_member")['session']
+                                      member_id="u_fan")['session']
         self.reader = self.arena.join({'displayName':'Fictional Reader','roomCode':ARENA_CODE})['session']
 
     def record(self,session,text):
@@ -114,7 +117,7 @@ class MatchdayPrivacyTest(unittest.TestCase):
         with self.arena.lock, self.arena.connect() as db:
             self.assertEqual(self.arena.safety_reaction(db, reaction), {
                 "reactionId": reaction, "arenaId": ARENA_ID, "participantId": self.sender["participantId"],
-                "memberId": "fictional_member", "displayName": self.sender["displayName"],
+                "memberId": "u_fan", "displayName": self.sender["displayName"],
                 "preview": target["safePreview"], "visibility": "visible", "visibilityAt": None,
             })
             self.assertIsNone(self.arena.safety_reaction(db, private["messageId"]))

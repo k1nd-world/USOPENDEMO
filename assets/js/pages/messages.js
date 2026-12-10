@@ -21,19 +21,24 @@ let stopCurrent = () => {};
 const validMessageId = value => typeof value === "string" && MESSAGE_ID.test(value);
 const announceActivity = () => window.dispatchEvent(new Event("k1nd:messages-activity"));
 
+function isDeletedPeer(peer) {
+  return peer?.deleted === true || (peer?.id === "" && peer?.handle === "" && peer.displayName === "Deleted member");
+}
+
 function peerName(peer) {
+  if (isDeletedPeer(peer)) return "Deleted member";
   return peer?.displayName || peer?.handle || "K1ND.WORLD member";
 }
 
 function avatar(peer) {
-  const url = visibleAvatarUrl(peer?.avatarUrl);
+  const url = isDeletedPeer(peer) ? "" : visibleAvatarUrl(peer?.avatarUrl);
   const safe = typeof url === "string" && /^\/(?:api\/profile\/avatars\/[0-9a-f]{32}\.jpg|assets\/images\/[A-Za-z0-9_-]+\.(?:avif|webp|svg|png|jpg|jpeg))$/u.test(url);
   const initials = peerName(peer).trim().split(/\s+/u).slice(0, 2).map(word => Array.from(word)[0] || "").join("").toUpperCase();
   return `<span class="message-user-chip" aria-hidden="true">${safe ? `<img src="${escapeHtml(url)}" alt="">` : escapeHtml(initials)}</span>`;
 }
 
 function profileHref(peer) {
-  return validMessageHandle(peer?.handle) ? "/user/" + encodeURIComponent(peer.handle) : "/feed";
+  return !isDeletedPeer(peer) && validMessageHandle(peer?.handle) ? "/user/" + encodeURIComponent(peer.handle) : null;
 }
 
 function post(body, signal) {
@@ -51,7 +56,8 @@ function timestamp(value) {
 
 function line(item, position) {
   const unread = Number.isSafeInteger(item.unread) && item.unread > 0 ? item.unread : 0;
-  const description = item.status === "requested" ? (item.incoming ? "Message request" : "Request sent")
+  const description = isDeletedPeer(item.peer) ? "Conversation closed"
+    : item.status === "requested" ? (item.incoming ? "Message request" : "Request sent")
     : item.status === "closed" ? "Conversation closed"
     : item.status === "declined" ? "Request declined" : (item.preview || "Open conversation");
   return `<li><a class="message-inbox-row" data-link href="${messagesHref({chat:item.id})}"${position === item.id ? ' aria-current="page"' : ""}>
@@ -75,16 +81,16 @@ const refreshButton = `<button class="messages-refresh" type="button" data-messa
 
 function threadHead(peer, thread) {
   const profile = profileHref(peer);
-  const hasTools = !!thread;
+  const hasTools = !!thread && !!profile;
   const open = thread?.status === "open";
   const canClose = open || (thread?.status === "requested" && !thread.incoming);
-  const action = typeof peer?.id === "string"
+  const action = typeof peer?.id === "string" && peer.id
     ? '<button type="button" data-message-action="block">Block account</button>'
     : `<a data-link href="${escapeHtml(profile)}">Block from profile</a>`;
   return `<header class="message-thread-head">
     ${backLink}${avatar(peer)}<div class="message-thread-person">
-      <h2 tabindex="-1"><a data-link href="${escapeHtml(profile)}">${escapeHtml(peerName(peer))}</a></h2>
-      ${validMessageHandle(peer?.handle) ? `<p>@${escapeHtml(peer.handle)}</p>` : ""}
+      <h2 tabindex="-1">${profile ? `<a data-link href="${escapeHtml(profile)}">${escapeHtml(peerName(peer))}</a>` : escapeHtml(peerName(peer))}</h2>
+      ${profile ? `<p>@${escapeHtml(peer.handle)}</p>` : ""}
     </div>${refreshButton}
     ${hasTools ? `<details class="message-thread-tools"><summary aria-label="Conversation options">${memberIcon("more")}</summary>
       <div class="message-thread-show-tools">
@@ -98,7 +104,8 @@ function threadHead(peer, thread) {
 function threadMessages(thread) {
   if (thread?.status === "requested" && thread.incoming) return "";
   if (!thread?.messages?.length) return "";
-  const rows = thread.messages.filter(message => validMessageId(message?.id) && ["me","peer"].includes(message.sender));
+  const rows = thread.messages.filter(message => validMessageId(message?.id) &&
+    (message.sender === "me" || (message.sender === "peer" && !isDeletedPeer(thread.peer))));
   if (!rows.length) return "";
   return `<ol class="message-log-list" aria-label="Conversation messages">${rows.map(message => `<li class="message-log-row${message.sender === "me" ? " is-sent" : ""}" data-message-row="${escapeHtml(message.id)}">
     <div class="message-bubble"><span class="visually-hidden">${message.sender === "me" ? "You: " : escapeHtml(peerName(thread.peer)) + ": "}</span>${escapeHtml(message.text)}</div>
@@ -108,10 +115,12 @@ function threadMessages(thread) {
 }
 
 function followGuidance(peer) {
-  return `<p>You can message once you both follow each other. <a class="text-link" data-link href="${escapeHtml(profileHref(peer))}">Open profile</a></p>`;
+  const profile = profileHref(peer);
+  return `<p>You can message once you both follow each other.${profile ? ` <a class="text-link" data-link href="${escapeHtml(profile)}">Open profile</a>` : ""}</p>`;
 }
 
 function threadNotice(thread, target) {
+  if (isDeletedPeer(thread?.peer)) return '<div class="message-request-card"><p>This conversation is closed. You can still read the messages you sent.</p></div>';
   if (!thread) return target?.canMessage === true ? "" : `<div class="message-request-card">${followGuidance(target)}</div>`;
   if (thread.status === "requested") return thread.incoming
     ? `<div class="message-request-card"><p>This person would like to message you. Accept to read their introduction and reply.</p>
@@ -241,7 +250,7 @@ export function renderMessages(outlet) {
     const scrollable = log.scrollHeight > log.clientHeight;
     log.tabIndex = scrollable ? 0 : -1;
     let kind = null;
-    if (!before && thread?.status === "open" && thread.canMessage === true) kind = "send";
+    if (!before && !isDeletedPeer(peer) && thread?.status === "open" && thread.canMessage === true) kind = "send";
     if (!thread && target?.canMessage === true) kind = "request";
     if (kind !== composeKind) {
       if (!kind) pausedDraft = compose.querySelector("textarea")?.value || "";
@@ -277,7 +286,8 @@ export function renderMessages(outlet) {
   async function markRead() {
     const thread = state.thread;
     const message = thread?.messages?.at(-1);
-    if (!active() || before || document.hidden || !thread?.unread || !validMessageId(message?.id) || lastRead === message.id) return;
+    if (!active() || before || document.hidden || !thread?.unread || isDeletedPeer(thread.peer)
+      || !validMessageId(message?.id) || lastRead === message.id) return;
     lastRead = message.id;
     const revision = state.revision;
     try {
@@ -437,7 +447,7 @@ export function renderMessages(outlet) {
   function reportMessage(button, messageId) {
     const thread = state.thread;
     const message = thread?.messages?.find(item => item.id === messageId && item.sender === "peer");
-    if (!message) return;
+    if (!message || isDeletedPeer(thread.peer)) return;
     const excerpt = Array.from(String(message.text || "")).slice(0, 180).join("");
     dismissDialog = openModal({title:"Report this message", onClose:() => { dismissDialog = null; },
       returnFocus:() => button.isConnected ? button : root.querySelector(".message-thread-person h2"),
@@ -517,7 +527,7 @@ export function renderMessages(outlet) {
     }
     if (button.dataset.messageReport) { reportMessage(button, button.dataset.messageReport); return; }
     const thread = state.thread;
-    if (!thread) return;
+    if (!thread || isDeletedPeer(thread.peer)) return;
     const action = button.dataset.messageAction;
     if (action === "tone-settings") { toneSettings(button, thread); return; }
     if (action === "close") { closeConversation(button, thread); return; }

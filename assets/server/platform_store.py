@@ -484,7 +484,8 @@ class PlatformStore:
                 WHERE token_hash<>? AND reserved_handle=? AND used_at IS NULL AND revoked_at IS NULL AND expires_at>?""",
                 (invite_hash, handle, now)).fetchone():
                 raise ValueError("That public handle is reserved. Choose a different handle.")
-            if db.execute("SELECT 1 FROM platform_users WHERE lower(json_extract(profile_json,'$.handle'))=?", (handle,)).fetchone():
+            if db.execute("SELECT 1 FROM platform_users WHERE user_id=? OR lower(json_extract(profile_json,'$.handle'))=?",
+                          (user_id, handle)).fetchone():
                 raise ValueError("That handle is already in use.")
             if previous_session:
                 db.execute("UPDATE auth_sessions SET revoked_at=? WHERE token_hash=?", (now, previous_session["tokenHash"]))

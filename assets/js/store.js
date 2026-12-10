@@ -430,6 +430,8 @@ export function isProfileHidden(profileId) {
 }
 const withdrawnPostIds = new Set();
 const withdrawnCommentIds = new Set();
+const erasedPostIds = new Set(state.posts.filter(item => item.moderationStatus === "account_erased").map(item => item.id));
+const erasedCommentIds = new Set(state.comments.filter(item => item.moderationStatus === "account_erased").map(item => item.id));
 
 // ---- subscription (so UI re-renders on any change) -------------------------
 const listeners = new Set();
@@ -470,8 +472,20 @@ export function useCurrentUser() { return currentUser(); }
 export function isServerAuthenticated() { return serverAuthenticated; }
 
 function withdrawnPost(post) {
-  return {id:post.id, authorId:post.authorId, moderationStatus:"removed", revision:post.revision};
+  return {id:post.id, moderationStatus:"removed", revision:post.revision};
 }
+
+function erasedContribution(item, content) {
+  return {
+    id:item.id, authorId:"u_erased_author", moderationStatus:"account_erased",
+    createdAt:item.createdAt, publicationId:null, content,
+  };
+}
+
+const erasedPost = post => erasedContribution(post, "Post deleted");
+const erasedComment = comment => ({
+  ...erasedContribution(comment, "Comment deleted"), postId:comment.postId, parentId:comment.parentId,
+});
 
 function hiddenCommentIds(comments, postIds, commentIds) {
   const hidden = new Set(commentIds), children = new Map();
@@ -485,28 +499,53 @@ function hiddenCommentIds(comments, postIds, commentIds) {
   return hidden;
 }
 
-function withholdWithdrawnComments(comments) {
-  if (!withdrawnPostIds.size && !withdrawnCommentIds.size) return comments;
-  const hidden = hiddenCommentIds(comments, withdrawnPostIds, withdrawnCommentIds);
-  return comments.filter(comment => !hidden.has(comment.id));
+function reconcilePublicPost(post) {
+  if (withdrawnPostIds.has(post.id)) return withdrawnPost(post);
+  if (post.moderationStatus === "account_erased") erasedPostIds.add(post.id);
+  return erasedPostIds.has(post.id) ? erasedPost(post) : post;
 }
 
-// Update the mirror without replacing unrelated screens or their active drafts.
-// Remember confirmed removals so an older in-flight feed response cannot revive them.
-export function applyServerRemovals({postIds, commentIds}) {
-  const confirmedPosts = new Set(postIds);
-  const posts = state.posts.filter(post => post.moderationStatus !== "removed" && confirmedPosts.has(post.id));
-  const changedPosts = new Set(posts.map(post => post.id));
-  const hidden = hiddenCommentIds(state.comments, changedPosts, commentIds);
-  const comments = state.comments.filter(comment => hidden.has(comment.id));
-  if (!posts.length && !comments.length) return {postIds:[], commentIds:[]};
-  const changedComments = new Set(comments.map(comment => comment.id));
-  for (const id of changedPosts) withdrawnPostIds.add(id);
-  for (const id of changedComments) withdrawnCommentIds.add(id);
-  state.posts = state.posts.map(post => changedPosts.has(post.id) ? withdrawnPost(post) : post);
-  state.comments = state.comments.filter(comment => !changedComments.has(comment.id));
-  persist();
-  return {postIds:[...changedPosts], commentIds:[...changedComments]};
+function reconcilePublicComments(comments) {
+  const hidden = hiddenCommentIds(comments, withdrawnPostIds, withdrawnCommentIds);
+  return comments.filter(comment => !hidden.has(comment.id)).map(comment => {
+    if (comment.moderationStatus === "account_erased") erasedCommentIds.add(comment.id);
+    return erasedCommentIds.has(comment.id) ? erasedComment(comment) : comment;
+  });
+}
+
+// Reconcile the mirror before redrawing. A confirmed erasure permanently
+// supersedes the original in this tab, including late bootstrap snapshots.
+export function applyServerRemovals({postIds = [], commentIds = [], erasedPostIds:erasedPosts = [], erasedCommentIds:erasedComments = []}) {
+  const confirmedPosts = new Set(postIds), confirmedErasedPosts = new Set(erasedPosts), confirmedErasedComments = new Set(erasedComments);
+  const changed = {postIds:[], commentIds:[], erasedPostIds:[], erasedCommentIds:[]};
+  state.posts = state.posts.map(post => {
+    if (post.moderationStatus === "removed") return post;
+    if (confirmedPosts.has(post.id)) {
+      withdrawnPostIds.add(post.id);
+      changed.postIds.push(post.id);
+      return withdrawnPost(post);
+    }
+    if (confirmedErasedPosts.has(post.id) && post.moderationStatus !== "account_erased") {
+      erasedPostIds.add(post.id);
+      changed.erasedPostIds.push(post.id);
+      return erasedPost(post);
+    }
+    return post;
+  });
+  const hidden = hiddenCommentIds(state.comments, withdrawnPostIds, commentIds);
+  state.comments = state.comments.filter(comment => {
+    if (!hidden.has(comment.id)) return true;
+    withdrawnCommentIds.add(comment.id);
+    changed.commentIds.push(comment.id);
+    return false;
+  }).map(comment => {
+    if (!confirmedErasedComments.has(comment.id) || comment.moderationStatus === "account_erased") return comment;
+    erasedCommentIds.add(comment.id);
+    changed.erasedCommentIds.push(comment.id);
+    return erasedComment(comment);
+  });
+  if (Object.values(changed).some(ids => ids.length)) persist();
+  return changed;
 }
 
 export function hydrateServerPlatform(payload = {}, notify = true) {
@@ -522,10 +561,8 @@ export function hydrateServerPlatform(payload = {}, notify = true) {
       };
     });
   }
-  if (Array.isArray(payload.posts)) state.posts = withdrawnPostIds.size
-    ? payload.posts.map(post => withdrawnPostIds.has(post.id) ? withdrawnPost(post) : post)
-    : payload.posts;
-  if (Array.isArray(payload.comments)) state.comments = withholdWithdrawnComments(payload.comments);
+  if (Array.isArray(payload.posts)) state.posts = payload.posts.map(reconcilePublicPost);
+  if (Array.isArray(payload.comments)) state.comments = reconcilePublicComments(payload.comments);
   if (payload.feedCursor === null || typeof payload.feedCursor === "string") state.feedCursor = payload.feedCursor;
   if (payload.social && !isOlderSocialSnapshot(payload.social)) serverSocial = payload.social;
   if (notify) emit();
@@ -533,12 +570,12 @@ export function hydrateServerPlatform(payload = {}, notify = true) {
 
 export function appendServerFeedPosts(payload) {
   const known = new Set(state.posts.map(post => post.id));
-  const posts = payload.posts.filter(post => post.publicationId && !known.has(post.id) && !withdrawnPostIds.has(post.id));
+  const posts = payload.posts.filter(post => post.publicationId && !known.has(post.id) && !withdrawnPostIds.has(post.id)).map(reconcilePublicPost);
   const ids = new Set(posts.map(post => post.id));
   const profiles = new Set(state.profiles.map(profile => profile.id));
   state.profiles.push(...payload.profiles.filter(profile => !profiles.has(profile.id)));
   state.posts.push(...posts);
-  state.comments.push(...withholdWithdrawnComments(payload.comments.filter(comment => ids.has(comment.postId))));
+  state.comments.push(...reconcilePublicComments(payload.comments.filter(comment => ids.has(comment.postId))));
   state.feedCursor = payload.feedCursor;
   const actor = serverAuthenticated ? currentUserId : null;
   if (payload.social?.viewerId === actor && !isOlderSocialSnapshot(payload.social)) {

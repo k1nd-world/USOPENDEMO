@@ -26,6 +26,7 @@ import { renderAbout } from "./pages/about.js?v=4.24.1.journeys2";
 import { renderSafety } from "./pages/safety.js";
 import { renderSafetyDrill } from "./pages/safetyDrill.js";
 import { renderAccountSecurity } from "./pages/accountSecurity.js";
+import { renderDeleteAccount } from "./pages/deleteAccount.js";
 import { renderPublicProfile } from "./pages/publicProfile.js?v=4.24.1.journeys1";
 import { renderMutedProfiles } from "./pages/mutedProfiles.js";
 import { renderBlockedAccounts } from "./pages/blockedAccounts.js";
@@ -68,7 +69,7 @@ const WORKSPACE_NAV = [
 function navCurrent(path) {
   if (path === "/") return "/feed";
   if (path === "/match-room") return "/arena";
-  if (["/verify", "/appeals", "/submissions", "/muted-profiles", "/blocked-accounts", "/owner", "/recover-account", "/account-security"].includes(path) || path.startsWith("/user/")) return "/profile";
+  if (["/verify", "/appeals", "/submissions", "/muted-profiles", "/blocked-accounts", "/owner", "/recover-account", "/account-security", "/delete-account"].includes(path) || path.startsWith("/user/")) return "/profile";
   return path;
 }
 
@@ -246,6 +247,7 @@ registerRoute("/about", renderAbout);
 registerRoute("/safety", renderSafety);
 registerRoute("/safety-drill", renderSafetyDrill);
 registerRoute("/account-security", renderAccountSecurity);
+registerRoute("/delete-account", renderDeleteAccount);
 registerRoute("/demo-lab", presenterOnly(renderDemoLab));
 registerRoute("/media-lab", presenterOnly(renderMediaLab));
 registerRoute("/hate-stress-test", presenterOnly(renderHateStressTest));
@@ -286,11 +288,17 @@ function updateNavActive(path) {
 onRouteChange(updateNavActive);
 
 async function boot() {
-  document.getElementById("app").innerHTML = `<main class="shell-main"><div class="card card-pad"><b>Opening K1ND.WORLD…</b></div></main>`;
   try { await bootstrapServerPlatform(); }
   catch (error) { console.error("Platform bootstrap failed", error); }
   mountShell();
-  startRouter(document.getElementById("outlet"));
+  const outlet = document.getElementById("outlet");
+  startRouter(outlet);
+  const splash = document.getElementById("launch-screen");
+  const restoreFocus = splash?.contains(document.activeElement);
+  document.getElementById("app").hidden = false;
+  if (splash) splash.hidden = true;
+  if (restoreFocus) outlet.focus({preventScroll:true});
+  document.dispatchEvent(new Event("k1nd:launch-ready"));
   startNotificationBadge();
   startMessageBadge();
   startFeedRemovals({
@@ -300,6 +308,9 @@ async function boot() {
     onChange:change => refreshRemovedContent(change, render),
   });
 }
-boot();
+boot().catch(error => {
+  console.error("K1ND.WORLD could not open", error);
+  document.dispatchEvent(new Event("k1nd:launch-error"));
+});
 
 export { verifiedSealSvg };

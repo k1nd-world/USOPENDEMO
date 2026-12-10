@@ -489,3 +489,31 @@ test("a failed discovery follow keeps the row and displays an inline error", asy
   assert.equal(following.has("a"), false);
   assert.equal(document.activeElement, first);
 });
+
+test("deleted post and comment placeholders preserve linked contributions without a synthetic profile", () => {
+  Object.assign(state.posts[0], {authorId:"u_erased_author", moderationStatus:"account_erased", content:"private stale post"});
+  state.comments = [
+    {id:"erased-parent", postId:"p1", authorId:"u_erased_author", moderationStatus:"account_erased", content:"private stale comment"},
+    {id:"retained-reply", postId:"p1", parentId:"erased-parent", authorId:"b", content:"Still part of this conversation"},
+  ];
+  window.location.search = "?post=p1&reply=retained-reply";
+  remount(); flush();
+  assert.match(outlet.root.html, /class="post-author">Deleted member<\/span>/);
+  assert.match(outlet.root.html, /class="c-name">Deleted member<\/span>/);
+  assert.match(outlet.root.html, /Post deleted[\s\S]+Comment deleted[\s\S]+Still part of this conversation/);
+  assert.match(outlet.root.html, /data-share-reply="retained-reply"/);
+  assert.match(outlet.root.html, /This conversation is read-only/);
+  assert.doesNotMatch(outlet.root.html, /private stale|u_erased_author|data-comment-input|data-action="follow"|data-action="reply"/);
+});
+
+test("an erased post leaves a reader’s unsent draft copyable in read-only history", () => {
+  state.comments = [{id:"retained", postId:"p1", authorId:"b", content:"Still public"}];
+  window.location.search = "?post=p1";
+  remount(); flush();
+  outlet.root.querySelectorAll("[data-comment-input]")[0].safeInput("Draft <reply> stays.");
+  Object.assign(state.posts[0], {authorId:"u_erased_author", moderationStatus:"account_erased", content:"Post deleted"});
+  remount(); flush();
+  assert.match(outlet.root.html, /data-comment-draft-copy rows="3" readonly>Draft &lt;reply&gt; stays\.<\/textarea>/);
+  assert.doesNotMatch(outlet.root.html, /data-comment-input/);
+  assert.match(outlet.root.html, /Still public/);
+});

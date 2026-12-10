@@ -3,7 +3,8 @@ import assert from "node:assert/strict";
 import { afterEach, beforeEach, mock, test } from "node:test";
 
 const pages = new URL("../assets/js/pages/", import.meta.url);
-let user, authenticated, access, requests, request, subscribers, outlet, mounts, disposed, cleanups, windowEvents;
+let user, authenticated, access, requests, request, subscribers, outlet, mounts, disposed, cleanups, windowEvents,
+  deletionMounts, deletionDisposals;
 const owner = { id:"fictional-owner", handle:"n1m", role:"observer", personalProfile:true };
 const closed = () => ({ eligible:true, unlocked:false, expiresAt:null });
 const opened = () => ({ eligible:true, unlocked:true, expiresAt:new Date(Date.now() + 60000).toISOString() });
@@ -11,6 +12,10 @@ function update(value) { access = value; [...subscribers].forEach(listener => li
 async function action(stage, actor, password) { requests.push({ stage, actor, password }); const next = await request(stage, actor, password); update(next); return next; }
 mock.module(new URL("../store.js?v=4.24.1.brand1", pages), { exports:{ useCurrentUser:() => user, isServerAuthenticated:() => authenticated } });
 mock.module(new URL("../lib/publishingAccess.js", pages), { exports:{ mountPublishingAccess:() => () => {} } });
+mock.module(new URL("../lib/accountDeletionOwner.js", pages), { exports:{ mountAccountDeletionOwner:(_panel, isAllowed) => {
+  deletionMounts.push(isAllowed);
+  return () => { deletionDisposals++; };
+} } });
 mock.module(new URL("../lib/hostedMatchdayOwner.js", pages), { exports:{ mountHostedMatchdayOwner:() => () => {} } });
 mock.module(new URL("../lib/ownerAccess.js", pages), { exports:{
   isOwnerActor:actor => !!actor?.id && actor.handle === "n1m",
@@ -53,6 +58,7 @@ beforeEach(() => {
   user = { ...owner }; authenticated = true; access = closed(); requests = []; subscribers = new Set();
   request = async stage => stage === "unlock" ? opened() : closed();
   outlet = new Outlet(); mounts = []; disposed = 0; cleanups = []; windowEvents = new Map();
+  deletionMounts = []; deletionDisposals = 0;
   globalThis.window = {
     location:{search:""},
     addEventListener(name, callback) { if (!windowEvents.has(name)) windowEvents.set(name, new Set()); windowEvents.get(name).add(callback); },
@@ -65,7 +71,7 @@ afterEach(() => { cleanups.forEach(cleanup => cleanup()); mock.timers.reset(); }
 
 test("guest and non-owner direct routes do not request or mount private tools", async () => {
   authenticated = false; await mount();
-  assert.equal(requests.length, 0); assert.equal(mounts.length, 0);
+  assert.equal(requests.length, 0); assert.equal(mounts.length, 0); assert.equal(deletionMounts.length, 0);
   assert.match(outlet.innerHTML, /unavailable to this account/); assert.doesNotMatch(outlet.innerHTML, /@n1m/);
   authenticated = true; user.handle = "hq"; await mount();
   assert.equal(requests.length, 0); assert.equal(mounts.length, 0);
@@ -106,7 +112,9 @@ test("unlock keeps identity, clears password immediately and mounts all four wor
   assert.equal(node("unlock-form").hidden, true);
   assert.match(node("status").textContent, /^Locks at /);
   assert.doesNotMatch(node("status").textContent, /password|personal profile/i);
-  for (const selector of ["hosted-matchday-owner", "profile-invitations", "post-submissions-review", "server-reports", "server-appeals"]) assert.match(node("workflows").innerHTML, new RegExp(`data-${selector}`));
+  for (const selector of ["hosted-matchday-owner", "profile-invitations", "account-deletion-owner", "post-submissions-review", "server-reports", "server-appeals"]) assert.match(node("workflows").innerHTML, new RegExp(`data-${selector}`));
+  assert.equal(deletionMounts.length, 1);
+  assert.equal(deletionMounts[0](), true);
   assert.equal(document.activeElement, node("access-heading"));
   update(opened()); assert.equal(mounts.length, 1);
 });
@@ -145,6 +153,7 @@ test("empty and unconfirmed unlocks ask for the independent Owner password", asy
 test("expiry, confirmed lock and failed lock immediately clear workflow contents", async () => {
   request = async () => opened(); await mount();
   update(closed()); assert.equal(disposed, 1); assert.equal(node("workflows").innerHTML, "");
+  assert.equal(deletionDisposals, 1); assert.equal(deletionMounts[0](), false);
   assert.equal(mounts[0].isAllowed(), false); assert.equal(node("unlock-form").hidden, false);
   update(opened()); assert.equal(mounts.length, 2);
   request = async () => { throw new Error("Fictional lost lock response"); };

@@ -333,6 +333,20 @@ body.public-experience-active .product-topbar .account-popover #session-logout {
   font: 400 1rem/1.5 var(--font-sans);
 }
 .account-security-form input[readonly] { background: var(--soft); }
+.account-deletion .account-deletion-consent {
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  gap: 12px;
+  min-height: 48px;
+  overflow-wrap: anywhere;
+}
+.account-deletion .account-deletion-consent input {
+  width: 22px;
+  height: 22px;
+  min-height: 0;
+  padding: 0;
+  accent-color: var(--ink);
+}
 .account-security-form img { max-width: 100%; height: auto; }
 .account-security-form .action-error { margin: 0; }
 .account-security-actions { display: flex; flex-wrap: wrap; gap: 8px; }

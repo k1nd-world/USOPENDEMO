@@ -1,4 +1,4 @@
-import { isServerAuthenticated } from "../store.js?v=4.24.1.brand1";
+import { isServerAuthenticated, useCurrentUser } from "../store.js?v=4.24.1.brand1";
 import { serverRequest } from "../serverPlatform.js?v=4.24.1.brand1";
 import { escapeHtml } from "../lib/util.js";
 import { mountPasskeySettings } from "../lib/passkeySettings.js";
@@ -13,10 +13,12 @@ const passwordField = '<label class="field"><span>Current sign-in password</span
 const codeField = '<label class="field"><span>Authenticator or backup code</span><input name="code" inputmode="numeric" autocomplete="one-time-code" required maxlength="40"></label>';
 
 export function renderAccountSecurity(outlet) {
+  const personal = isServerAuthenticated() && useCurrentUser()?.personalProfile === true;
   outlet.innerHTML = `<section class="auth-shell account-security"><div class="card account-security-card">
     <h1>Account security</h1>
     ${isServerAuthenticated() ? '<section class="account-security-section" data-passkey-settings hidden></section><section class="account-security-section"><h2>Authenticator app</h2><p data-phone-status role="status">Checking two-step verification…</p><div class="account-security-panel" data-phone-settings></div></section>'
       : '<p>Sign in to manage two-step verification.</p><a class="btn btn-teal" data-link href="/sign-in?next=account-security">Sign in</a>'}
+    ${personal ? '<section class="account-security-section"><h2>Manage account</h2><p>Make or check a request to delete your personal profile.</p><div><a class="text-link" data-link href="/delete-account">Delete my account</a></div></section>' : ""}
     <nav class="safety-links" aria-label="Account links">
       <a class="text-link" data-link href="/safety#privacy-requests">Privacy requests</a>
       <a class="text-link" data-link href="/profile">Back to my profile</a>

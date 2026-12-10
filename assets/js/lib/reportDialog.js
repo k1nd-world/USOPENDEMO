@@ -22,12 +22,12 @@ function safeImage(value) {
   );
 }
 
-function contextHtml({targetType, text, author, imageUrl, imageAlt}) {
+function contextHtml({targetType, targetId, text, author, imageUrl, imageAlt}) {
   const image = targetType === "post" && safeImage(imageUrl);
   const excerpt = reportExcerpt(text);
   const photoOnly = image && (!excerpt || /^[📷📸\s]+$/u.test(excerpt));
   const description = reportExcerpt(imageAlt || "Attached image", 160);
-  return `<section class="report-dialog-context" aria-label="${targetType === "post" ? "Post" : "Comment"} being reported">
+  return `<section class="report-dialog-context" data-feed-report-id="${escapeHtml(targetId)}" data-feed-report-type="${targetType}" aria-label="${targetType === "post" ? "Post" : "Comment"} being reported">
     <p class="report-dialog-target">${targetType === "post" ? "Post" : "Comment"}${author ? ` by <strong>${escapeHtml(reportExcerpt(author, 60))}</strong>` : ""}</p>
     ${!photoOnly && excerpt ? `<blockquote>${escapeHtml(excerpt)}</blockquote>` : ""}
     ${image ? `<figure><img src="${escapeHtml(imageUrl)}" alt="${escapeHtml(description)}"><figcaption>${escapeHtml(description)}</figcaption></figure>` : ""}
@@ -40,7 +40,7 @@ export function openReportDialog({user, targetType, targetId, text = "", author 
   const route = window.location.pathname + window.location.search + (window.location.hash || "");
   const currentContext = () => reportStore.isServerAuthenticated() && reportStore.useCurrentUser().id === user.id &&
     window.location.pathname + window.location.search + (window.location.hash || "") === route;
-  const context = contextHtml({targetType, text, author, imageUrl, imageAlt});
+  const context = contextHtml({targetType, targetId, text, author, imageUrl, imageAlt});
   const disclosure = '<p class="report-dialog-disclosure">Your report is sent privately to the moderation team and saved with your account.</p>';
   const closeHook = () => { if (currentContext()) onClose?.(); };
 

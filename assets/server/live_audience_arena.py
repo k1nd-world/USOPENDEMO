@@ -337,6 +337,11 @@ class LiveAudienceArena:
         participant_id = "arena_fan_" + uuid.uuid4().hex
         now = time.time()
         with self.lock, self.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            if member_id is not None and not db.execute(
+                "SELECT 1 FROM platform_users WHERE user_id=? AND active=1", (member_id,)
+            ).fetchone():
+                raise PermissionError("Sign in again before joining with your member profile.")
             if event_slug is not None:
                 hosted = self._hosted_event(db)
                 arena_id = HOSTED_EVENT_ID

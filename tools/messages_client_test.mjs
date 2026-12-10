@@ -198,3 +198,17 @@ test("Block returns to inbox after a shell redraw but cannot redirect a later na
   blockOptions.onBlocked();
   assert.equal(route,"");
 });
+
+test("a deleted member has private read-only history without identity or account actions", async () => {
+  const peer = {...PERSON, deleted:true, avatarUrl:"/assets/images/private-old.jpg"};
+  const mine = {id:SENT, sender:"me", text:"My retained message"};
+  request = async () => payload(seed({peer,status:"closed",canMessage:false,messages:[incoming,mine]}));
+  const {part} = mount();
+  await settle();
+  assert.match(part("header").innerHTML, /<h2 tabindex="-1">Deleted member<\/h2>/);
+  assert.doesNotMatch(part("header").innerHTML, /fixtureblair|private-old|Block|Conversation options|href="\/user/);
+  assert.match(part("notice").innerHTML, /This conversation is closed/);
+  assert.match(part("log").innerHTML, /My retained message/);
+  assert.doesNotMatch(part("log").innerHTML, /opening|data-message-report/);
+  assert.equal(part("compose").innerHTML, "");
+});

@@ -400,8 +400,9 @@ export function renderFeed(outlet) {
 }
 
 function feedSidebar(signedIn, posts) {
-  const community = posts.filter(post => !post.sampleDisplayAt);
-  const people = [...new Set((community.length ? community : posts).map(post => post.authorId))]
+  const attributed = posts.filter(post => !isErasedContribution(post));
+  const community = attributed.filter(post => !post.sampleDisplayAt);
+  const people = [...new Set((community.length ? community : attributed).map(post => post.authorId))]
     .map(getProfile).filter(Boolean).slice(0, 3);
   return `
     <aside class="product-feed-aside" aria-label="Around K1ND.WORLD">
@@ -436,47 +437,65 @@ function observerBanner() {
   </div>`;
 }
 
+function isErasedContribution(item) {
+  return item.moderationStatus === "account_erased" || item.authorId === "u_erased_author";
+}
+
+function contributionAuthor(item) {
+  return isErasedContribution(item) ? null : getProfile(item.authorId) || { displayName:"Unknown", avatarUrl:"" };
+}
+
+function authorAvatar(author, small = false) {
+  const avatarClass = small ? "avatar avatar-sm" : "avatar";
+  if (!author) return `<span class="avatar-link" aria-hidden="true"><span class="${avatarClass}"></span></span>`;
+  return `<a class="avatar-link" data-link href="${profilePath(author)}" aria-label="View ${escapeHtml(author.displayName)}'s profile">
+    <img class="${avatarClass}" src="${escapeHtml(visibleAvatarUrl(author.avatarUrl || ""))}" alt=""></a>`;
+}
+
+function authorName(author, className) {
+  return author ? `<a class="${className} user-link" data-link href="${profilePath(author)}">${escapeHtml(author.displayName)}</a>`
+    : `<span class="${className}">Deleted member</span>`;
+}
+
 function renderPost(p, viewer, s, publicMode, request, mediaFirst = false) {
-  const a = getProfile(p.authorId) || { displayName: "Unknown", avatarUrl: "" };
+  const a = contributionAuthor(p);
   const liked = !!viewer && hasLiked(viewer.id, p.id);
   const likeCount = getLikeCount(p.id);
   const comments = visibleConversationComments(s, p.id, isProfileHidden);
   const focused = request.postId === p.id;
-  const photo = postPhotoHtml(p);
+  const photo = a ? postPhotoHtml(p) : "";
   const visibleProfiles = s.profiles.filter(profile => !isProfileBlocked(profile.id));
+  const commentView = {user:viewer, publicMode, profiles:visibleProfiles, linkedReplyId:focused ? request.replyId : null, readOnly:!a};
 
   return `
     <article class="post" id="post-${escapeHtml(p.id)}" tabindex="-1">
       <header class="post-head">
-        <a class="avatar-link" data-link href="${profilePath(a)}" aria-label="View ${escapeHtml(a.displayName)}'s profile">
-          <img class="avatar" src="${escapeHtml(visibleAvatarUrl(a.avatarUrl || ""))}" alt="">
-        </a>
+        ${authorAvatar(a)}
         <div class="post-author-block">
           <div class="post-author-row">
-            <a class="post-author user-link" data-link href="${profilePath(a)}">${escapeHtml(a.displayName)}</a>
+            ${authorName(a, "post-author")}
             ${feedFollowButton(viewer, a, p.id)}
           </div>
           <div class="post-time post-metadata">
-            <span>@${escapeHtml(a.handle || a.id)}</span>
+            ${a ? `<span>@${escapeHtml(a.handle || a.id)}</span>` : ""}
             ${postDateHtml(p.sampleDisplayAt || p.createdAt)}
             ${p.editedAt ? "<span>Edited</span>" : ""}
-            <span>${escapeHtml(p.sport)}${p.sampleDisplayAt ? " · Sample post" : ""}</span>
-            ${authorBadges(a, { hideRole: publicMode })}
+            ${a ? `<span>${escapeHtml(p.sport)}${p.sampleDisplayAt ? " · Sample post" : ""}</span>${authorBadges(a, { hideRole: publicMode })}` : ""}
           </div>
         </div>
-        ${publicMode ? "" : `<button class="trust-icon-btn" data-action="trust" data-type="post" data-id="${p.id}" title="Open K1ND.WORLD Trust Trail">🛡</button>`}
-        ${postActionsButton(p, viewer, !viewer || canComment(viewer) || canBlockProfile(viewer, a))}
-        ${viewer?.id === p.authorId && p.publicationId ? "" : reportControl(viewer, "post", p.id)}
+        ${publicMode || !a ? "" : `<button class="trust-icon-btn" data-action="trust" data-type="post" data-id="${p.id}" title="Open K1ND.WORLD Trust Trail">🛡</button>`}
+        ${a ? postActionsButton(p, viewer, !viewer || canComment(viewer) || canBlockProfile(viewer, a)) : ""}
+        ${!a || (viewer?.id === p.authorId && p.publicationId) ? "" : reportControl(viewer, "post", p.id)}
       </header>
 
       ${mediaFirst ? photo : ""}
-      <div class="post-body">${renderMentions(p.content, visibleProfiles, profilePath)}</div>
+      <div class="post-body">${a ? renderMentions(p.content, visibleProfiles, profilePath) : "Post deleted"}</div>
       ${mediaFirst ? "" : photo}
 
       <div class="post-actions conversation-share-actions">
-        ${memberControl(viewer, "Like post", `act ${liked ? "act-on" : ""}`,
+        ${a ? memberControl(viewer, "Like post", `act ${liked ? "act-on" : ""}`,
           `${heartIcon(liked)} <span>${likeCount}</span>`,
-          `data-action="like" data-id="${escapeHtml(p.id)}" aria-pressed="${liked}"`, `${likeCount} likes`, p.id)}
+          `data-action="like" data-id="${escapeHtml(p.id)}" aria-pressed="${liked}"`, `${likeCount} likes`, p.id) : ""}
         <button type="button" class="act feed-thread-action" data-action="thread" data-id="${p.id}" aria-label="Comments, ${comments.length}" aria-controls="thread-${p.id}" aria-expanded="${openThreads.has(p.id)}">${commentIcon()} <span>Comments</span>${comments.length ? ` <span class="feed-thread-count">${comments.length}</span>` : ""}</button>
         ${conversationShareButton(p.id)}
       </div>
@@ -484,7 +503,7 @@ function renderPost(p, viewer, s, publicMode, request, mediaFirst = false) {
 
       <div class="comments" id="thread-${p.id}" ${openThreads.has(p.id) ? "" : "hidden"}>
         ${focused ? `<h2 class="conversation-comments-heading">Comments</h2>${comments.length ? "" : '<p class="conversation-comments-empty">No comments yet.</p>'}` : ""}
-        ${comments.filter((c) => !c.parentId).map((c) => renderComment(c, comments, viewer, publicMode, visibleProfiles, focused ? request.replyId : null)).join("")}
+        ${comments.filter((c) => !c.parentId).map((c) => renderComment(c, comments, commentView)).join("")}
         ${commentComposer(p, viewer, publicMode, request, comments)}
       </div>
     </article>`;
@@ -531,52 +550,57 @@ function feedFollowButton(viewer, author, postId) {
 }
 
 function replyAction(comment, viewer) {
-  if (!canComment(viewer, comment.postId, comment.id)) return "";
+  if (isErasedContribution(comment) || !canComment(viewer, comment.postId, comment.id)) return "";
   return `<button class="reply-action" data-action="reply" data-id="${escapeHtml(comment.id)}" data-post="${escapeHtml(comment.postId)}" data-author="${escapeHtml(comment.authorId)}">Reply</button>`;
 }
 
-function renderComment(c, comments, user, publicMode, profiles, linkedReplyId) {
-  const a = getProfile(c.authorId) || { displayName: "Unknown", avatarUrl: "" };
+function renderComment(c, comments, context) {
+  const {user, publicMode, profiles, linkedReplyId, readOnly} = context;
+  const a = contributionAuthor(c);
   const replies = comments.filter(reply => reply.parentId === c.id);
   return `
     <div class="comment-thread" id="comment-${escapeHtml(c.id)}" tabindex="-1"${c.id === linkedReplyId ? " data-linked-reply" : ""}>
       <div class="comment">
-        <a class="avatar-link" data-link href="${profilePath(a)}" aria-label="View ${escapeHtml(a.displayName)}'s profile">
-          <img class="avatar avatar-sm" src="${escapeHtml(visibleAvatarUrl(a.avatarUrl || ""))}" alt="">
-        </a>
+        ${authorAvatar(a, true)}
         <div class="body">
           <div class="c-top">
-            <a class="c-name user-link" data-link href="${profilePath(a)}">${escapeHtml(a.displayName)}</a>
-            ${authorBadges(a, { hideRole: publicMode })}
+            ${authorName(a, "c-name")}
+            ${a ? authorBadges(a, { hideRole: publicMode }) : ""}
             <span class="c-time">· ${timeAgo(c.sampleDisplayAt || c.createdAt)} ago</span>
           </div>
-          <div class="c-text">${renderMentions(c.content, profiles, profilePath)}</div>
+          <div class="c-text">${a ? renderMentions(c.content, profiles, profilePath) : "Comment deleted"}</div>
           <div class="conversation-share-comment-actions">
-            ${replyAction(c, user)}
+            ${readOnly ? "" : replyAction(c, user)}
             ${conversationShareButton(c.postId, c.id, "comment")}
           </div>
         </div>
-        ${publicMode ? "" : `<button class="trust-icon-btn" data-action="trust" data-type="comment" data-id="${c.id}" title="Open K1ND.WORLD Trust Trail">🛡</button>`}
-        ${reportControl(user, "comment", c.id, c.postId)}
+        ${publicMode || !a ? "" : `<button class="trust-icon-btn" data-action="trust" data-type="comment" data-id="${c.id}" title="Open K1ND.WORLD Trust Trail">🛡</button>`}
+        ${a ? reportControl(user, "comment", c.id, c.postId) : ""}
       </div>
-      ${replies.length ? `<div class="comment-replies">${replies.map((r) => renderReply(r, user, publicMode, comments, profiles, linkedReplyId)).join("")}</div>` : ""}
+      ${replies.length ? `<div class="comment-replies">${replies.map((r) => renderReply(r, comments, context)).join("")}</div>` : ""}
     </div>`;
 }
 
-function renderReply(c, user, publicMode, comments, profiles, linkedReplyId) {
-  const a = getProfile(c.authorId) || { displayName: "Unknown", avatarUrl: "" };
+function renderReply(c, comments, context) {
+  const {user, publicMode, profiles, linkedReplyId, readOnly} = context;
+  const a = contributionAuthor(c);
   const replies = comments.filter(reply => reply.parentId === c.id);
   return `<div class="comment-reply-branch"><div class="comment reply-comment" id="comment-${escapeHtml(c.id)}" tabindex="-1"${c.id === linkedReplyId ? " data-linked-reply" : ""}>
-    <a class="avatar-link" data-link href="${profilePath(a)}"><img class="avatar avatar-sm" src="${escapeHtml(visibleAvatarUrl(a.avatarUrl || ""))}" alt=""></a>
-    <div class="body"><div class="c-top"><a class="c-name user-link" data-link href="${profilePath(a)}">${escapeHtml(a.displayName)}</a>${authorBadges(a, { hideRole: publicMode })}<span class="c-time">· ${timeAgo(c.sampleDisplayAt || c.createdAt)} ago</span></div><div class="c-text">${renderMentions(c.content, profiles, profilePath)}</div>
-      <div class="conversation-share-comment-actions">${replyAction(c, user)}${conversationShareButton(c.postId, c.id)}</div>
+    ${authorAvatar(a, true)}
+    <div class="body"><div class="c-top">${authorName(a, "c-name")}${a ? authorBadges(a, { hideRole: publicMode }) : ""}<span class="c-time">· ${timeAgo(c.sampleDisplayAt || c.createdAt)} ago</span></div><div class="c-text">${a ? renderMentions(c.content, profiles, profilePath) : "Comment deleted"}</div>
+      <div class="conversation-share-comment-actions">${readOnly ? "" : replyAction(c, user)}${conversationShareButton(c.postId, c.id)}</div>
     </div>
-    ${publicMode ? "" : `<button class="trust-icon-btn" data-action="trust" data-type="comment" data-id="${c.id}" title="Open K1ND.WORLD Trust Trail">🛡</button>`}
-    ${reportControl(user, "comment", c.id, c.postId)}
-  </div>${replies.length ? `<div class="comment-replies">${replies.map(reply => renderReply(reply, user, publicMode, comments, profiles, linkedReplyId)).join("")}</div>` : ""}</div>`;
+    ${publicMode || !a ? "" : `<button class="trust-icon-btn" data-action="trust" data-type="comment" data-id="${c.id}" title="Open K1ND.WORLD Trust Trail">🛡</button>`}
+    ${a ? reportControl(user, "comment", c.id, c.postId) : ""}
+  </div>${replies.length ? `<div class="comment-replies">${replies.map(reply => renderReply(reply, comments, context)).join("")}</div>` : ""}</div>`;
 }
 
 function commentComposer(p, user, publicMode, request, comments) {
+  if (isErasedContribution(p)) {
+    const saved = commentDrafts[p.id];
+    return `<div class="locked-note"><div class="cc-input"><p>This conversation is read-only.</p>
+      ${saved ? `<label class="field"><span>Copy your unsent draft</span><textarea data-comment-draft-copy rows="3" readonly>${escapeHtml(saved)}</textarea></label>` : ""}</div></div>`;
+  }
   if (!canComment(user, p.id)) {
     if (user?.personalProfile) return `<div class="locked-note">${p.publicationId
       ? "Comments are unavailable on this post." : "This sample conversation is read-only."}</div>`;
@@ -585,7 +609,8 @@ function commentComposer(p, user, publicMode, request, comments) {
   }
   const draft = escapeHtml(commentDrafts[p.id] || "");
   const replyTarget = replyTargets[p.id];
-  const replyUnavailable = !!replyTarget && !comments.some(comment => comment.id === replyTarget.commentId);
+  const replyUnavailable = !!replyTarget && !comments.some(comment =>
+    comment.id === replyTarget.commentId && !isErasedContribution(comment));
   const replyTo = replyTarget && getProfile(replyTarget.authorId);
   const envelope = getConversationEnvelope({ postId:p.id, parentId:replyTarget?.commentId, currentAuthorId:user.id });
   const contextLabel = replyTo?.isAthlete

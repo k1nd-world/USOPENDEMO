@@ -52,6 +52,8 @@ test("member form has short host/code guidance and only safe sign-in continuatio
   assert.equal(recoverySignInHref("?next=submissions&case=sub_focused"),"/sign-in?next=submissions&case=sub_focused&account=personal");
   assert.equal(recoveryHref("?next=https://fictional.invalid&code=SECRET&password=SECRET"),"/recover-account");
   assert.equal(recoveryHref("?next=conversation&post=//fictional.invalid"),"/recover-account");
+  assert.equal(recoveryHref("?next=delete-account&reference=PRIVATE&case=unrelated"),"/recover-account?next=delete-account");
+  assert.equal(recoverySignInHref("?next=delete-account&reference=PRIVATE"),"/sign-in?next=delete-account&account=personal");
 });
 test("local handle/code/password/confirmation corrections focus the right field without a request",async()=>{
   await outlet.form.fire("submit");assert.equal(document.activeElement,field("handle"));
