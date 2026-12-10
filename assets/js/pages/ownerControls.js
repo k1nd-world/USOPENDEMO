@@ -2,6 +2,7 @@ import { useCurrentUser, isServerAuthenticated } from "../store.js?v=4.24.1.bran
 import { escapeHtml } from "../lib/util.js";
 import { mountAvatarReview } from "../lib/profilePhoto.js";
 import { mountHostedMatchdayOwner } from "../lib/hostedMatchdayOwner.js";
+import { mountPublishingAccess } from "../lib/publishingAccess.js";
 import {
   isOwnerActor, getOwnerAccess, subscribeOwnerAccess,
   refreshOwnerAccess, unlockOwnerAccess, lockOwnerAccess,
@@ -16,7 +17,10 @@ export function renderOwnerControls(outlet, mountWorkflows) {
       <p>Owner controls are unavailable to this account.</p><a class="btn btn-ghost" data-link href="/profile">Back to my profile</a></section>`;
     return () => {};
   }
-  let alive = true, verified = false, busy = false, workflowCleanup = null, avatarCleanup = null, matchdayCleanup = null, mounted = false;
+  const linkedAvatars = new URLSearchParams(window.location.search).getAll("avatar");
+  const focusedAvatar = linkedAvatars.length === 1 && /^[a-f0-9]{32}$/.test(linkedAvatars[0]) ? linkedAvatars[0] : null;
+  let alive = true, verified = false, busy = false, workflowCleanup = null, avatarCleanup = null,
+    matchdayCleanup = null, publishingCleanup = null, mounted = false;
   outlet.innerHTML = `<div class="owner-controls-page" data-owner-controls>
     <div class="page-head"><div><span class="eyebrow">Private account tools</span><h1>Owner controls</h1></div>
       <div class="entry-auth-actions"><a class="text-link" data-link href="/safety-drill">Safety drill</a>
@@ -56,8 +60,8 @@ export function renderOwnerControls(outlet, mountWorkflows) {
   function allowed() { return current() && verified && !busy && getOwnerAccess(actor).unlocked; }
   function unmount() {
     if (mounted) {
-      mounted = false; workflowCleanup?.(); avatarCleanup?.(); matchdayCleanup?.();
-      workflowCleanup = avatarCleanup = matchdayCleanup = null;
+      mounted = false; workflowCleanup?.(); avatarCleanup?.(); matchdayCleanup?.(); publishingCleanup?.();
+      workflowCleanup = avatarCleanup = matchdayCleanup = publishingCleanup = null;
     }
     workflows.hidden = true;
     workflows.innerHTML = "";
@@ -89,6 +93,7 @@ export function renderOwnerControls(outlet, mountWorkflows) {
       workflows.innerHTML = `<section class="adm-section" data-safety-inbox></section>
         <section class="adm-section" data-hosted-matchday-owner aria-labelledby="hosted-match-title"></section>
         <section class="adm-section" data-profile-invitations></section>
+        <section class="adm-section" data-publishing-access></section>
         <section class="adm-section" data-account-recovery-issue></section>
         <section class="adm-section" data-avatar-review></section>
         <section class="adm-section" data-post-submissions-review></section>
@@ -97,7 +102,12 @@ export function renderOwnerControls(outlet, mountWorkflows) {
       workflows.hidden = false;
       mounted = true;
       workflowCleanup = mountWorkflows?.(workflows, allowed) || null;
-      avatarCleanup = mountAvatarReview(workflows.querySelector?.("[data-avatar-review]"), allowed);
+      const initialFocus = document.activeElement;
+      avatarCleanup = mountAvatarReview(workflows.querySelector?.("[data-avatar-review]"), allowed, {
+        focusedId:focusedAvatar,
+        mayFocus:() => [initialFocus, heading, page.querySelector("h1")].includes(document.activeElement),
+      });
+      publishingCleanup = mountPublishingAccess(workflows.querySelector?.("[data-publishing-access]"), allowed);
       matchdayCleanup = mountHostedMatchdayOwner(workflows.querySelector?.("[data-hosted-matchday-owner]"), allowed);
     }
   }

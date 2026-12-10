@@ -11,10 +11,10 @@ export async function enforceOnServer({ userId, contentType, text, clientDecisio
   });
 }
 
-export async function commitPublicationOnServer({ userId, contentType, text, receiptId, signature, metadata }) {
+export async function commitPublicationOnServer({ userId, contentType, text, receiptId, signature, metadata, schedule }) {
   return request("/api/publications/commit", {
     method:"POST", headers:{ "Content-Type":"application/json" },
-    body:JSON.stringify({ userId, contentType, text, receiptId, signature, metadata:metadata || {} }),
+    body:JSON.stringify({ userId, contentType, text, receiptId, signature, metadata:metadata || {}, schedule }),
   });
 }
 

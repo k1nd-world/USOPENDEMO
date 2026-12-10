@@ -46,8 +46,8 @@ def init_notifications(db):
             comment_id TEXT REFERENCES platform_comments(content_id),
             kind TEXT NOT NULL CHECK (kind IN ('mention','comment','reply',
                 'submission_approved','submission_declined','appeal_upheld','appeal_overturned','appeal_corrected',
-                'safety_reported','safety_held','safety_restored','safety_removed')),
-            case_type TEXT CHECK (case_type IN ('submission','appeal','safety')),
+                'safety_reported','safety_held','safety_restored','safety_removed','avatar_pending')),
+            case_type TEXT CHECK (case_type IN ('submission','appeal','safety','avatar')),
             case_id TEXT,
             content_kind TEXT CHECK (content_kind IN ('post','comment','reply','reaction','avatar')),
             created_at TEXT NOT NULL,
@@ -59,7 +59,9 @@ def init_notifications(db):
                 OR (case_type IS NOT NULL AND case_type='appeal' AND case_id IS NOT NULL AND post_id IS NULL AND comment_id IS NULL
                     AND kind IN ('appeal_upheld','appeal_overturned','appeal_corrected'))
                 OR (case_type IS NOT NULL AND case_type='safety' AND case_id IS NOT NULL AND post_id IS NULL AND comment_id IS NULL
-                    AND kind IN ('safety_reported','safety_held','safety_restored','safety_removed')))
+                    AND kind IN ('safety_reported','safety_held','safety_restored','safety_removed'))
+                OR (case_type IS NOT NULL AND case_type='avatar' AND case_id IS NOT NULL AND post_id IS NULL AND comment_id IS NULL
+                    AND content_kind IS NOT NULL AND content_kind='avatar' AND kind='avatar_pending'))
         )""")
 
     # A savepoint also works when initialization is inside another transaction.
@@ -73,7 +75,7 @@ def init_notifications(db):
         columns = {row[1] for row in db.execute("PRAGMA table_info(member_notifications)")}
         if not columns:
             create_table("member_notifications")
-        elif "'avatar'" not in db.execute("SELECT sql FROM sqlite_master WHERE name='member_notifications'").fetchone()[0]:
+        elif "'avatar_pending'" not in db.execute("SELECT sql FROM sqlite_master WHERE name='member_notifications'").fetchone()[0]:
             sequence = db.execute("SELECT seq FROM sqlite_sequence WHERE name='member_notifications'").fetchone()
             high_water = sequence[0] if sequence else 0
             create_table("member_notifications_upgrade")
@@ -122,6 +124,22 @@ def record_decision_notification(db, recipient_id, actor_id, case_type, case_id,
     return result.rowcount == 1
 
 
+def record_pending_avatar_notifications(db, owner_id, version=None):
+    """Notify the configured personal Owner once per active pending photo."""
+    if not owner_id:
+        return
+    db.execute("""
+        INSERT INTO member_notifications (recipient_id,actor_id,kind,case_type,case_id,content_kind,created_at)
+        SELECT owner.user_id,review.user_id,'avatar_pending','avatar',review.version,'avatar',review.created_at
+        FROM platform_users owner
+        JOIN profile_avatar_reviews review ON review.user_id<>owner.user_id
+        JOIN platform_users member ON member.user_id=review.user_id AND member.active=1
+        WHERE owner.user_id=? AND owner.active=1 AND json_extract(owner.profile_json,'$.personalProfile')=1
+            AND review.status='pending' AND (? IS NULL OR review.version=?)
+        ON CONFLICT DO NOTHING
+    """, (owner_id, version, version))
+
+
 def record_publication_notifications(db, author_id, text, post_id, *, comment_id=None, parent_id=None):
     """Create at most one alert per recipient inside the publication transaction."""
     handles = mentioned_handles(text) if "@" in text else set()
@@ -164,7 +182,12 @@ _VISIBLE = """
     FROM member_notifications n
     LEFT JOIN platform_users actor ON actor.user_id=n.actor_id
     LEFT JOIN platform_posts post ON post.content_id=n.post_id
-    WHERE n.recipient_id=? AND (n.case_type IS NOT NULL OR (
+    WHERE n.recipient_id=? AND (n.case_type IN ('submission','appeal','safety') OR (
+        n.case_type='avatar' AND actor.active=1 AND EXISTS (
+            SELECT 1 FROM profile_avatar_reviews r
+            WHERE r.version=n.case_id AND r.user_id=n.actor_id AND r.status='pending'
+        )
+    ) OR (n.case_type IS NULL AND (
         actor.active=1 AND post.moderation_status<>'removed'
         AND NOT EXISTS (SELECT 1 FROM profile_mutes m WHERE m.actor=n.recipient_id AND m.target IN (n.actor_id,post.author_id))
         AND (n.comment_id IS NULL OR EXISTS (
@@ -179,7 +202,7 @@ _VISIBLE = """
                 AND NOT EXISTS (SELECT 1 FROM profile_mutes m WHERE m.actor=n.recipient_id AND m.target=c.author_id)
         )
         SELECT 1 FROM parents WHERE parent_id IS NULL
-    ))))
+    )))))
 """
 
 
@@ -225,6 +248,10 @@ class MemberNotifications:
     def _item(row):
         item = {"id": row["notification_id"], "kind": row["kind"], "createdAt": row["created_at"], "readAt": row["read_at"]}
         if row["case_type"]:
+            if row["case_type"] == "avatar":
+                return {**item, "actorName": row["actor_name"] or "A community member", "caseType": "avatar",
+                        "caseId": row["case_id"], "contentKind": "avatar",
+                        "url": "/owner?" + urlencode({"avatar": row["case_id"]})}
             if row["case_type"] == "safety":
                 link = "/owner?" + urlencode({"safety": row["case_id"]}) if row["kind"] == "safety_reported" else "/safety#moderation-actions"
                 return {**item, "actorName": "Safety team", "caseType": "safety", "caseId": row["case_id"],

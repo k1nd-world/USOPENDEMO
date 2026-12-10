@@ -16,6 +16,7 @@ import { mountSignupPhoto, signupPhotoFields } from "../lib/signupPhoto.js";
 import { conversationHref, visibleConversationComments } from "../lib/conversation.js";
 import { returnToPublicActivity, signupSignInHref } from "../lib/recoveryNavigation.js";
 import { navigate } from "../lib/router.js";
+import { memberIcon } from "../lib/memberIcons.js";
 
 const photoEditors = new WeakMap();
 let profileNavigationVersion = 0;
@@ -95,9 +96,9 @@ function accountActivity(user) {
   return `<section class="info-card profile-account-activity" aria-labelledby="profile-account-activity-title" data-profile-account-activity>
     <h2 id="profile-account-activity-title">${user.personalProfile ? "Activity and safety" : "Submissions and appeals"}</h2>
     <div class="profile-account-links">
-      <a class="profile-account-link" data-link href="/submissions" data-profile-submissions><strong>My submissions</strong><span>Track posts, comments and replies you sent for review.</span></a>
-      <a class="profile-account-link" data-link href="/appeals" data-profile-appeals><strong>Appeal decisions</strong><span>Ask for a review and check your appeals.</span></a>
-      ${user.personalProfile ? '<a class="profile-account-link" data-link href="/muted-profiles"><strong>Muted profiles</strong><span>Manage whose posts and replies you hide for yourself.</span></a>' : ""}
+      <a class="profile-account-link" data-link href="/submissions" data-profile-submissions>${memberIcon("inbox")}<strong>My submissions</strong><span>Track posts and replies sent for review.</span></a>
+      <a class="profile-account-link" data-link href="/appeals" data-profile-appeals>${memberIcon("security")}<strong>Appeal decisions</strong><span>Request a review or check an appeal.</span></a>
+      ${user.personalProfile ? `<a class="profile-account-link" data-link href="/muted-profiles">${memberIcon("account")}<strong>Muted profiles</strong><span>Manage whose posts and replies you hide.</span></a>` : ""}
     </div>
     ${user.personalProfile ? "" : `<div class="profile-account-tools"><a class="text-link" data-link href="/verify">Verification details</a>${isAdmin(user) ? '<a class="text-link" data-link href="/admin">Moderation workspace</a>' : ""}</div>`}
   </section>`;
@@ -173,7 +174,8 @@ export function renderProfile(outlet) {
         </div>
         <div class="member-profile-actions">
           ${user.personalProfile ? '<button class="btn btn-teal" type="button" data-profile-edit-toggle aria-expanded="false" aria-controls="profile-fields">Edit profile</button>' : ""}
-          <a class="btn btn-ghost" data-link href="${profilePath(user)}" data-public-profile-preview aria-describedby="profile-public-preview-help">Preview public profile</a>
+          ${user.personalProfile || user.role === "admin" ? `<a class="profile-security-shortcut" data-link href="/account-security">${memberIcon("security")}<span>Account security</span></a>` : ""}
+          <a class="btn btn-ghost" data-link href="${profilePath(user)}" data-public-profile-preview aria-describedby="profile-public-preview-help">${memberIcon("preview")}<span>Public profile</span></a>
           <span id="profile-public-preview-help" class="visually-hidden">See your name, bio and contributions as other people see them.</span>
           ${user.personalProfile ? '<p class="profile-public-preview-help" role="status" data-profile-photo-review-summary hidden></p>' : ""}
         </div>
@@ -199,11 +201,14 @@ export function renderProfile(outlet) {
           <section class="profile-photo-editor" data-profile-photo-panel aria-label="Profile photo"></section>
         </form>` : ""}
 
-      ${user.personalProfile || user.role === "admin" ? '<p><a class="text-link" data-link href="/account-security">Account security</a></p>' : ""}
-      ${ownerTools(user)}
-      ${user.personalProfile ? '<section class="info-card" aria-labelledby="profile-private-email-title"><h2 id="profile-private-email-title">Linked email</h2><p role="status" data-profile-private-email>Checking your account email…</p></section>' : ""}
-      ${accountActivity(user)}
-      ${participationHome(user)}
+      <div class="member-profile-dashboard">
+        ${ownerTools(user)}
+        ${accountActivity(user)}
+        <div class="profile-access-summary">
+          ${participationHome(user)}
+          ${user.personalProfile ? '<section class="profile-linked-email" aria-labelledby="profile-private-email-title"><h2 id="profile-private-email-title">Linked email</h2><p role="status" data-profile-private-email>Checking your account email…</p></section>' : ""}
+        </div>
+      </div>
       ${!user.personalProfile ? `<details class="profile-invitation-secondary"><summary>Create a personal profile with an invitation</summary>${createProfileSection(false)}</details>` : ""}
 
       ${publicMode ? "" : `<div class="profile-grid">
@@ -243,10 +248,6 @@ export function renderProfile(outlet) {
             : `<div class="activity-empty">${user.personalProfile ? "Join a pilot conversation to leave your first comment." : "No posts or comments yet. " + (canComment(user) ? "Join the conversation on the feed." : "Get verified to participate.")}</div>`}
         </div>
       </section>` : ""}
-      <div class="profile-session-actions">
-        <button class="btn btn-ghost" type="button" data-session-logout>Sign out</button>
-        <p class="form-error" role="alert" data-profile-logout-error hidden></p>
-      </div>
     </div>`;
 
   attachProfileEdit(outlet);

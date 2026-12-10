@@ -48,8 +48,8 @@ class OwnerControlsHTTPTest(unittest.TestCase):
         self.assertIn(staff.login("u_admin", owner_password)[0], (401, 403))
         self.assertEqual(staff.login("u_admin", moderator_password)[0], 200)
 
-        def create(handle):
-            response = staff.call("/api/profile/invitations", {"accountType": "publisher"})
+        def create(handle, account_type="publisher"):
+            response = staff.call("/api/profile/invitations", {"accountType": account_type})
             self.assertEqual(response[0], 201)
             member = InviteForm(base)
             status, created = member.call("/api/profile/create", {"invitation": response[1]["code"], "handle": handle,
@@ -62,6 +62,7 @@ class OwnerControlsHTTPTest(unittest.TestCase):
 
         owner = create("n1m")
         hq = create("fixturehq")
+        publisher_candidate = create("fixtureplayer", "member")
         fresh = Client(base)
         self.assertEqual(fresh.login("member_n1m", publisher_password)[0], 200)
 
@@ -79,6 +80,7 @@ class OwnerControlsHTTPTest(unittest.TestCase):
         self.assertEqual(owner.call("/api/evidence/summary")[0], 403)
         self.assertEqual(fresh.call(invite_path)[0], 403)
         self.assertEqual(hq.call(invite_path)[0], 403)
+        self.check_publishing_access(app, owner, staff, guest, publisher_candidate)
 
         status, invitation = owner.call(invite_path, {"accountType": "member"})
         self.assertEqual(status, 201)
@@ -98,6 +100,45 @@ class OwnerControlsHTTPTest(unittest.TestCase):
         self.assertEqual(owner.call(invite_path)[0], 403)
         self.assertTrue(owner.call("/api/auth/session")[1]["authenticated"])
         self.check_owner_post_moderation(app, owner, hq, staff, guest)
+
+    def check_publishing_access(self, app, owner, staff, guest, member):
+        path = "/api/profile/publishing-access"
+        access = {"handle": "@FixturePlayer", "canPost": True}
+        check = "/api/moderation/enforce"
+        publish = "/api/publications/commit"
+        text = "What a well-placed volley on that final point."
+        meta = {"sport": "tennis"}
+        self.assertEqual(guest.call(path, access)[0], 401)
+        self.assertEqual(staff.call(path, access)[0], 403)
+        self.assertEqual(member.call(path, access)[0], 403)
+        self.assertEqual(owner.call(path, access, csrf=False)[0], 403)
+        self.assertFalse(owner.call(path, {"handle": "fixtureplayer"})[1]["profile"]["canPost"])
+        self.assertEqual(member.call(check, enforcement(text, content_type="post", context=meta))[0], 403)
+        self.assertEqual(owner.call(path, {"handle": "fixtureplayer", "canPost": "true"})[0], 400)
+        self.assertEqual(owner.call(path, {"handle": "n1m", "canPost": False})[0], 400)
+        for _ in range(2):
+            status, updated = owner.call(path, access)
+            self.assertEqual(status, 200, updated)
+            self.assertEqual(updated["profile"], {"handle": "fixtureplayer", "displayName": "Fixture fixtureplayer", "canPost": True})
+        self.assertEqual(member.call("/api/auth/session")[1]["user"]["role"], "observer")
+        self.assertEqual(member.call("/api/safety/inbox")[0], 403)
+        status, receipt = member.call(check, enforcement(text, content_type="post", context=meta))
+        self.assertEqual((status, receipt["outcome"]), (200, "clean"))
+        payload = {"text": text, "contentType": "post", "receiptId": receipt["receiptId"], "signature": receipt["signature"], "metadata": meta}
+        status, posted = member.call(publish, payload)
+        self.assertEqual(status, 201, posted)
+        self.assertEqual(posted["content"]["authorId"], "member_fixtureplayer")
+        self.assertTrue(any(post["id"] == posted["content"]["id"] for post in guest.call("/api/platform/bootstrap")[1]["posts"]))
+        text = "A fictional match observation for staff review."
+        status, held = member.call(check, enforcement(text, content_type="post", client="review", context=meta))
+        self.assertEqual((status, held["outcome"]), (200, "review"))
+        self.assertEqual(member.call(publish, {**payload, "text": text,
+            "receiptId": held["receiptId"], "signature": held["signature"]})[0], 400)
+        self.assertEqual(owner.call(path, {**access, "canPost": False})[0], 200)
+        self.assertEqual(member.call(check, enforcement(text, content_type="post", context=meta))[0], 403)
+        with app["PLATFORM"].connect() as db:
+            rows = db.execute("SELECT owner_id,can_post FROM publishing_access_changes ORDER BY change_id").fetchall()
+        self.assertEqual([tuple(row) for row in rows], [("member_n1m", 1), ("member_n1m", 0)])
 
     def check_owner_post_moderation(self, app, owner, hq, staff, guest):
         review_path = "/api/submissions"

@@ -34,7 +34,8 @@ class NotificationMigrationTest(unittest.TestCase):
             db.executescript("""CREATE TABLE platform_users(user_id TEXT PRIMARY KEY,profile_json TEXT,active INTEGER);
                 CREATE TABLE profile_mutes(actor TEXT,target TEXT);
                 CREATE TABLE platform_posts(content_id TEXT PRIMARY KEY,author_id TEXT,moderation_status TEXT);
-                CREATE TABLE platform_comments(content_id TEXT PRIMARY KEY,post_id TEXT,parent_id TEXT,author_id TEXT,moderation_status TEXT);""")
+                CREATE TABLE platform_comments(content_id TEXT PRIMARY KEY,post_id TEXT,parent_id TEXT,author_id TEXT,moderation_status TEXT);
+                CREATE TABLE profile_avatar_reviews(user_id TEXT PRIMARY KEY,version TEXT UNIQUE,status TEXT,created_at TEXT);""")
             for identifier, personal in (("member", True), ("other", True), ("staff", False)):
                 db.execute("INSERT INTO platform_users VALUES (?,?,1)", (identifier, json.dumps({"displayName": identifier, "personalProfile": personal})))
             db.executemany("INSERT INTO platform_posts VALUES (?,'staff','clean')", (("p1",), ("p2",), ("p3",)))
@@ -93,7 +94,9 @@ class NotificationMigrationTest(unittest.TestCase):
             schema = db.execute("SELECT sql FROM sqlite_master WHERE name='member_notifications'").fetchone()[0]
             self.assertIn(",'avatar'", schema)
             db.execute("ALTER TABLE member_notifications RENAME TO newer_fixture")
-            db.execute(schema.replace(",'avatar'", ""))
+            earlier = schema[:schema.index("\n                OR (case_type IS NOT NULL AND case_type='avatar'")] + ")\n        )"
+            earlier = earlier.replace(",'avatar_pending'", "").replace(",'avatar'", "")
+            db.execute(earlier)
             db.execute("INSERT INTO member_notifications SELECT * FROM newer_fixture")
             db.execute("DROP TABLE newer_fixture")
             db.execute("UPDATE sqlite_sequence SET seq=132 WHERE name='member_notifications'")

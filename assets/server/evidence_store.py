@@ -1,3 +1,4 @@
+from contextlib import nullcontext
 import hashlib
 import hmac
 import json
@@ -177,25 +178,30 @@ class EvidenceStore:
             "resolvedAt": row["resolved_at"], "resolvedBy": row["resolved_by"], "idempotent": bool(existing),
         }
 
-    def record_publication(self, payload):
+    def validate_publication(self, db, payload):
         receipt_id = str(payload.get("receiptId") or "")
         signature = str(payload.get("signature") or "")
         text = str(payload.get("text") or "")
         user_id = str(payload.get("userId") or "")[:80]
         content_type = str(payload.get("contentType") or "")[:40]
         content_hash = hashlib.sha256(text.encode("utf-8")).hexdigest()
-        with self.lock, self.connect() as db:
-            receipt = db.execute("SELECT * FROM decisions WHERE receipt_id=?", (receipt_id,)).fetchone()
-            if not receipt:
-                raise ValueError("Server moderation receipt does not exist")
-            if not hmac.compare_digest(receipt["signature"], signature):
-                raise ValueError("Server moderation signature is invalid")
-            if receipt["final_outcome"] != "clean":
-                raise ValueError("Only a clean server decision can authorize publication")
-            if not hmac.compare_digest(receipt["content_hash"], content_hash):
-                raise ValueError("Publication content does not match the moderated content hash")
-            if receipt["user_id"] != user_id or receipt["content_type"] != content_type:
-                raise ValueError("Publication identity or content type does not match the receipt")
+        receipt = db.execute("SELECT * FROM decisions WHERE receipt_id=?", (receipt_id,)).fetchone()
+        if not receipt:
+            raise ValueError("Server moderation receipt does not exist")
+        if not hmac.compare_digest(receipt["signature"], signature):
+            raise ValueError("Server moderation signature is invalid")
+        if receipt["final_outcome"] != "clean":
+            raise ValueError("Only a clean server decision can authorize publication")
+        if not hmac.compare_digest(receipt["content_hash"], content_hash):
+            raise ValueError("Publication content does not match the moderated content hash")
+        if receipt["user_id"] != user_id or receipt["content_type"] != content_type:
+            raise ValueError("Publication identity or content type does not match the receipt")
+        return receipt, content_hash
+
+    def record_publication(self, payload, *, db=None):
+        with self.lock, (nullcontext(db) if db is not None else self.connect()) as db:
+            receipt, content_hash = self.validate_publication(db, payload)
+            receipt_id, user_id, content_type = receipt["receipt_id"], receipt["user_id"], receipt["content_type"]
             existing = db.execute("SELECT publication_id,created_at FROM publications WHERE receipt_id=?", (receipt_id,)).fetchone()
             if existing:
                 return {"publicationId": existing["publication_id"], "createdAt": existing["created_at"], "idempotent": True}

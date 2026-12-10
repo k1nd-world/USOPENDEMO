@@ -41,7 +41,7 @@ export function openPostActions(button, viewOptions, extraAction = null) {
   openPostDialog({
     title:"Post actions",
     returnFocus,
-    bodyHtml:previewHtml(post),
+    bodyHtml:`<div class="post-actions-summary">${previewHtml(post)}</div>`,
     buttons:[
       {label:"View post", class:"btn-teal", onClick:() => { if (samePage()) navigate(conversationHref(postId, viewOptions)); }},
       ...(author ? [

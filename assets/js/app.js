@@ -40,6 +40,7 @@ import { bootstrapServerPlatform, logoutServerSession, serverRequest } from "./s
 import { getAudiencePreset, isPresenterLocked, setPresenterLocked } from "./lib/demoMode.js?v=4.24.1.brand1";
 import { escapeHtml } from "./lib/util.js";
 import { toast } from "./lib/ui.js";
+import { memberIcon } from "./lib/memberIcons.js";
 import { refreshNotificationBadge, startNotificationBadge } from "./lib/notificationBadge.js";
 import { refreshRemovedContent, startFeedRemovals } from "./lib/feedRemovals.js";
 import {
@@ -64,7 +65,7 @@ const WORKSPACE_NAV = [
 function navCurrent(path) {
   if (path === "/") return "/feed";
   if (path === "/match-room") return "/arena";
-  if (["/verify", "/appeals", "/submissions", "/muted-profiles", "/owner", "/recover-account"].includes(path) || path.startsWith("/user/")) return "/profile";
+  if (["/verify", "/appeals", "/submissions", "/muted-profiles", "/owner", "/recover-account", "/account-security"].includes(path) || path.startsWith("/user/")) return "/profile";
   return path;
 }
 
@@ -87,14 +88,31 @@ function notificationLink() {
   </a>`;
 }
 
+function accountMenu(user, moderator) {
+  const displayName = escapeHtml(user.displayName || "");
+  const handle = escapeHtml(user.handle || user.id);
+  return `<details class="site-menu account-popover" data-site-menu>
+    <summary class="account-popover-trigger" aria-label="Account menu">
+      <img class="avatar" src="${escapeHtml(user.avatarUrl || "")}" alt="">
+      <span>${displayName}</span>${memberIcon("down")}
+    </summary>
+    <div class="site-menu-panel">
+      <div class="account-popover-identity"><strong>${displayName}</strong><span>@${handle}</span></div>
+      <a class="site-menu-item" data-link href="/profile">${memberIcon("account")}<span>My profile</span></a>
+      ${user.personalProfile || moderator ? `<a class="site-menu-item" data-link href="/account-security">${memberIcon("security")}<span>Account security</span></a>` : ""}
+      ${moderator ? `<a class="site-menu-item" data-link href="/admin">${memberIcon("workspace")}<span>Moderation workspace</span></a>` : ""}
+      <button id="session-logout" class="site-menu-item account-popover-sign-out" type="button" data-session-logout>${memberIcon("leave")}<span>Sign out</span></button>
+      <p class="form-error account-popover-error" role="alert" data-profile-logout-error hidden></p>
+    </div>
+  </details>`;
+}
+
 function buildTopbar() {
   const user = useCurrentUser();
   const authenticated = isServerAuthenticated();
   const moderator = isModeratorSession();
   const preset = moderator ? getAudiencePreset() : null;
   const presenterLocked = moderator && isPresenterLocked();
-  const userLabel = escapeHtml(user.displayName || "");
-  const userAvatar = escapeHtml(user.avatarUrl || "");
 
   return `
     <a class="product-skip-link" href="#outlet">Skip to content</a>
@@ -107,7 +125,7 @@ function buildTopbar() {
           ${moderator ? '<a class="btn btn-quiet btn-sm workspace-enter" data-link href="/admin">Moderation workspace</a><a class="btn btn-quiet btn-sm workspace-exit" data-link href="/feed">Back to app</a>' : ""}
           ${authenticated && user.personalProfile ? notificationLink() : ""}
           ${authenticated
-            ? `<a class="session-identity" data-link href="/profile" aria-label="Profile for ${userLabel}"><img class="avatar avatar-xs" src="${userAvatar}" alt=""><span><b>${userLabel}</b></span></a><button id="session-logout" class="btn btn-quiet btn-sm" type="button" data-session-logout>Sign out</button>`
+            ? accountMenu(user, moderator)
             : '<a class="btn product-sign-in btn-sm" data-link href="/sign-in">Sign in</a>'}
         </div>
       </div>
@@ -126,6 +144,23 @@ function mountShell() {
   document.getElementById("exit-presenter")?.addEventListener("click", () => setPresenterLocked(false));
   void refreshNotificationBadge();
 }
+
+function closeSiteMenus(except = null) {
+  document.querySelectorAll("details[data-site-menu][open]").forEach(details => {
+    if (details !== except) details.open = false;
+  });
+}
+
+document.addEventListener("click", event => closeSiteMenus(event.target.closest("details[data-site-menu]")));
+document.addEventListener("focusin", event => closeSiteMenus(event.target.closest("details[data-site-menu]")));
+document.addEventListener("keydown", event => {
+  if (event.key !== "Escape" || event.defaultPrevented) return;
+  const open = event.target.closest("details[data-site-menu][open]");
+  if (!open) return;
+  open.open = false;
+  open.querySelector("summary").focus();
+  event.preventDefault();
+});
 
 document.addEventListener("click", async (event) => {
   const button = event.target.closest("button[data-session-logout]");
@@ -217,6 +252,7 @@ setNotFound((outlet) => {
 // Keep the active nav tab in sync on navigation (the top bar itself only
 // rebuilds on store changes, so plain link clicks need this).
 function updateNavActive(path) {
+  closeSiteMenus();
   if (path !== "/arena") closeMatchdayView();
   const publicMode = isPublicExperience();
   document.body.classList.toggle("public-experience-active", publicMode);

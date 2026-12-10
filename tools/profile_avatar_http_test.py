@@ -290,6 +290,51 @@ class ProfileAvatarHTTPTest(unittest.TestCase):
         self.assertEqual(self.request_binary(fresh, latest["previewUrl"])[0], 404)
         self.assertEqual(self.staff.call(QUEUE, {"id": latest["id"], "decision": "approve"})[0], 409)
 
+    def test_owner_receives_only_current_pending_photo_notifications(self):
+        first = self.member("firstportrait")
+        signup_version = self.avatar(first)["avatarReview"]["id"]
+        owner = self.member("avatarowner")
+        self.assertEqual(self.guest.call("/api/notifications")[0], 401)
+        self.assertEqual(first.call("/api/notifications")[1]["unread"], 0)
+
+        def notices():
+            code, payload = owner.call("/api/notifications")
+            self.assertEqual(code, 200, payload)
+            return payload["unread"], [row for row in payload["notifications"] if row["kind"] == "avatar_pending"]
+
+        unread, rows = notices()
+        self.assertEqual(unread, 1)
+        self.assertEqual([row["caseId"] for row in rows], [signup_version])
+        self.assertEqual(rows[0]["url"], "/owner?avatar=" + signup_version)
+        self.assertNotIn("previewUrl", rows[0])
+        self.assertNotIn("jpeg", rows[0])
+        self.assertEqual(owner.call(QUEUE + "?avatar=" + signup_version)[0], 403)
+        next_version = self.image_save(first, "green")["id"]
+        unread, rows = notices()
+        self.assertEqual(unread, 1)
+        self.assertEqual([row["caseId"] for row in rows], [next_version])
+
+        # A previous release left a pending review with no corresponding
+        # notification. Starting the current app recreates exactly one.
+        with self.app["PLATFORM"].connect() as db:
+            db.execute("DELETE FROM member_notifications WHERE case_id=?", (next_version,))
+        self.assertEqual(notices(), (0, []))
+        self.app["PLATFORM"]._initialize()
+        self.app["PLATFORM"]._initialize()
+        unread, rows = notices()
+        self.assertEqual(unread, 1)
+        self.assertEqual([row["caseId"] for row in rows], [next_version])
+        reference = rows[0]["id"]
+        self.assertEqual(owner.call("/api/notifications/read", {"id": reference})[1]["unread"], 0)
+        self.app["PLATFORM"]._initialize()
+        self.assertTrue(notices()[1][0]["readAt"])
+        self.assertEqual(owner.call("/api/owner/unlock", {"password": MODERATOR_PASSWORD})[0], 200)
+        code, queue = owner.call(QUEUE + "?avatar=" + next_version)
+        self.assertEqual(code, 200, queue)
+        self.assertEqual(queue["avatars"][0]["id"], next_version)
+        self.assertEqual(owner.call(QUEUE, {"id": next_version, "decision": "approve"})[0], 200)
+        self.assertEqual(notices(), (0, []))
+
     def test_photo_requires_a_personal_cookie_csrf_and_valid_image(self):
         member = self.member("photofixture", without_photo=True)
         image = fixture_photo("grey")

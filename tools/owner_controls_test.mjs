@@ -10,6 +10,7 @@ const opened = () => ({ eligible:true, unlocked:true, expiresAt:new Date(Date.no
 function update(value) { access = value; [...subscribers].forEach(listener => listener(value)); }
 async function action(stage, actor, password) { requests.push({ stage, actor, password }); const next = await request(stage, actor, password); update(next); return next; }
 mock.module(new URL("../store.js?v=4.24.1.brand1", pages), { exports:{ useCurrentUser:() => user, isServerAuthenticated:() => authenticated } });
+mock.module(new URL("../lib/publishingAccess.js", pages), { exports:{ mountPublishingAccess:() => () => {} } });
 mock.module(new URL("../lib/hostedMatchdayOwner.js", pages), { exports:{ mountHostedMatchdayOwner:() => () => {} } });
 mock.module(new URL("../lib/ownerAccess.js", pages), { exports:{
   isOwnerActor:actor => !!actor?.id && actor.handle === "n1m",
@@ -53,6 +54,7 @@ beforeEach(() => {
   request = async stage => stage === "unlock" ? opened() : closed();
   outlet = new Outlet(); mounts = []; disposed = 0; cleanups = []; windowEvents = new Map();
   globalThis.window = {
+    location:{search:""},
     addEventListener(name, callback) { if (!windowEvents.has(name)) windowEvents.set(name, new Set()); windowEvents.get(name).add(callback); },
     removeEventListener(name, callback) { windowEvents.get(name)?.delete(callback); },
   };

@@ -1,0 +1,11 @@
+.composer-schedule summary, .scheduled-posts summary { cursor: pointer; padding-block: .65rem; font-weight: 650; min-height: 44px; }
+.composer-schedule .field { max-width: 25rem; }
+.composer-schedule p { margin: .25rem 0 .75rem; }
+.scheduled-posts { border-top: 1px solid var(--line); margin-top: 1rem; padding-inline: .6rem; }
+.scheduled-posts-body { padding-block: .4rem 1rem; }
+.scheduled-posts ul { list-style: none; margin: 0; padding: 0; }
+.scheduled-posts li { padding: .85rem 0; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
+.scheduled-posts-preview { margin: 0; font-weight: 600; }
+.scheduled-posts-meta { display: flex; flex-wrap: wrap; gap: .3rem .75rem; color: var(--muted); margin: .25rem 0; }
+.scheduled-posts-change { display: flex; align-items: end; flex-wrap: wrap; gap: .6rem; }
+.scheduled-posts-change .field { max-width: 100%; }

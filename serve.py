@@ -30,6 +30,7 @@ from platform_store import InvalidProfileInvitation, PlatformStore, _hash_pin
 from phone_authentication import PhoneAuthentication, PhoneCodeInvalid, PhoneCodeRequired
 from member_notifications import MemberNotifications
 from home_screen_push import DEVICE_AGE, HomeScreenPush
+from scheduled_posts import ScheduledPosts
 from passkeys import CHALLENGE_SECONDS, PasskeyLimited, Passkeys, available as passkeys_available, relying_party
 from member_safety import MemberSafetyStore
 from safety_alerts import SafetyAlerts
@@ -104,8 +105,9 @@ COOKIE_NAME = "k1nd_session"
 ARENA_COOKIE_NAME = "k1nd_arena_session"
 PASSKEY_COOKIE_NAME = "k1nd_passkey_request"
 PUSH_DEVICE_COOKIE = "k1nd_push_device"
-APP_MODULE_PREFIX = "/assets/december-2026-r34/js/"
+APP_MODULE_PREFIX = "/assets/december-2026-r35/js/"
 PREVIOUS_APP_MODULE_PREFIXES = (
+    "/assets/december-2026-r34/js/",
     "/assets/december-2026-r33/js/",
     "/assets/december-2026-r32/js/",
     "/assets/december-2026-r31/js/",
@@ -164,6 +166,19 @@ def preview_for(text, outcome):
         return f"[restricted content withheld · evidence {digest}]"
     compact = re.sub(r"\s+", " ", text).strip()
     return compact[:180] + ("…" if len(compact) > 180 else "")
+
+
+def scheduled_post_rules(text, photo_description):
+    if is_demo_betting_disclosure(text) or is_demo_appearance_attack(text) or public_posting_block(text):
+        raise ValueError("Review the post against the current Community Standards.")
+    for value in (text, photo_description):
+        if value:
+            validate_public_emoji(value)
+            if SAFETY.classify(value)["outcome"] != "clean":
+                raise ValueError("This post needs a fresh safety check.")
+
+
+SCHEDULED_POSTS = ScheduledPosts(PLATFORM, EVIDENCE, scheduled_post_rules)
 
 
 class SPAHandler(SimpleHTTPRequestHandler):
@@ -393,6 +408,17 @@ class SPAHandler(SimpleHTTPRequestHandler):
                 return self.send_json(200, {"ok": True, "social": update(actor, self.read_json())})
             if clean == "/api/media/prepare-heic": return self.handle_prepare_heic()
             if clean == "/api/media/analyze": return self.handle_media()
+            if clean == "/api/profile/publishing-access":
+                self.close_connection = True
+                session = self.require_session(csrf=True)
+                result = PLATFORM.manage_publishing_access(session["user"], self.read_json(limit=1024),
+                    owner_authorized=lambda db: OWNER_ACCESS.status_in_transaction(db, session)["unlocked"])
+                return self.send_json(200, {"ok": True, **result})
+            if clean == "/api/posts/scheduled":
+                self.close_connection = True
+                session = self.require_session(csrf=True)
+                result = SCHEDULED_POSTS.update(session["user"], self.read_json(limit=1024))
+                return self.send_json(200, {"ok": True, "scheduled": result})
             if clean == "/api/moderation/enforce": return self.handle_enforce()
             if clean == "/api/publications/commit": return self.handle_publication()
             if clean == "/api/submissions": return self.handle_submission()
@@ -1056,8 +1082,20 @@ class SPAHandler(SimpleHTTPRequestHandler):
                     return self.send_json(400, {"ok": False, "code": "photo_description_invalid",
                                                 "error": "Review the wording in the photo description and try again."})
             payload["metadata"] = {**metadata, **attachment}
-        ledger = EVIDENCE.record_publication({**payload, "userId": user["id"], "contentType": content_type})
-        content = PLATFORM.create_publication(ledger["publicationId"], payload.get("receiptId"), user, content_type, text, payload.get("metadata"))
+        publication = {**payload, "userId": user["id"], "contentType": content_type, "text": text}
+        if "schedule" in payload:
+            if content_type != "post":
+                raise ValueError("Only posts can be scheduled.")
+            try:
+                queued = SCHEDULED_POSTS.schedule(user, publication)
+            except ValueError as error:
+                return self.send_json(400, {"ok": False, "code": "schedule_invalid", "error": str(error)})
+            return self.send_json(201, {"ok": True, "durable": True, "scheduled": queued})
+        if content_type == "post":
+            ledger, content = SCHEDULED_POSTS.commit_now(user, publication)
+        else:
+            ledger = EVIDENCE.record_publication(publication)
+            content = PLATFORM.create_publication(ledger["publicationId"], payload.get("receiptId"), user, content_type, text, payload.get("metadata"))
         return self.send_json(201, {"ok": True, "authorized": True, "durable": True, **ledger, "content": content, "authenticatedUserId": user["id"]})
 
     def handle_submission(self):
@@ -1386,6 +1424,9 @@ class SPAHandler(SimpleHTTPRequestHandler):
             if clean == "/api/owner/status":
                 session = self.require_session(csrf=False)
                 return self.send_json(200, {"ok": True, "ownerAccess": OWNER_ACCESS.status(session)})
+            if clean == "/api/posts/scheduled":
+                session = self.require_session(csrf=False)
+                return self.send_json(200, {"ok": True, "posts": SCHEDULED_POSTS.mine(session["user"])})
             if clean == "/api/profile/passkeys":
                 return self.send_json(200, {"ok": True, **PASSKEYS.settings(self.require_session(csrf=False))})
             if clean == "/api/profile/phone-auth":
@@ -1469,7 +1510,7 @@ class SPAHandler(SimpleHTTPRequestHandler):
                 return self.send_json(200, {"ok": True, **PLATFORM.personal_avatar(session)})
             if clean == "/api/profile/avatars/review":
                 reviewer = self.require_admin()["user"]
-                return self.send_json(200, {"ok": True, "avatars": PLATFORM.avatar_review_queue(reviewer)})
+                return self.send_json(200, {"ok": True, "avatars": PLATFORM.avatar_review_queue(reviewer, preferred=(query.get("avatar") or [None])[0])})
             match = re.fullmatch(r"/api/profile/avatars/(pending/)?([a-f0-9]{32})\.jpg", clean)
             if match:
                 pending, version = match.groups()
@@ -1588,9 +1629,11 @@ if __name__ == "__main__":
         SAFETY_ALERTS.start()
         SAFETY_INTAKE.copy_review.start()
         HOME_SCREEN_PUSH.start()
+        SCHEDULED_POSTS.start()
         try:
             server.serve_forever()
         finally:
+            SCHEDULED_POSTS.stop()
             HOME_SCREEN_PUSH.stop()
             SAFETY_INTAKE.copy_review.stop()
             SAFETY_ALERTS.stop()

@@ -17,6 +17,7 @@ import { muteStatusHtml, profileMuteButton, updateProfileMute } from "../lib/mem
 import { openPostPhoto, postPhotoHtml } from "../lib/postPhoto.js";
 import { openPostActions, postActionsButton, postActionStatusHtml } from "../lib/postActions.js";
 import { updateSocialPreference } from "../serverPlatform.js?v=4.24.1.brand1";
+import { memberIcon } from "../lib/memberIcons.js";
 
 const activeTabs = new Map();
 const PROFILE_TABS = new Set(["posts", "replies", "about", "followers", "following"]);
@@ -83,7 +84,14 @@ export function renderPublicProfile(outlet, params = {}) {
       <div class="public-profile-cover ${profile.isAthlete ? "athlete-cover-variant" : ""}"></div>
       <section class="public-profile-header">
         <img class="avatar public-profile-avatar" src="${escapeHtml(avatar)}" alt="">
-        ${ownProfile ? '<div class="public-profile-actions"><a class="btn btn-ghost" data-link href="/profile">Manage my profile</a></div>' : ""}
+        ${ownProfile ? '<div class="public-profile-actions"><a class="btn btn-ghost" data-link href="/profile">Manage my profile</a></div>' : `
+        <details class="site-menu public-profile-options" data-site-menu>
+          <summary aria-label="More profile options">${memberIcon("more")}</summary>
+          <div class="site-menu-panel">
+            <a class="site-menu-item" data-link href="/safety?profile=${encodeURIComponent(profile.handle || profile.id)}">${memberIcon("report")}<span>Report profile</span></a>
+            ${avatarVersion ? `<a class="site-menu-item" data-link href="/safety?avatar=${avatarVersion}">${memberIcon("photo")}<span>Report profile photo</span></a>` : ""}
+          </div>
+        </details>`}
         <div class="public-profile-name-row">
           <h1>${escapeHtml(profile.displayName)}</h1>
           ${ownProfile ? "" : followButton(viewer, profile, tab)}
@@ -102,8 +110,6 @@ export function renderPublicProfile(outlet, params = {}) {
           <button class="count-link" data-profile-tab="followers"><b data-follower-count>${fmtCount(getFollowerCount(profile.id))}</b> followers</button>
           <button class="count-link" data-profile-tab="following"><b>${fmtCount(getFollowingCount(profile.id))}</b> following</button>
           ${canMute ? profileMuteButton(profile, muted, "profile-mute-action") : ""}
-          ${ownProfile ? "" : `<a class="profile-report-link" data-link href="/safety?profile=${encodeURIComponent(profile.handle || profile.id)}">Report profile</a>`}
-          ${!ownProfile && avatarVersion ? `<a class="profile-report-link" data-link href="/safety?avatar=${avatarVersion}">Report profile photo</a>` : ""}
         </div>
       </section>
 

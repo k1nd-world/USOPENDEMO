@@ -195,3 +195,20 @@ test("explicit route navigation sets the heading title and focus while deep link
   flush();
   assert.equal(document.activeElement, chosen);
 });
+
+test("profile photo alerts use the exact owner review link inside the unread activity group", async () => {
+  const version = "2c8aab97a9ef42b88d03fdb42a040158";
+  request = async path => path.endsWith("/read") ? {ok:true,unread:0}
+    : {ok:true,unread:1,nextCursor:null,notifications:[
+      {id:29,kind:"avatar_pending",caseType:"avatar",caseId:version,actorName:"Fictional Member",url:"https://private.invalid"},
+      {id:28,kind:"avatar_pending",caseType:"avatar",caseId:"invalid",actorName:"Fictional Invalid Profile"},
+      {id:27,kind:"reply",actorName:"Fictional Reader",postId:"p1",replyId:"c7",readAt:"2026-12-10T09:48:03Z"},
+    ]};
+  router.navigate("/notifications");
+  await settle();
+  const list = node("list");
+  assert.match(list.innerHTML, /<h2>Unread<\/h2>[\s\S]*?Fictional Member<\/b> has a profile photo waiting for review/);
+  assert.ok(list.innerHTML.includes(`href="/owner?avatar=${version}"`));
+  assert.match(list.innerHTML, /<h2>Read<\/h2>[\s\S]*?Fictional Reader<\/b> replied/);
+  assert.doesNotMatch(list.innerHTML, /private\.invalid|Invalid Profile/);
+});

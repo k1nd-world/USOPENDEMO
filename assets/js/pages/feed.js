@@ -125,7 +125,7 @@ function addNewCards(root, payload, viewer, mode, request) {
   let next = sampleSection, firstAdded = null;
   for (const post of ordered) {
     if (newIds.has(post.id)) {
-      template.innerHTML = renderPost(post, viewer, state, true, request, pilotHref);
+      template.innerHTML = renderPost(post, viewer, state, true, request, pilotHref, mode === "all");
       const card = template.content.firstElementChild;
       feed.insertBefore(card, next);
       attachCommentDrafts(card);
@@ -348,13 +348,17 @@ export function renderFeed(outlet) {
   const communityPosts = publicMode ? posts.filter((post) => !post.sampleDisplayAt) : posts;
   const samplePosts = publicMode ? posts.filter((post) => post.sampleDisplayAt) : [];
   const pilotHref = availablePilotHref(allPosts, viewer);
-  const renderCard = (post) => renderPost(post, viewer, s, publicMode, request, pilotHref);
+  const renderCard = (post) => renderPost(post, viewer, s, publicMode, request, pilotHref,
+    publicMode && displayMode === "all" && !post.sampleDisplayAt);
+  const timelineCards = communityPosts.map(renderCard);
+  const welcome = displayMode === "all" ? feedWelcomeHtml({signedIn, readingConversation:false}) : "";
+  const welcomeAfterLead = publicMode && displayMode === "all" && timelineCards.length > 0;
   const sampleCards = samplePosts.map(renderCard).join("");
   const showSamples = communitySamplesOpen ?? !communityPosts.length;
   const discovery = displayMode === "all" ? null : {profiles:s.profiles, posts:allPosts, viewer, profilePath, isFollowing};
 
   outlet.innerHTML = `
-    <div class="feed-wrap ${publicMode ? "product-feed" : ""}">
+    <div class="feed-wrap ${publicMode ? "product-feed feed-experience" : ""}">
       ${conversationShareStatusHtml}
       ${postActionStatusHtml}
       <section class="product-timeline" aria-labelledby="feed-title">
@@ -369,11 +373,13 @@ export function renderFeed(outlet) {
         </div>
         ${updatesAvailable ? feedUpdatesHtml() : ""}
         ${signedIn && !canComment(user) && displayMode === "all" ? observerBanner(user, pilotHref) : ""}
-        ${displayMode === "all" ? feedWelcomeHtml({signedIn, readingConversation:false}) : ""}
+        ${welcomeAfterLead ? "" : welcome}
         ${displayMode === "following" && !viewer ? '<div class="activity-empty feed-empty"><b>See posts from people you follow</b><a class="btn btn-primary btn-sm" data-link href="/sign-in">Sign in to view Following</a></div>' : ""}
         ${discovery ? peopleDiscoveryHtml(discoveryView, discovery, !posts.length, displayMode === "people") : ""}
         <div class="feed">
-          ${communityPosts.map(renderCard).join("")}
+          ${timelineCards[0] || ""}
+          ${welcomeAfterLead ? welcome : ""}
+          ${timelineCards.slice(1).join("")}
           ${samplePosts.length ? (displayMode === "all" ? `<details class="feed-samples" data-community-samples${showSamples ? " open" : ""}>
             <summary id="feed-samples-title">Sample conversations</summary>
             ${sampleCards}
@@ -407,7 +413,8 @@ export function renderFeed(outlet) {
 }
 
 function feedSidebar(signedIn, posts) {
-  const people = [...new Set(posts.map(post => post.authorId))]
+  const community = posts.filter(post => !post.sampleDisplayAt);
+  const people = [...new Set((community.length ? community : posts).map(post => post.authorId))]
     .map(getProfile).filter(Boolean).slice(0, 3);
   return `
     <aside class="product-feed-aside" aria-label="Around K1ND.WORLD">
@@ -416,11 +423,11 @@ function feedSidebar(signedIn, posts) {
         <div class="product-match-copy">
           <span class="eyebrow">Matchday</span>
           <h2>Centre Court</h2>
-          <p>Join the match conversation with your event room code.</p>
-          <a class="btn btn-teal btn-sm" data-link href="/arena">Enter with a room code</a>
+          <p>Match conversations and tour scores.</p>
+          <a class="btn btn-teal btn-sm" data-link href="/arena">Explore Matchday <span aria-hidden="true">↗</span></a>
         </div>
       </section>
-      ${people.length ? `<section class="feed-people"><h2>People in the feed</h2>
+      ${people.length ? `<section class="feed-people"><h2>${community.length ? "People posting" : "Sample profiles"}</h2>
         ${people.map(person => `<a data-link href="${profilePath(person)}">
           <img class="avatar" src="${escapeHtml(visibleAvatarUrl(person.avatarUrl || ""))}" alt="">
           <span><strong>${escapeHtml(person.displayName)}</strong><small>@${escapeHtml(person.handle || person.id)}</small></span>
@@ -444,12 +451,13 @@ function observerBanner(user, pilotHref) {
   </div>`;
 }
 
-function renderPost(p, viewer, s, publicMode, request, pilotHref) {
+function renderPost(p, viewer, s, publicMode, request, pilotHref, mediaFirst = false) {
   const a = getProfile(p.authorId) || { displayName: "Unknown", avatarUrl: "" };
   const liked = !!viewer && hasLiked(viewer.id, p.id);
   const likeCount = getLikeCount(p.id);
   const comments = visibleConversationComments(s, p.id, isProfileMuted);
   const focused = request.postId === p.id;
+  const photo = postPhotoHtml(p);
 
   return `
     <article class="post" id="post-${escapeHtml(p.id)}" tabindex="-1">
@@ -475,8 +483,9 @@ function renderPost(p, viewer, s, publicMode, request, pilotHref) {
         ${viewer?.id === p.authorId && p.publicationId ? "" : reportControl(viewer, "post", p.id)}
       </header>
 
+      ${mediaFirst ? photo : ""}
       <div class="post-body">${renderMentions(p.content, s.profiles, profilePath)}</div>
-      ${postPhotoHtml(p)}
+      ${mediaFirst ? "" : photo}
 
       <div class="post-actions conversation-share-actions">
         ${memberControl(viewer, "Like post", `act ${liked ? "act-on" : ""}`,

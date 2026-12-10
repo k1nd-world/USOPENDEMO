@@ -5,6 +5,7 @@ import { deviceNotificationsHtml, mountDeviceNotifications } from "../lib/device
 import { escapeHtml, timeAgo } from "../lib/util.js";
 import { closeNotifications } from "../lib/router.js";
 import { privateCaseHref } from "../lib/privateCase.js";
+import { memberIcon } from "../lib/memberIcons.js";
 
 const MESSAGE = {
   mention:"mentioned you",
@@ -26,8 +27,8 @@ function heading(authenticated) {
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg>
     </button>
     ${authenticated ? `<div class="notification-actions">
-      <button class="btn btn-ghost btn-sm" type="button" data-notifications-refresh>Refresh</button>
-      <button class="btn btn-ghost btn-sm" type="button" data-notifications-read-all disabled>Mark all as read</button>
+      <button class="notification-text-action" type="button" data-notifications-refresh aria-label="Refresh notifications">${memberIcon("refresh")}<span>Refresh</span></button>
+      <button class="notification-text-action" type="button" data-notifications-read-all disabled>Mark all as read</button>
     </div>` : ""}
   </div>`;
 }
@@ -37,6 +38,9 @@ function attachClose(section) {
 }
 
 function renderItem(item) {
+  if (!Number.isSafeInteger(item.id) || item.id <= 0) return "";
+  const avatarPending = item.kind === "avatar_pending" && item.caseType === "avatar";
+  if (avatarPending && !/^[a-f0-9]{32}$/.test(item.caseId)) return "";
   const label = Object.hasOwn(MESSAGE, item.kind) ? MESSAGE[item.kind] : "joined a conversation";
   const decision = Object.hasOwn(DECISIONS,item.kind) ? DECISIONS[item.kind] : null;
   const kind = item.contentKind === "avatar" ? "profile photo"
@@ -46,19 +50,34 @@ function renderItem(item) {
     safety_restored:`The safety team finished its review and restored your ${kind}.`,
     safety_removed:`The safety team reviewed and removed your ${kind}.`};
   const safetyNotice = item.caseType === "safety" && Object.hasOwn(safetyMessages, item.kind);
-  const href = safetyNotice ? (item.kind === "safety_reported" ? "/owner?safety=" + encodeURIComponent(item.caseId) : "/safety#moderation-actions")
+  const href = avatarPending ? "/owner?avatar=" + item.caseId : safetyNotice ? (item.kind === "safety_reported" ? "/owner?safety=" + encodeURIComponent(item.caseId) : "/safety#moderation-actions")
     : decision ? (decision.type === item.caseType && privateCaseHref(decision.type,item.caseId)) : conversationHref(item.postId, {replyId:item.replyId});
   if (!href) return "";
-  const message = safetyNotice ? escapeHtml(safetyMessages[item.kind]) : decision ? `${escapeHtml(decision.message(kind))} <span class="text-link">View ${decision.type === "appeal" ? "appeal " : ""}decision</span>`
+  const message = avatarPending ? `<b>${escapeHtml(item.actorName || "A member")}</b> has a profile photo waiting for review.`
+    : safetyNotice ? escapeHtml(safetyMessages[item.kind]) : decision ? escapeHtml(decision.message(kind))
     : `<b>${escapeHtml(item.actorName)}</b> ${label}.`;
   const date = new Date(item.createdAt);
   const time = item.createdAt && Number.isFinite(date.getTime()) ? timeAgo(item.createdAt) : "";
+  const icon = avatarPending ? "photo" : safetyNotice || decision ? "security" : item.kind === "mention" ? "mention" : "comment";
   return `<li><a class="notification-item${item.readAt ? "" : " notification-unread"}" href="${escapeHtml(href)}" data-notification-id="${item.id}">
-    <span>${message}</span>
-    <span class="notification-meta">${item.readAt ? "" : '<span class="notification-new">Unread</span>'}
+    <span class="notification-glyph notification-glyph--${icon}">${memberIcon(icon)}</span>
+    <span class="notification-copy"><span>${message}</span>
+      <span class="notification-meta">${item.readAt ? "" : '<span class="visually-hidden">Unread</span>'}
       ${time ? `<time datetime="${escapeHtml(item.createdAt)}" title="${escapeHtml(date.toLocaleString())}">${escapeHtml(time)} ago</time>` : ""}
+      </span>
     </span>
+    <span class="notification-end" aria-hidden="true">${item.readAt ? memberIcon("arrow") : '<span class="notification-dot"></span>'}</span>
   </a></li>`;
+}
+
+function renderActivity(items) {
+  const groups = {unread:[], read:[]};
+  for (const item of items) {
+    const row = renderItem(item);
+    if (row) groups[item.readAt ? "read" : "unread"].push(row);
+  }
+  return [["Unread", groups.unread], ["Read", groups.read]].map(([label, rows]) => rows.length
+    ? `<li class="notification-group"><h2>${label}</h2></li>${rows.join("")}` : "").join("");
 }
 
 export function renderNotifications(outlet) {
@@ -75,11 +94,14 @@ export function renderNotifications(outlet) {
     <p role="status" data-notifications-status></p>
     <p role="alert" class="action-error" data-notifications-error hidden></p>
     <div data-notifications-results aria-busy="true">
-      <p data-notifications-empty hidden>Mentions, replies and review decisions will appear here.</p>
+      <div class="notification-empty" data-notifications-empty hidden>${memberIcon("bell")}<h2>You’re all caught up</h2><p>Mentions, replies and review decisions will appear here.</p></div>
       <ul class="notification-list" data-notifications-list aria-label="Recent notifications"></ul>
     </div>
     <button class="btn btn-ghost" type="button" data-notifications-more hidden>Load older notifications</button>
-    ${auth.user?.personalProfile ? deviceNotificationsHtml() : ""}
+    ${auth.user?.personalProfile ? `<details class="notification-device-details">
+      <summary>${memberIcon("bell")}<span>Device notifications</span>${memberIcon("down")}</summary>
+      ${deviceNotificationsHtml()}
+    </details>` : ""}
   </section>`;
 
   const section = outlet.querySelector(".notifications-page");
@@ -114,9 +136,10 @@ export function renderNotifications(outlet) {
   }
 
   function updateView() {
-    list.innerHTML = items.map(renderItem).join("");
-    empty.hidden = items.length > 0;
-    intro.hidden = items.length === 0;
+    const activity = renderActivity(items);
+    list.innerHTML = activity;
+    empty.hidden = Boolean(activity);
+    intro.hidden = !activity;
     syncControls();
   }
 

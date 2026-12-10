@@ -123,7 +123,7 @@ test("personal identity leads, Edit is primary and account actions are visible t
   assert.match(html, /class="btn btn-teal"[^>]*data-profile-edit-toggle/);
   assert.match(html, /class="btn btn-ghost"[^>]*href="\/user\/fictionalplayer"[^>]*data-public-profile-preview/);
   assert.match(html, /<h2[^>]*>Activity and safety<\/h2>/);
-  assert.match(html, /href="\/muted-profiles"><strong>Muted profiles/);
+  assert.match(html, /href="\/muted-profiles">[\s\S]*?<strong>Muted profiles/);
   assert.match(html, /Public bio/);
   assert.match(html, /aria-describedby="profile-public-preview-help"/);
   assert.match(html, /See your name, bio and contributions as other people see them/);
@@ -134,7 +134,7 @@ test("personal identity leads, Edit is primary and account actions are visible t
   assert.doesNotMatch(html, /status-pill|Can comment|Can publish posts|data-profile-participation|Recent contributions/);
   assert.match(html, /comment or reply in designated pilot conversations/);
   assert.match(html, /Starting new posts is not enabled/);
-  assert.match(html, /data-session-logout>Sign out/);
+  assert.match(html, /data-profile-summary[\s\S]*?href="\/account-security"[^>]*>[\s\S]*?Account security<\/span>[\s\S]*?<\/section>/);
   assert.doesNotMatch(html, /data-profile-create-post|data-profile-owner-tools/);
 });
 

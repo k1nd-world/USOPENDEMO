@@ -14,6 +14,7 @@ import { POST_PHOTO_ACCEPT, resizeSelectedPhoto } from "../lib/photoResize.js";
 import { attachMentionSuggestions } from "../lib/mentions.js";
 import { PERSONAL_PILOT_ACCESS, personalPilotHref } from "../lib/personalParticipation.js";
 import { conversationHref } from "../lib/conversation.js";
+import { dateForSchedule, mountScheduledPosts, scheduledPostsHtml } from "../lib/scheduledPosts.js";
 
 let postDraft = "";
 let postPhoto = null;
@@ -41,6 +42,7 @@ const ERROR_FIELDS = {
   caption: ["[data-caption-error]", "[data-post-input]", "post-caption-error", "post-mention-help"],
   photo: ["[data-upload-error]", "[data-photo-upload]", "post-upload-error", "post-photo-help"],
   description: ["[data-description-error]", "[data-photo-description]", "post-photo-description-error", "post-photo-description-help"],
+  schedule: ["[data-schedule-error]", "[data-schedule-time]", "post-schedule-error", "post-schedule-help"],
   action: ["[data-post-error]", "[data-post-submit]", "post-action-error"],
 };
 const PUBLICATION_PROGRESS = {
@@ -241,6 +243,7 @@ export async function renderCreate(outlet) {
       <div class="page-head"><div><h1>Create a post</h1></div>
         ${isServerAuthenticated() ? '<a class="text-link" data-link href="/submissions">My submissions</a>' : ""}</div>
       ${inner}
+      ${user.personalProfile && canPublish(user) ? scheduledPostsHtml() : ""}
     </div>`;
 
   if (canPublish(user)) {
@@ -290,6 +293,12 @@ function fullComposer(user) {
         </label>
         <p class="action-error" id="post-photo-description-error" data-description-error role="alert" aria-atomic="true" hidden></p>
       </div>
+      ${user.personalProfile ? `<details class="composer-schedule" data-schedule-options>
+        <summary>Schedule for later</summary>
+        <label class="field"><span>Publish time</span><input type="datetime-local" data-schedule-time aria-describedby="post-schedule-help"></label>
+        <p id="post-schedule-help" class="muted">Uses your device’s time zone. Your post stays private until its publish time.</p>
+        <p class="action-error" id="post-schedule-error" data-schedule-error role="alert" hidden></p>
+      </details>` : ""}
       <div class="composer-draft-state composer-draft-compact"><p data-draft-status role="status" aria-live="polite">${escapeHtml(saveStatusCopy())}</p>
         <button class="btn btn-ghost btn-sm" type="button" data-draft-save-retry ${["partial", "unavailable"].includes(draftStatus) ? "" : "hidden"}>Retry saving draft</button>
         <button class="btn btn-quiet btn-sm" type="button" data-draft-discard ${hasDraft() ? "" : "disabled hidden"}>Discard draft</button></div>
@@ -354,6 +363,16 @@ function attachComposer(root, user) {
   const btn = root.querySelector("[data-post-submit]");
   const sportSel = root.querySelector("[data-post-sport]");
   const uploadInput = root.querySelector("[data-photo-upload]");
+  const schedulePanel = user.personalProfile ? root.querySelector("[data-schedule-options]") : null;
+  const scheduleTime = schedulePanel?.querySelector("[data-schedule-time]");
+  const scheduledPosts = user.personalProfile ? mountScheduledPosts(root.querySelector("[data-scheduled-posts]"),
+    () => root.isConnected && sameOwner()) : null;
+  let ephemeralRequest;
+  schedulePanel?.addEventListener("toggle", () => {
+    btn.textContent = schedulePanel.open ? "Schedule post" : "Publish";
+    if (!schedulePanel.open) { delete errors.schedule; syncErrors(activeRoot()); }
+  });
+  scheduleTime?.addEventListener("input", () => { delete errors.schedule; syncErrors(activeRoot()); });
   root.querySelector("[data-photo-description]")?.addEventListener("input", event => {
     photoDescription = event.target.value;
     edited("description");
@@ -504,7 +523,7 @@ function attachComposer(root, user) {
         return;
       }
       toast(message);
-      if (activeRoot().isConnected && current() === "/create") navigate(destination);
+      if (destination && activeRoot().isConnected && current() === "/create") navigate(destination);
     } else if (draftRevision === revision) {
       draftStatus = "unavailable";
       setError(activeRoot(), "action", `${message} We couldn’t clear its saved draft. Discard it before starting another post.`);
@@ -526,6 +545,11 @@ function attachComposer(root, user) {
       focusCorrection("caption");
       return;
     }
+    let scheduleAt;
+    if (schedulePanel?.open) {
+      try { scheduleAt = dateForSchedule(scheduleTime.value); }
+      catch (problem) { setError(root, "schedule", problem.message); scheduleTime.focus(); return; }
+    }
     errors = {}; invalidPhoto = false; syncErrors(root);
     postDraft = text;
     const selectedPhoto = postPhoto, selectedSport = postSport, selectedUpload = uploadedMedia;
@@ -534,13 +558,14 @@ function attachComposer(root, user) {
     const selectedRevision = draftRevision;
     const sameDraft = () => sameOwner() && draftRevision === selectedRevision;
     const caption = text.trim() || "📷";
+    const schedule = scheduleAt ? {at:scheduleAt, requestId:selectedRevision || (ephemeralRequest ||= createPostDraftRevision())} : undefined;
     const attempt = {};
     let completion;
     publication = attempt;
     const changeStage = stage => {
       if (!sameOwner() || publication !== attempt) return;
       const displayStage = stage === "caption" && !text.trim() ? "post" : stage;
-      publicationStage = PUBLICATION_PROGRESS[displayStage] || "";
+      publicationStage = schedule && displayStage === "publish" ? "Scheduling post…" : PUBLICATION_PROGRESS[displayStage] || "";
       syncPublication(activeRoot());
     };
     changeStage(selectedPhoto || selectedUpload ? "photo" : "caption");
@@ -560,6 +585,16 @@ function attachComposer(root, user) {
         imageUrl:publicationImage,
         imageAlt:publicationAlt,
         photoKey:selectedPhoto, imageAnalysis, guardIncident:getLiveGuardIncident(ta),
+        ...(schedule ? {schedule, onScheduled:async post => {
+          if (!sameOwner()) return;
+          await completed(selectedRevision, null, post.status === "scheduled" ? "Post scheduled." : "Schedule already recorded.");
+          if (draftRevision !== selectedRevision && scheduleTime) {
+            scheduleTime.value = "";
+            schedulePanel.open = false;
+            ephemeralRequest = undefined;
+          }
+          scheduledPosts?.reveal(post);
+        }} : {}),
         onProgress:changeStage,
         onActionError:(message, {field = "action", invalid, focus} = {}) => {
           if (!sameDraft()) return;

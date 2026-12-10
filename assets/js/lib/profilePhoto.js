@@ -154,10 +154,11 @@ export function mountProfilePhotoEditor(panel, { actor, isAllowed, onPublicPhoto
   return cleanup;
 }
 
-export function mountAvatarReview(panel, isAllowed) {
+export function mountAvatarReview(panel, isAllowed, {focusedId = null, mayFocus = () => true} = {}) {
   if (!panel?.querySelector) return () => {};
   let alive = true, loading = false, busy = false, version = 0, rows = [];
-  panel.innerHTML = `<div class="adm-head"><div><h2>Profile photos awaiting review</h2><p class="muted">Approve a photo to make it public, or reject it to keep the member’s current public photo.</p></div><button class="btn btn-ghost" type="button" data-avatar-review-refresh>Refresh photos</button></div>
+  let focusOnLoad = !!focusedId;
+  panel.innerHTML = `<div class="adm-head"><div><h2 tabindex="-1" data-avatar-review-heading>Profile photos awaiting review</h2><p class="muted">Approve a photo to make it public, or reject it to keep the member’s current public photo.</p></div><button class="btn btn-ghost" type="button" data-avatar-review-refresh>Refresh photos</button></div>
     <p class="action-error" role="alert" data-avatar-review-error hidden></p><p role="status" aria-live="polite" data-avatar-review-status></p><div class="avatar-review-list" data-avatar-review-list></div>`;
   const find = name => panel.querySelector(`[data-avatar-review-${name}]`);
   const current = () => alive && panel.isConnected && isAllowed();
@@ -167,21 +168,36 @@ export function mountAvatarReview(panel, isAllowed) {
     find("refresh").disabled = busy || loading;
     find("list").innerHTML = rows.map(row => `<article class="avatar-review-item" data-avatar-review-id="${escapeHtml(row.id)}">
       <img class="profile-photo-preview" src="${escapeHtml(pendingPath(row.previewUrl))}" alt="Proposed profile photo for @${escapeHtml(row.handle)}">
-      <div><h3>${escapeHtml(row.displayName)} <span>@${escapeHtml(row.handle)}</span></h3><p class="muted">Submitted ${escapeHtml(dateLabel(row.createdAt))}</p>
+      <div><h3 tabindex="-1">${escapeHtml(row.displayName)} <span>@${escapeHtml(row.handle)}</span></h3><p class="muted">Submitted ${escapeHtml(dateLabel(row.createdAt))}</p>
         <div class="profile-photo-actions"><button class="btn btn-teal" type="button" data-avatar-decision="approve" data-avatar-review-id="${escapeHtml(row.id)}" ${busy ? "disabled" : ""}>Approve photo</button><button class="btn btn-ghost" type="button" data-avatar-decision="reject" data-avatar-review-id="${escapeHtml(row.id)}" ${busy ? "disabled" : ""}>Reject photo</button></div></div></article>`).join("");
     panel.setAttribute("aria-busy", String(loading || busy));
   }
   async function load() {
     if (!current() || loading || busy) return;
     const ticket = ++version; loading = true; showError(""); paint(); find("status").textContent = "Loading profile photos…";
+    let focusAfterLoad = false;
     try {
-      const payload = await request("/api/profile/avatars/review");
+      const suffix = focusOnLoad ? "?" + new URLSearchParams({avatar:focusedId}) : "";
+      const payload = await request("/api/profile/avatars/review" + suffix);
       if (!current() || ticket !== version) return;
       if (!Array.isArray(payload.avatars)) throw new Error("Invalid review list");
       rows = payload.avatars.filter(row => typeof row.id === "string" && pendingPath(row.previewUrl));
-      find("status").textContent = rows.length ? `${rows.length} profile photo${rows.length === 1 ? "" : "s"} awaiting review.` : "No profile photos are awaiting review.";
+      const noLongerPending = focusOnLoad && !rows.some(row => row.id === focusedId);
+      find("status").textContent = noLongerPending ? "That photo is no longer awaiting review."
+        : rows.length ? `${rows.length} profile photo${rows.length === 1 ? "" : "s"} awaiting review.` : "No profile photos are awaiting review.";
+      focusAfterLoad = focusOnLoad;
+      focusOnLoad = false;
     } catch (_) { if (current() && ticket === version) showError("Profile photos could not be loaded. Refresh photos to retry."); }
-    finally { if (current() && ticket === version) { loading = false; paint(); } }
+    finally {
+      if (current() && ticket === version) {
+        loading = false;
+        paint();
+        if (focusAfterLoad && mayFocus()) {
+          const target = panel.querySelector(`article[data-avatar-review-id="${focusedId}"] h3`) || find("heading");
+          target.focus();
+        }
+      }
+    }
   }
   panel.addEventListener("click", async event => {
     const button = event.target.closest?.("[data-avatar-decision]");

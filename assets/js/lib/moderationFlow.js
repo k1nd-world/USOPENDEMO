@@ -54,6 +54,9 @@ function postCorrectionField(decision, enforcement, imageAnalysis) {
 }
 
 function publicationCorrection(error) {
+  if (error?.code === "schedule_invalid") {
+    return {field:"schedule", message:error.message || "Check the date and time before scheduling."};
+  }
   if (error?.code === "photo_description_invalid") {
     return {field:"description", message:"Review the wording in the photo description and try again."};
   }
@@ -72,7 +75,7 @@ function publicationCorrection(error) {
 // safer rewrite, edit the content, cancel, or submit it to enhanced moderation.
 export async function submitWithModeration({
   user, contentType, text, postId, parentId, sport, imageUrl, imageAlt, photoKey, imageAnalysis, guardIncident,
-  moderationContext,
+  moderationContext, schedule, onScheduled,
   onPublish, onEditRequest, onReviewSubmitted, onActionError, onRemovePhoto, onProgress, onCorrection,
 }) {
   const trimmed = (text || "").trim();
@@ -259,8 +262,12 @@ export async function submitWithModeration({
       const publication = await commitPublicationOnServer({
         userId:user.id, contentType, text:candidate,
         receiptId:receipt.receiptId, signature:receipt.signature,
-        metadata:{ ...publicationMetadata, moderationStatus:"rewritten" },
+        metadata:{ ...publicationMetadata, moderationStatus:"rewritten" }, ...(schedule ? {schedule} : {}),
       });
+      if (schedule) {
+        if (publication.durable !== true || !publication.scheduled?.id) throw new Error("Missing schedule receipt");
+        return {scheduled:publication.scheduled};
+      }
       return { ...receipt, publicationId:publication.publicationId, publicationAuthorized:publication.authorized, publicationRecord:publication.content };
     } catch (error) {
       if (error?.code === "unsupported_emoji") { unsupportedInput(); return null; }
@@ -269,7 +276,8 @@ export async function submitWithModeration({
         actionError(correction.message, "publish", {field:correction.field});
         return null;
       }
-      actionError("We couldn’t confirm whether the suggested draft was published. Your original draft is still here. Check the feed before trying again.", "publish");
+      actionError(schedule ? "We couldn’t confirm the schedule. Check Scheduled posts before trying again."
+        : "We couldn’t confirm whether the suggested draft was published. Your original draft is still here. Check the feed before trying again.", "publish");
       return null;
     } finally { onProgress?.(null); }
   };
@@ -286,8 +294,13 @@ export async function submitWithModeration({
       const publication = await commitPublicationOnServer({
         userId:user.id, contentType, text:trimmed,
         receiptId:enforcement.receiptId, signature:enforcement.signature,
-        metadata:{ ...publicationMetadata, moderationStatus:"clean" },
+        metadata:{ ...publicationMetadata, moderationStatus:"clean" }, ...(schedule ? {schedule} : {}),
       });
+      if (schedule) {
+        if (publication.durable !== true || !publication.scheduled?.id) throw new Error("Missing schedule receipt");
+        await onScheduled?.(publication.scheduled);
+        return;
+      }
       enforcement = { ...enforcement, publicationId:publication.publicationId, publicationAuthorized:publication.authorized, publicationRecord:publication.content };
     } catch (error) {
       if (error?.code === "unsupported_emoji") return unsupportedInput();
@@ -295,6 +308,10 @@ export async function submitWithModeration({
       if (correction) {
         actionError(correction.message, "publish", {field:correction.field, focus:true});
         return {ok:false, code:error.code};
+      }
+      if (schedule) {
+        actionError("We couldn’t confirm the schedule. Your draft is still here. Check Scheduled posts before trying again.", "publish");
+        return {ok:false};
       }
       result = {
         ...result, outcome:"review", category:"publication_commit_unavailable",
@@ -351,6 +368,7 @@ export async function submitWithModeration({
           if (draftCheck.outcome !== "clean") { actionError("The suggested draft still needs an edit. Your original draft is still here.", "check"); return false; }
           const receipt = await enforceCandidate(safeDraft);
           if (!receipt) return false;
+          if (receipt.scheduled) { await onScheduled?.(receipt.scheduled); return; }
           logModerationEvent(user.id, contentType, safeDraft, "rewrite_accepted", "User accepted source-backed draft after original hard block", eventContext());
           onPublish(safeDraft, { status:"rewritten_after_block", intervention:result, conversationContext:moderationContext, serverReceipt:receipt });
           toast("Suggested draft published");
@@ -401,7 +419,7 @@ export async function submitWithModeration({
         ${reasons.rationale && reasons.status !== "server_required" ? `<span>${escapeHtml(reasons.rationale)}</span>` : ""}
       </div>` : "";
 
-  const canSendForReview = !technicalFailure && !reviseBeforePublishing && ["post", "comment"].includes(contentType) && (
+  const canSendForReview = !schedule && !technicalFailure && !reviseBeforePublishing && ["post", "comment"].includes(contentType) && (
     enforcement?.receiptId && enforcement.signature && ["warning", "review"].includes(enforcement.outcome)
   );
   // Keep the exact signed identity and conversation metadata for every retry.
@@ -480,7 +498,7 @@ export async function submitWithModeration({
       editButton,
       ...(canRemovePhoto ? [{ label:"Remove photo", class:"btn-ghost", onClick:onRemovePhoto }] : []),
       ...availableRewrites.map((option) => ({
-        label: availableRewrites.length > 1 ? `Publish ${option.label.toLowerCase()} draft` : "Publish suggested draft", class:"btn-ghost",
+        label: schedule ? "Schedule suggested draft" : availableRewrites.length > 1 ? `Publish ${option.label.toLowerCase()} draft` : "Publish suggested draft", class:"btn-ghost",
         onClick: async () => {
           const rewriteCheck = moderateContent(option.suggestion, moderationContext || {});
           if (rewriteCheck.outcome !== "clean") {

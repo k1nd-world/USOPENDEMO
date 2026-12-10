@@ -230,6 +230,20 @@ test("Community leads with real posts and groups visibly labelled sample convers
   assert.doesNotMatch(outlet.root.html, /data-community-samples/);
 });
 
+test("a guest sees the live photo and caption before onboarding, with the exact photo control", () => {
+  signedIn = false;
+  state.posts[0].imageUrl = "/assets/images/player-action.jpg";
+  state.posts[0].imageAlt = "Tennis player at the baseline";
+  remount();
+  const html = outlet.root.html;
+  const photo = html.indexOf('class="post-image"');
+  const caption = html.indexOf('<div class="post-body">First');
+  const welcome = html.indexOf('data-feed-welcome');
+  const laterPost = html.indexOf('id="post-p2"');
+  assert.ok(photo >= 0 && photo < caption && caption < welcome && welcome < laterPost);
+  assert.match(html, /aria-label="Expand photo: Tennis player at the baseline" data-photo-post="p1"/);
+});
+
 test("People is reachable from Community and opens search directly", () => {
   activate(outlet.root.filters[2]);
   flush();

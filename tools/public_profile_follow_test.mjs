@@ -79,7 +79,7 @@ test("Following has one stable visible label and an explicit accessible Unfollow
 });
 test("guest compact Follow preserves exact profile/tab sign-in context without a mutation control",()=>{
   authenticated=false;setUrl("/user/fictionalplayer?tab=followers");render();const html=outlet.innerHTML;
-  assert.match(html, /href="\/safety\?profile=fictionalplayer">Report profile<\/a>/);
+  assert.match(html, /href="\/safety\?profile=fictionalplayer">[\s\S]*?<span>Report profile<\/span><\/a>/);
   assert.match(html,/<a class="follow-action follow-action--profile" data-link href="\/sign-in\?next=public-profile&amp;profile=fictionalplayer&amp;tab=followers" aria-label="Sign in to follow Fictional Player">Follow<\/a>/);
   assert.doesNotMatch(html,/data-follow-user|public-profile-actions/);assert.equal(calls.length,0);
 });
@@ -90,14 +90,14 @@ test("own profile keeps one Manage link and no Follow while full names remain es
 test("the exact photo report belongs to another profile’s visible managed photo version",()=>{
   const version = "abe25600337f4a66845d65db49d6a83b";
   const path = "/api/profile/avatars/" + version + ".jpg";
-  const report = new RegExp('href="/safety\\?avatar=' + version + '">Report profile photo</a>');
+  const report = new RegExp('href="/safety\\?avatar=' + version + '">[\\s\\S]*?<span>Report profile photo</span></a>');
   const person = viewer;
   setSafetyVisibility("fictional-avatar-reporter");
   profile.avatarUrl = path;
   authenticated = false;
   render();
   assert.match(outlet.innerHTML, report);
-  assert.match(outlet.innerHTML, /Report profile<\/a>/);
+  assert.match(outlet.innerHTML, /Report profile<\/span><\/a>/);
   authenticated = true;
   viewer = profile;
   render();

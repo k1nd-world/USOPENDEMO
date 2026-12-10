@@ -1,0 +1,290 @@
+/* The community timeline leads with the published content. */
+.feed-experience.feed-wrap {
+  max-width: 1080px;
+  column-gap: clamp(24px, 4vw, 48px);
+}
+
+.feed-experience .feed-page-head {
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
+  align-items: center;
+  min-height: clamp(94px, 10vw, 144px);
+  margin: 0 0 6px;
+  padding: clamp(15px, 2.8vw, 27px);
+  border: 0;
+  border-radius: 16px;
+  color: #fff;
+  background: linear-gradient(105deg, #111512 18%, #202721 100%);
+}
+
+.feed-experience .feed-page-head::after {
+  content: "";
+  position: absolute;
+  z-index: -1;
+  inset: -58% -7% -51% auto;
+  width: 54%;
+  border: 1px solid #f2cf7552;
+  background:
+    linear-gradient(90deg, transparent calc(50% - .5px), #f2cf7552 calc(50% - .5px), #f2cf7552 calc(50% + .5px), transparent calc(50% + .5px)),
+    repeating-linear-gradient(0deg, transparent 0 21%, #f2cf7552 21% calc(21% + 1px), transparent calc(21% + 1px) 38%);
+  transform: rotate(-26deg);
+  mask-image: linear-gradient(90deg, transparent, #000 27%);
+  pointer-events: none;
+}
+
+.feed-experience .feed-page-head h1 {
+  margin: 0;
+  color: #fff;
+  font-size: clamp(2.35rem, 5vw, 4.7rem);
+  font-weight: 820;
+  line-height: .96;
+  letter-spacing: -.065em;
+}
+
+.feed-experience .feed-page-head .feed-create {
+  flex: none;
+  min-height: 44px;
+  padding-inline: clamp(12px, 2vw, 20px);
+  border-radius: 999px;
+  white-space: nowrap;
+}
+
+.feed-experience .feed-page-head :focus-visible {
+  outline-color: #ffcf49;
+  outline-offset: 4px;
+}
+
+.feed-experience .feed-filter {
+  gap: clamp(6px, 2.2vw, 20px);
+  padding: 0;
+  margin: 0 0 12px;
+  border-bottom-color: #cdd0c5;
+}
+
+.feed-experience .feed-filter-btn {
+  margin: 0;
+  padding: 9px 6px 6px;
+  border-bottom: 3px solid transparent;
+  border-radius: 0;
+  letter-spacing: -.025em;
+}
+
+.feed-experience .feed-filter-btn[aria-pressed="true"] {
+  border-bottom-color: var(--brand-accent);
+  background: transparent;
+  color: var(--brand-black);
+  font-weight: 770;
+}
+
+.feed-experience .feed-first-visit {
+  margin-block: -4px 9px;
+  padding-inline: 0 3px;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+}
+
+.feed-experience .feed-first-visit p {
+  font-size: .84rem;
+}
+
+.feed-experience .feed {
+  gap: 14px;
+}
+
+.feed-experience .feed > .post,
+.feed-experience .feed-samples .post {
+  --post-gutter: clamp(14px, 2.3vw, 23px);
+  padding: 12px var(--post-gutter) 6px;
+  margin: 0;
+  border-color: #dcded6;
+  border-radius: 15px;
+  background: #fff;
+}
+
+.feed-experience .feed-samples .post + .post {
+  margin-top: 12px;
+}
+
+.feed-experience .feed > .post:first-of-type {
+  border-color: #c5c6bb;
+  box-shadow: 0 10px 30px #1216120d;
+}
+
+.feed-experience .post .post-image {
+  margin: 8px calc(-1 * var(--post-gutter)) 0;
+  border: 0;
+  border-radius: 0;
+}
+
+.feed-experience .post-photo-open {
+  background: #141715;
+}
+
+.feed-experience .post-image .post-photo-open img {
+  display: block;
+  max-height: min(64svh, 610px);
+}
+
+.feed-experience .post-photo-open .post-photo-expand {
+  inset: auto 12px 12px auto;
+  border-radius: 999px;
+  background: #171b16de;
+}
+
+.feed-experience .post-body {
+  margin-block: 9px;
+  font-size: clamp(1rem, 1.4vw, 1.12rem);
+  line-height: 1.59;
+}
+
+.feed-experience .feed > .post:not(:has(.post-image)) .post-body {
+  width: min(100%, 62ch);
+  padding: 3px 0 3px 13px;
+  border-inline-start: 2px solid #ddaa30;
+  color: #171c17;
+  font-size: clamp(1.08rem, 1.65vw, 1.3rem);
+  line-height: 1.48;
+}
+
+.feed-experience .post-metadata {
+  color: #515851;
+}
+
+.feed-experience .post-actions {
+  gap: 8px;
+  padding-block: 2px 0;
+  border-top-color: #ebece6;
+}
+
+.feed-experience .product-feed-aside {
+  gap: 20px;
+}
+
+.feed-experience .product-match-card {
+  min-height: clamp(226px, 24vw, 298px);
+  border-radius: 16px;
+}
+
+.feed-experience .product-match-copy {
+  padding: 19px;
+}
+
+.feed-experience .product-match-copy h2 {
+  font-size: clamp(1.85rem, 2.7vw, 2.45rem);
+  letter-spacing: -.065em;
+}
+
+.feed-experience .product-match-copy .btn {
+  justify-content: space-between;
+  min-height: 44px;
+  border-radius: 999px;
+}
+
+.feed-experience .feed-people {
+  border-top: 1px solid #cdd0c5;
+  padding: 10px 0 0;
+}
+
+.feed-experience .feed-people h2 {
+  font-weight: 780;
+  letter-spacing: -.035em;
+}
+
+.feed-experience .feed-people a {
+  padding-block: 9px;
+}
+
+@media (max-width: 720px) {
+  .public-experience-active .shell-main:has(.feed-experience) {
+    padding-top: 9px;
+    padding-inline: 10px;
+  }
+
+  .feed-experience .feed-page-head {
+    min-height: 56px;
+    margin-bottom: 2px;
+    padding: 5px 12px;
+    border-radius: 10px;
+  }
+
+  .feed-experience .feed-page-head h1 {
+    font-size: clamp(1.72rem, 7.5vw, 2.45rem);
+  }
+
+  .feed-experience .feed-filter {
+    gap: 8px;
+    margin-bottom: 8px;
+  }
+
+  .feed-experience .feed-filter-btn {
+    padding: 7px 5px 5px;
+  }
+
+  .feed-experience .feed {
+    gap: 10px;
+  }
+
+  .feed-experience .feed > .post,
+  .feed-experience .feed-samples .post {
+    --post-gutter: 11px;
+    padding-block: 7px 3px;
+    border-radius: 11px;
+  }
+
+  .feed-experience .post-head {
+    align-items: start;
+    gap: 5px;
+  }
+
+  .feed-experience .post-head > .avatar-link {
+    flex: none;
+  }
+
+  .feed-experience .post-head .avatar {
+    width: 46px;
+    height: 46px;
+    margin: 2px 0 0;
+  }
+
+  .feed-experience .post-head .post-author-row {
+    flex-wrap: wrap;
+    gap: 0 4px;
+  }
+
+  .feed-experience .post-author {
+    font-size: 1rem;
+  }
+
+  .feed-experience .post-metadata {
+    margin-top: -2px;
+    font-size: .76rem;
+    line-height: 1.3;
+    gap: 1px 5px;
+  }
+
+  .feed-experience .post .post-image {
+    margin: 6px calc(-1 * var(--post-gutter)) 0;
+  }
+
+  .feed-experience .post-image .post-photo-open img {
+    max-height: min(65svh, 490px);
+  }
+
+  .feed-experience .post-body {
+    margin-block: 7px;
+    font-size: 1rem;
+    line-height: 1.45;
+  }
+
+  .feed-experience .feed > .post:not(:has(.post-image)) .post-body {
+    padding-block: 1px;
+    padding-inline-start: 9px;
+    font-size: 1.07rem;
+  }
+
+  .feed-experience .post-actions {
+    gap: 3px;
+  }
+}

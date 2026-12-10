@@ -7,14 +7,14 @@ import secrets
 import sqlite3
 import unicodedata
 import uuid
-from contextlib import closing
+from contextlib import closing, nullcontext
 from datetime import datetime, timedelta, timezone
 from email.headerregistry import Address
 from email.errors import HeaderParseError
 from pathlib import Path
 
 from evidence_store import now_iso
-from member_notifications import init_notifications, record_publication_notifications
+from member_notifications import init_notifications, record_pending_avatar_notifications, record_publication_notifications
 from moderator_access import staff_password_required, moderator_credential_matches
 from pilot_participation import validate_personal_participation
 from post_attachment import validate_image_bytes, validate_post_attachment
@@ -138,6 +138,7 @@ class PlatformStore:
         self.evidence = evidence
         self.db_path = evidence.db_path
         self.lock = evidence.lock
+        self.avatar_review_owner = os.environ.get("K1ND_OWNER_PROFILE_ID", "").strip()
         seed_path = self.root / "assets" / "server" / "platform_seed.json"
         self.seed = json.loads(seed_path.read_text(encoding="utf-8"))
         self.sample_posts = {post["id"]: post for post in self.seed["posts"]}
@@ -199,6 +200,13 @@ class PlatformStore:
                     created_at TEXT NOT NULL, decided_at TEXT, decided_by TEXT REFERENCES platform_users(user_id)
                 );
                 CREATE INDEX IF NOT EXISTS idx_profile_avatar_reviews_status ON profile_avatar_reviews(status, created_at);
+                CREATE TABLE IF NOT EXISTS publishing_access_changes (
+                    change_id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    user_id TEXT NOT NULL REFERENCES platform_users(user_id),
+                    owner_id TEXT NOT NULL REFERENCES platform_users(user_id),
+                    can_post INTEGER NOT NULL CHECK(can_post IN (0,1)),
+                    created_at TEXT NOT NULL
+                );
                 CREATE TABLE IF NOT EXISTS platform_posts (
                     content_id TEXT PRIMARY KEY, publication_id TEXT UNIQUE, author_id TEXT NOT NULL,
                     content TEXT NOT NULL, sport TEXT NOT NULL, image_url TEXT, image_alt TEXT,
@@ -259,6 +267,7 @@ class PlatformStore:
             elif SHARED_DEMO_PIN:
                 self._apply_hosted_demo_pin(db)
             apply_sample_seed(db, self.seed)
+            record_pending_avatar_notifications(db, self.avatar_review_owner)
             if staff_password_required():
                 db.execute("UPDATE platform_users SET pin_salt=NULL,pin_hash=NULL WHERE user_id='u_admin'")
                 db.execute("UPDATE auth_sessions SET revoked_at=? WHERE user_id='u_admin' AND revoked_at IS NULL", (now_iso(),))
@@ -310,6 +319,32 @@ class PlatformStore:
         with self.lock, self.connect() as db:
             row = db.execute("SELECT * FROM platform_users WHERE user_id=? AND active=1", (user_id,)).fetchone()
             return _public_profile(row) if row else None
+
+    def manage_publishing_access(self, owner, payload, *, owner_authorized):
+        if (not isinstance(payload, dict) or set(payload) not in ({"handle"}, {"handle", "canPost"})
+                or not isinstance(payload.get("handle"), str)
+                or ("canPost" in payload and type(payload["canPost"]) is not bool)):
+            raise ValueError("Enter a public handle and choose whether this person can publish posts.")
+        handle = payload["handle"].strip().removeprefix("@").lower()
+        if not re.fullmatch(r"[a-z][a-z0-9]{2,23}", handle):
+            raise ValueError("Enter a public handle with 3–24 letters or numbers.")
+        with self.lock, closing(self.connect()) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            if not owner_authorized(db):
+                raise PermissionError("Unlock Owner controls to manage publishing access.")
+            row = db.execute("""SELECT * FROM platform_users WHERE user_id=? AND active=1""",
+                             ("member_" + handle,)).fetchone()
+            member = _public_profile(row) if row else None
+            if not member or not member.get("personalProfile") or member.get("role") != "observer":
+                raise ValueError("No active personal profile was found for that handle.")
+            allowed = payload.get("canPost", member["canPost"])
+            if member["id"] == owner["id"] and allowed != member["canPost"]:
+                raise ValueError("Owner controls cannot change your own publishing access.")
+            if allowed != member["canPost"]:
+                db.execute("UPDATE platform_users SET can_post=? WHERE user_id=?", (int(allowed), member["id"]))
+                db.execute("""INSERT INTO publishing_access_changes (user_id,owner_id,can_post,created_at)
+                    VALUES (?,?,?,?)""", (member["id"], owner["id"], int(allowed), now_iso()))
+            return {"profile": {"handle": member["handle"], "displayName": member["displayName"], "canPost": allowed}}
 
     @staticmethod
     def _invitation_row(row, *, include_contact=False):
@@ -490,6 +525,9 @@ class PlatformStore:
             VALUES (?,?,?,'pending',?) ON CONFLICT (user_id) DO UPDATE SET version=excluded.version,
             jpeg=excluded.jpeg,status='pending',created_at=excluded.created_at,decided_at=NULL,decided_by=NULL""",
             (user_id, version, jpeg, created))
+        # The Owner account may itself be joining an existing pilot.
+        target = None if user_id == self.avatar_review_owner else version
+        record_pending_avatar_notifications(db, self.avatar_review_owner, target)
         return self._avatar_review({"version": version, "status": "pending", "created_at": created, "decided_at": None})
 
     def save_personal_avatar(self, session, jpeg):
@@ -541,9 +579,11 @@ class PlatformStore:
                 (version, user_id, bool(reviewer))).fetchone()
             return row["jpeg"] if row else None
 
-    def avatar_review_queue(self, reviewer):
+    def avatar_review_queue(self, reviewer, *, preferred=None):
         if reviewer.get("role") != "admin":
             raise PermissionError("Only moderators can review profile photos.")
+        if preferred is not None and not re.fullmatch(r"[a-f0-9]{32}", preferred):
+            raise ValueError("Choose a current profile photo review.")
         with self.lock, self.connect() as db:
             return [{"id": row["version"], "userId": row["user_id"], "createdAt": row["created_at"],
                      "previewUrl": pending_avatar_url(row["version"]),
@@ -552,7 +592,8 @@ class PlatformStore:
                         json_extract(u.profile_json,'$.handle') AS handle,
                         json_extract(u.profile_json,'$.displayName') AS display_name
                         FROM profile_avatar_reviews r JOIN platform_users u ON u.user_id=r.user_id
-                        WHERE r.status='pending' AND u.active=1 ORDER BY r.created_at,r.version LIMIT 100""")]
+                        WHERE r.status='pending' AND u.active=1
+                        ORDER BY (r.version=?) DESC,r.created_at,r.version LIMIT 100""", (preferred,))]
 
     def resolve_avatar_review(self, reviewer, version, decision):
         if reviewer.get("role") != "admin":
@@ -824,14 +865,18 @@ class PlatformStore:
         record_publication_notifications(db, user["id"], text, post_id, comment_id=content_id, parent_id=parent_id)
         return self._comment(db, content_id)
 
-    def create_publication(self, publication_id, receipt_id, user, content_type, text, metadata=None):
+    def create_publication(self, publication_id, receipt_id, user, content_type, text, metadata=None, *, db=None):
         metadata = metadata or {}
-        decision = self.evidence.get_decision(receipt_id) or {}
+        if db is None:
+            decision = self.evidence.get_decision(receipt_id) or {}
+        else:
+            row = db.execute("SELECT * FROM decisions WHERE receipt_id=?", (receipt_id,)).fetchone()
+            decision = dict(row) if row else {}
         evidence = {"serverReceipt": {
             "id": receipt_id, "publicationId": publication_id, "publicationAuthorized": True, "durable": True,
             "signature": decision.get("signature"), "policyVersion": decision.get("policy_version"), "createdAt": decision.get("created_at"),
         }}
-        with self.lock, self.connect() as db:
+        with self.lock, (nullcontext(db) if db is not None else self.connect()) as db:
             actor = db.execute("SELECT * FROM platform_users WHERE user_id=? AND active=1", (user.get("id"),)).fetchone()
             if actor is None:
                 raise PermissionError("Sign in with an active account to publish.")
