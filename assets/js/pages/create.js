@@ -77,20 +77,21 @@ function draftSnapshot() {
 }
 function hasDraft() { return !!(postDraft || postPhoto || uploadedMedia || pendingPhoto || postSport !== "tennis"); }
 function saveStatusCopy() {
-  if (draftStatus === "saving") return "Saving draft on this device…";
-  if (draftStatus === "saved") return "Draft saved on this device for this account.";
-  if (draftStatus === "restored") return "Saved draft restored on this device.";
+  if (draftStatus === "saving") return "Saving draft…";
+  if (draftStatus === "saved") return "Draft saved on this device.";
+  if (draftStatus === "restored") return "Draft restored.";
   if (draftStatus === "partial") return uploadedMedia ? "Text and sport saved. This photo is kept in this tab only and may be lost on reload." : "Text and sport restored, but the saved photo could not be restored. Choose it again.";
   if (draftStatus === "unavailable") return "Draft kept in this tab only. It may be lost when you close or reload.";
   if (draftStatus === "load-unavailable") return "We couldn’t open your saved draft on this device. Retry before starting a new one.";
   if (draftStatus === "clear-unavailable") return "Draft cleared in this tab. Device storage could not be fully cleared; an older copy may return after reload.";
   if (draftStatus === "discarded") return "Draft discarded.";
-  return "Drafts are saved only on this device for this account.";
+  return "";
 }
 function syncDraftStatus(root = composerView?.root) {
   if (!root) return;
   const status = root.querySelector("[data-draft-status]");
   if (status) status.textContent = saveStatusCopy();
+  syncPublishHint(root);
   const retry = root.querySelector("[data-draft-save-retry]");
   if (retry) { retry.hidden = !["partial", "unavailable", "load-unavailable", "clear-unavailable"].includes(draftStatus); retry.textContent = draftStatus === "clear-unavailable" ? "Retry clearing saved draft" : draftStatus === "load-unavailable" ? "Retry opening saved draft" : "Retry saving draft"; }
   const discard = root.querySelector("[data-draft-discard]");
@@ -151,14 +152,19 @@ function setError(root, field, message = "", invalid = true) {
   errors[field] = message;
   if (field === "photo") invalidPhoto = !!message && invalid;
   syncErrors(root);
+  syncPublishHint(root);
+}
+
+function syncPublishHint(root) {
+  const hint = root.querySelector("[data-publish-hint]");
+  if (hint) hint.hidden = !!(publicationStage || saveStatusCopy() || errors.action);
 }
 
 function syncPublication(root) {
   const status = root.querySelector("[data-publish-progress]");
-  const hint = root.querySelector("[data-publish-hint]");
   const action = root.querySelector("[data-post-submit]");
   if (status && status.textContent !== publicationStage) status.textContent = publicationStage;
-  if (hint) hint.hidden = !!publicationStage;
+  syncPublishHint(root);
   if (action) action.disabled = !!publicationStage;
 }
 
@@ -239,8 +245,8 @@ export async function renderCreate(outlet) {
 
   outlet.innerHTML = `
     <div class="create-wrap">
-      <div class="page-head"><div><h1>Create a post</h1></div>
-        ${isServerAuthenticated() ? '<a class="text-link" data-link href="/submissions">My submissions</a>' : ""}</div>
+      <header class="page-head composer-page-head"><h1>Create a post</h1>
+        ${isServerAuthenticated() ? '<a class="text-link" data-link href="/submissions">My submissions</a>' : ""}</header>
       ${inner}
       ${user.personalProfile && canPublish(user) ? scheduledPostsHtml() : ""}
     </div>`;
@@ -258,54 +264,59 @@ function fullComposer(user) {
   const hasPhoto = !!(uploadedMedia || postPhoto);
   return `
     <div class="composer-card composer">
-      <textarea class="composer-primary-input" data-post-input aria-label="Write your post" aria-describedby="post-mention-help" placeholder="Share something about the match, athlete or moment…">${escapeHtml(postDraft)}</textarea>
-      <p class="action-error" id="post-caption-error" data-caption-error role="alert" aria-atomic="true" hidden></p>
-      <p class="mention-help" id="post-mention-help">Type @ to tag someone.</p>
       <div class="composer-details">
         <div class="composer-id">
           <img class="avatar" src="${escapeHtml(user.avatarUrl)}" alt="">
-          <div class="col">
-            <div class="row gap-8"><b>${escapeHtml(user.displayName)}</b>
-              ${["verified_adult", "verified_u18"].includes(user.verificationStatus) || user.role === "admin" ? `<span class="seal">${sealSvg(13)} Verified</span>` : ""}
-            </div>
-            <span class="muted">Public sport feed</span>
+          <div class="composer-byline">
+            <b>${escapeHtml(user.displayName)}</b>
+            ${["verified_adult", "verified_u18"].includes(user.verificationStatus) || user.role === "admin" ? `<span class="seal">${sealSvg(13)} Verified</span>` : ""}
+            <span class="muted">Public feed</span>
           </div>
         </div>
-        <div class="composer-meta-row"><label>Sport <select data-post-sport>${SPORTS.map((sp) => `<option value="${sp}" ${postSport === sp ? "selected" : ""}>${sp[0].toUpperCase()+sp.slice(1)}</option>`).join("")}</select></label></div>
+        <div class="composer-meta-row"><label><span>Sport</span><select data-post-sport>${SPORTS.map((sp) => `<option value="${sp}" ${postSport === sp ? "selected" : ""}>${sp[0].toUpperCase()+sp.slice(1)}</option>`).join("")}</select></label></div>
       </div>
-      <div class="composer-photos">
-        <div class="composer-upload-preview" data-upload-preview>${uploadPreviewHtml()}</div>
-        <div class="composer-attachment-row">
-          <label class="composer-upload">${photoIcon()}<span data-photo-upload-label>${hasPhoto ? "Replace photo" : "Add photo"}</span><input type="file" accept="${POST_PHOTO_ACCEPT}" data-photo-upload aria-describedby="post-photo-help"></label>
-          <button class="btn btn-ghost btn-sm" type="button" data-photo-remove ${hasPhoto ? "" : "hidden"}>Remove photo</button>
-          <details class="composer-samples"><summary>Sample photos</summary><div class="cp-thumbs">
-            ${PHOTO_KEYS.map((k) => `<button type="button" class="cp-thumb ${postPhoto === k ? "sel" : ""}" data-photo="${k}" aria-pressed="${postPhoto === k}" aria-label="${PHOTO_LABELS[k]}"><img src="${DEMO_PHOTOS[k]}" alt="${PHOTO_ALTS[k]}"></button>`).join("")}
-          </div></details>
-        </div>
-        <p class="composer-photo-help" id="post-photo-help">One photo. Large photos and iPhone HEIC resize automatically. GIFs: up to 1.5 MB. No pornography or sexually intimate images. <a class="text-link" data-link href="/about">Photo rules</a></p>
-        <p class="composer-photo-read" data-photo-read-status role="status" aria-live="polite" ${pendingPhoto ? "" : "hidden"}>${pendingPhoto ? PREPARING_PHOTO : ""}</p>
-        <p class="action-error" id="post-upload-error" data-upload-error role="alert" aria-atomic="true" hidden></p>
-        <label class="field composer-photo-description" data-photo-description-panel ${hasPhoto ? "" : "hidden"}>
-          <span>Photo description <small>(optional)</small></span>
-          <textarea rows="2" maxlength="300" aria-describedby="post-photo-description-help" data-photo-description>${escapeHtml(photoDescription)}</textarea>
-          <small id="post-photo-description-help">Describe the current photo for people who use a screen reader. Review this description if you replace the photo.</small>
-        </label>
-        <p class="action-error" id="post-photo-description-error" data-description-error role="alert" aria-atomic="true" hidden></p>
+      <div class="composer-writing">
+        <textarea class="composer-primary-input" data-post-input aria-label="Write your post" aria-describedby="post-mention-help" placeholder="What’s on your mind about sport?">${escapeHtml(postDraft)}</textarea>
+        <p class="action-error" id="post-caption-error" data-caption-error role="alert" aria-atomic="true" hidden></p>
+        <p class="mention-help" id="post-mention-help">Type @ to tag someone.</p>
       </div>
-      ${user.personalProfile ? `<details class="composer-schedule" data-schedule-options>
-        <summary>Schedule for later</summary>
+      <div class="composer-tools" role="group" aria-label="Post tools">
+        <label class="composer-upload">${photoIcon()}<span data-photo-upload-label>${hasPhoto ? "Replace photo" : "Add photo"}</span><input type="file" accept="${POST_PHOTO_ACCEPT}" data-photo-upload aria-describedby="post-photo-help"></label>
+        ${user.personalProfile ? '<button class="composer-tool" type="button" data-schedule-toggle aria-expanded="false" aria-controls="post-schedule-options">Schedule</button>' : ""}
+        <button class="composer-tool" type="button" data-photo-rules-toggle aria-expanded="false" aria-controls="post-photo-rules">Photo rules</button>
+      </div>
+      <p class="composer-photo-read" data-photo-read-status role="status" aria-live="polite" ${pendingPhoto ? "" : "hidden"}>${pendingPhoto ? PREPARING_PHOTO : ""}</p>
+      <p class="action-error" id="post-upload-error" data-upload-error role="alert" aria-atomic="true" hidden></p>
+      <section class="composer-tool-panel" id="post-photo-rules" data-photo-rules hidden>
+        <p class="composer-photo-help" id="post-photo-help">One photo per post. Large photos and iPhone HEIC files resize automatically. GIFs can be up to 1.5 MB. No pornography or sexually intimate images. <a class="text-link" data-link href="/about">Community standards</a></p>
+        <details class="composer-samples"><summary>Sample photos</summary><div class="cp-thumbs">
+          ${PHOTO_KEYS.map((k) => `<button type="button" class="cp-thumb ${postPhoto === k ? "sel" : ""}" data-photo="${k}" aria-pressed="${postPhoto === k}" aria-label="${PHOTO_LABELS[k]}"><img src="${DEMO_PHOTOS[k]}" alt="${PHOTO_ALTS[k]}"></button>`).join("")}
+        </div></details>
+      </section>
+      ${user.personalProfile ? `<section class="composer-schedule composer-tool-panel" id="post-schedule-options" data-schedule-options hidden>
         <label class="field"><span>Publish time</span><input type="datetime-local" data-schedule-time aria-describedby="post-schedule-help"></label>
         <p id="post-schedule-help" class="muted">Uses your device’s time zone. Your post stays private until its publish time.</p>
         <p class="action-error" id="post-schedule-error" data-schedule-error role="alert" hidden></p>
-      </details>` : ""}
-      <div class="composer-draft-state composer-draft-compact"><p data-draft-status role="status" aria-live="polite">${escapeHtml(saveStatusCopy())}</p>
-        <button class="btn btn-ghost btn-sm" type="button" data-draft-save-retry ${["partial", "unavailable"].includes(draftStatus) ? "" : "hidden"}>Retry saving draft</button>
-        <button class="btn btn-quiet btn-sm" type="button" data-draft-discard ${hasDraft() ? "" : "disabled hidden"}>Discard draft</button></div>
+      </section>` : ""}
+      <section class="composer-photos" aria-label="Attached photo" data-photo-attachment ${hasPhoto ? "" : "hidden"}>
+        <div class="composer-upload-preview" data-upload-preview>${uploadPreviewHtml()}</div>
+        <button class="composer-tool composer-photo-remove" type="button" data-photo-remove ${hasPhoto ? "" : "hidden"}>Remove photo</button>
+        <label class="field composer-photo-description" data-photo-description-panel ${hasPhoto ? "" : "hidden"}>
+          <span>Photo description <small>(optional)</small></span>
+          <textarea rows="2" maxlength="300" aria-describedby="post-photo-description-help" data-photo-description>${escapeHtml(photoDescription)}</textarea>
+          <small id="post-photo-description-help">Describe the photo for screen readers. Review this description if you replace the photo.</small>
+        </label>
+        <p class="action-error" id="post-photo-description-error" data-description-error role="alert" aria-atomic="true" hidden></p>
+      </section>
       <div class="composer-foot">
         <div class="composer-publish-feedback">
-          <span class="hint" data-publish-hint>${sealSvg(13)} Checked before it appears in the feed.</span>
+          <span class="hint" data-publish-hint>Checked before it appears.</span>
           <span data-publish-progress role="status" aria-atomic="true"></span>
           <p class="action-error" id="post-action-error" data-post-error role="alert" aria-atomic="true" hidden></p>
+          <div class="composer-draft-state"><p data-draft-status role="status" aria-live="polite">${escapeHtml(saveStatusCopy())}</p>
+            <button class="composer-tool" type="button" data-draft-save-retry ${["partial", "unavailable"].includes(draftStatus) ? "" : "hidden"}>Retry saving draft</button>
+            <button class="composer-tool" type="button" data-draft-discard ${hasDraft() ? "" : "disabled hidden"}>Discard draft</button>
+          </div>
         </div>
         <button class="btn btn-teal" data-post-submit type="button">Publish</button>
       </div>
@@ -363,14 +374,27 @@ function attachComposer(root, user) {
   const sportSel = root.querySelector("[data-post-sport]");
   const uploadInput = root.querySelector("[data-photo-upload]");
   const schedulePanel = user.personalProfile ? root.querySelector("[data-schedule-options]") : null;
-  const scheduleTime = schedulePanel?.querySelector("[data-schedule-time]");
+  const scheduleToggle = user.personalProfile ? root.querySelector("[data-schedule-toggle]") : null;
+  const scheduleTime = schedulePanel ? root.querySelector("[data-schedule-time]") : null;
+  const photoRules = root.querySelector("[data-photo-rules]");
+  const photoRulesToggle = root.querySelector("[data-photo-rules-toggle]");
   const scheduledPosts = user.personalProfile ? mountScheduledPosts(root.querySelector("[data-scheduled-posts]"),
     () => root.isConnected && sameOwner()) : null;
   let ephemeralRequest;
-  schedulePanel?.addEventListener("toggle", () => {
-    btn.textContent = schedulePanel.open ? "Schedule post" : "Publish";
-    if (!schedulePanel.open) { delete errors.schedule; syncErrors(activeRoot()); }
-  });
+  function showSchedule(open) {
+    if (!schedulePanel || !scheduleToggle) return;
+    schedulePanel.hidden = !open;
+    scheduleToggle.setAttribute("aria-expanded", String(open));
+    btn.textContent = open ? "Schedule post" : "Publish";
+    if (!open) { delete errors.schedule; syncErrors(activeRoot()); }
+  }
+  function showPhotoRules(open) {
+    if (!photoRules || !photoRulesToggle) return;
+    photoRules.hidden = !open;
+    photoRulesToggle.setAttribute("aria-expanded", String(open));
+  }
+  scheduleToggle?.addEventListener("click", () => showSchedule(schedulePanel.hidden));
+  photoRulesToggle?.addEventListener("click", () => showPhotoRules(photoRules.hidden));
   scheduleTime?.addEventListener("input", () => { delete errors.schedule; syncErrors(activeRoot()); });
   root.querySelector("[data-photo-description]")?.addEventListener("input", event => {
     photoDescription = event.target.value;
@@ -386,6 +410,8 @@ function attachComposer(root, user) {
       item.setAttribute("aria-pressed", String(selected));
     });
     target.querySelector("[data-upload-preview]").innerHTML = uploadPreviewHtml();
+    const attachment = target.querySelector("[data-photo-attachment]");
+    if (attachment) attachment.hidden = !hasPhoto;
     const uploadLabel = target.querySelector("[data-photo-upload-label]");
     if (uploadLabel) uploadLabel.textContent = hasPhoto ? "Replace photo" : "Add photo";
     const remove = target.querySelector("[data-photo-remove]");
@@ -462,6 +488,8 @@ function attachComposer(root, user) {
       uploadInput.value = "";
       showSelectedPhoto();
       edited("photo");
+      showPhotoRules(false);
+      uploadInput.focus({preventScroll:true});
     });
   });
   function removeSelectedPhoto() {
@@ -545,7 +573,7 @@ function attachComposer(root, user) {
       return;
     }
     let scheduleAt;
-    if (schedulePanel?.open) {
+    if (schedulePanel && !schedulePanel.hidden) {
       try { scheduleAt = dateForSchedule(scheduleTime.value); }
       catch (problem) { setError(root, "schedule", problem.message); scheduleTime.focus(); return; }
     }
@@ -590,7 +618,7 @@ function attachComposer(root, user) {
           await completed(selectedRevision, null, post.status === "scheduled" ? "Post scheduled." : "Schedule already recorded.");
           if (draftRevision !== selectedRevision && scheduleTime) {
             scheduleTime.value = "";
-            schedulePanel.open = false;
+            showSchedule(false);
             ephemeralRequest = undefined;
           }
           scheduledPosts?.reveal(post);

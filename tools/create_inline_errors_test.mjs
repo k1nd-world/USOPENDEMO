@@ -1,6 +1,7 @@
 // node --experimental-test-module-mocks --test tools/create_inline_errors_test.mjs
 import assert from "node:assert/strict";
 import { afterEach, beforeEach, mock, test } from "node:test";
+import { dateForSchedule } from "../assets/js/lib/scheduledPosts.js";
 import { MAX_PHOTO_BYTES, PHOTO_ACCEPT, PHOTO_TYPES, validatePhotoFile, PhotoAttachmentError } from "../assets/js/lib/photoAttachment.js";
 
 const pages = new URL("../assets/js/pages/", import.meta.url);
@@ -17,6 +18,9 @@ stub("../lib/moderationFlow.js?v=4.24.1.brand1", { submitWithModeration:async va
 stub("../lib/liveGuard.js?v=4.24.1.brand1", { attachLiveSafetyGuard:(input, options) => { input.safeInput = options.onSafeInput; }, getLiveGuardIncident:() => null });
 stub("../lib/ui.js", { toast:message => toasts.push(message), sealSvg:() => "" });
 stub("../lib/router.js", { navigate:path => { destination = path; }, current:() => "/create" });
+stub("../lib/scheduledPosts.js", { dateForSchedule, mountScheduledPosts:() => null,
+  scheduledPostsHtml:() => '<details data-scheduled-posts><summary>Scheduled posts</summary></details>' });
+
 stub("../lib/postDraftStore.js", {
   createPostDraftRevision:() => `revision-${++revisionSequence}`,
   loadPostDraft:async owner => ({ok:true,status:"saved",...drafts.get(owner.id)}),
@@ -111,8 +115,22 @@ beforeEach(async () => {
 });
 afterEach(() => mock.timers.reset());
 
-test("photo guidance explains the intimate imagery rule beside the upload", () => {
-  assert.match(outlet.innerHTML, /id="post-photo-help"[^>]*>[^<]*No pornography or sexually intimate images\. <a[^>]*href="\/about">Photo rules<\/a>/);
+test("the composer leads with public identity and sport, and photo policy stays one tap away", async () => {
+  const html = outlet.innerHTML;
+  assert.ok(html.indexOf("Public feed") < html.indexOf("data-post-input"));
+  assert.ok(html.indexOf("data-post-sport") < html.indexOf("data-post-input"));
+  assert.match(html, /href="\/submissions">My submissions/);
+  assert.match(html, /aria-controls="post-photo-rules">Photo rules/);
+  assert.match(html, /id="post-photo-rules" data-photo-rules hidden/);
+  assert.match(html, /No pornography or sexually intimate images\. <a[^>]*href="\/about">Community standards<\/a>/);
+  const toggle = root.querySelector("[data-photo-rules-toggle]");
+  const rules = root.querySelector("[data-photo-rules]");
+  assert.equal(root.querySelector("[data-draft-status]").textContent, "");
+  await toggle.click();
+  assert.equal(rules.hidden, false);
+  assert.equal(toggle.getAttribute("aria-expanded"), "true");
+  await toggle.click();
+  assert.equal(rules.hidden, true);
 });
 
 test("Create tells paused personal profiles they can reply and explains sign-in for guests", async () => {
@@ -336,7 +354,7 @@ test("attachment and description failures point to the right control and retain 
 test("sample and uploaded photos have one visible current preview and explicit removal", async () => {
   assert.equal(photoLabel().textContent, "Add photo");
   assert.equal(removePhoto().hidden, true);
-  assert.ok(outlet.innerHTML.indexOf("data-post-input") < outlet.innerHTML.indexOf("data-post-sport"));
+  assert.ok(outlet.innerHTML.indexOf("data-post-sport") < outlet.innerHTML.indexOf("data-post-input"));
   write("A caption stays through photo changes.");
   await root.sample.fire("click");
   assert.match(preview().innerHTML,/Fictional sample/);
@@ -468,4 +486,34 @@ test("publication uses the verified server attachment and proof failures preserv
   assert.equal(calls.at(-1).imageUrl,preparedPhoto);
   assert.equal(publications.at(-1)[2].imageUrl,preparedPhoto);
   assert.equal(destination,"/feed");
+});
+
+test("opening Photo rules does not switch a scheduled post back to immediate publication", async () => {
+  currentUser = {...user, personalProfile:true};
+  ({renderCreate} = await import(new URL(`create.js?inline-fixture=${++sequence}`, pages)));
+  outlet = new Outlet(); root = outlet.root; await renderCreate(outlet);
+  const schedule = root.querySelector("[data-schedule-options]");
+  const time = root.querySelector("[data-schedule-time]");
+  const scheduleError = root.querySelector("[data-schedule-error]");
+  const toggle = root.querySelector("[data-schedule-toggle]");
+  const rulesToggle = root.querySelector("[data-photo-rules-toggle]");
+  const rules = root.querySelector("[data-photo-rules]");
+  write("A fictional match is scheduled for later.");
+  await toggle.click();
+  assert.equal(schedule.hidden, false);
+  assert.equal(action().textContent, "Schedule post");
+  await rulesToggle.click();
+  assert.equal(rules.hidden, false);
+  assert.equal(schedule.hidden, false);
+  assert.equal(action().textContent, "Schedule post");
+  await action().click();
+  assert.equal(time.focused, true);
+  assert.match(scheduleError.textContent, /future date/);
+  assert.equal(calls.length, 0);
+  assert.equal(input().value, "A fictional match is scheduled for later.");
+  await toggle.click();
+  assert.equal(schedule.hidden, true);
+  assert.equal(scheduleError.hidden, true);
+  assert.equal(action().textContent, "Publish");
+  assert.match(outlet.innerHTML, /data-scheduled-posts/);
 });

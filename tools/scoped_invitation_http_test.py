@@ -1,5 +1,6 @@
 """Test private and revocable invitations with fictional accounts."""
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 import hashlib
 import os
 from pathlib import Path
@@ -114,11 +115,22 @@ class ScopedInvitationHTTPTest(unittest.TestCase):
         self.assertEqual(self.owner.call(PROFILE + "?userId=member_fixtureinvitee"), (200, {"ok": True, "email": None}))
         self.assertEqual(self.app["PLATFORM"].private_profile_email("member_fixtureinvitee"), payload["email"].lower())
         self.assertEqual(self.redeem(code, "FixtureInvitee")[0], 403)
+        history = self.owner.call(INVITES)[1]["invitations"]
+        used = next(row for row in history if row["id"] == scoped["id"])
+        self.assertTrue(used["usedAt"])
+        self.assertNotIn("email", used)
+        self.assertNotIn("handle", used)
+        with closing(self.app["PLATFORM"].connect()) as db:
+            stored = db.execute("SELECT recipient_email,reserved_handle FROM profile_invitations WHERE public_id=?",
+                                (scoped["id"],)).fetchone()
+        self.assertEqual(tuple(stored), (None, None))
 
     def test_cancellation_is_owner_only_atomic_and_idempotent(self):
         self.unlock()
-        first_code, first = self.invite()
-        second_code, second = self.invite()
+        first_code, first = self.invite(
+            {"accountType":"member", "email":"fixturecancelledone@example.invalid", "handle":"fixturecancelledone"})
+        second_code, second = self.invite(
+            {"accountType":"member", "email":"fixturecancelledtwo@example.invalid", "handle":"fixturecancelledtwo"})
         used_code, used = self.invite()
         self.assertEqual(self.redeem(used_code, "FixtureAlreadyUsed")[0], 201)
         ids = {"ids": [first["id"], second["id"]]}
@@ -126,25 +138,88 @@ class ScopedInvitationHTTPTest(unittest.TestCase):
         self.assertEqual(self.owner.call(INVITES + "/revoke", ids, csrf=False)[0], 403)
         self.assertEqual(self.owner.call(INVITES + "/revoke", {"ids": [first["id"], used["id"]]})[0], 400)
         latest = self.owner.call(INVITES)[1]["invitations"]
-        self.assertIsNone(next(row for row in latest if row["id"] == first["id"])["revokedAt"])
+        active_first = next(row for row in latest if row["id"] == first["id"])
+        self.assertIsNone(active_first["revokedAt"])
+        self.assertEqual(active_first["email"], first["email"])
         status, cancelled = self.owner.call(INVITES + "/revoke", ids)
         self.assertEqual(status, 200, cancelled)
         self.assertTrue(all(row["revokedAt"] and not row["usedAt"] for row in cancelled["invitations"]))
+        self.assertTrue(all("email" not in row and "handle" not in row for row in cancelled["invitations"]))
         self.assertEqual(self.owner.call(INVITES + "/revoke", ids), (status, cancelled))
         self.assertEqual(self.redeem(first_code, "FixtureCancelledOne")[0], 403)
         self.assertEqual(self.redeem(second_code, "FixtureCancelledTwo")[0], 403)
-        with self.app["PLATFORM"].connect() as db:
-            audit = db.execute("SELECT revoked_by, revoked_at, expires_at FROM profile_invitations WHERE public_id=?", (first["id"],)).fetchone()
+        with closing(self.app["PLATFORM"].connect()) as db:
+            audit = db.execute("""SELECT revoked_by,revoked_at,expires_at,recipient_email,reserved_handle
+                FROM profile_invitations WHERE public_id=?""", (first["id"],)).fetchone()
         self.assertEqual(audit["revoked_by"], "member_fixtureowner")
         self.assertEqual(audit["revoked_at"], audit["expires_at"])
+        self.assertEqual((audit["recipient_email"], audit["reserved_handle"]), (None, None))
 
     def test_cancel_and_redeem_never_both_succeed(self):
         self.unlock()
-        code, invitation = self.invite()
+        email = "fixtureracinginvite@example.invalid"
+        code, invitation = self.invite({"accountType":"member", "email":email, "handle":"fixtureracinginvite"})
         with ThreadPoolExecutor(max_workers=2) as workers:
             redeem = workers.submit(self.redeem, code, "FixtureRacingInvite")
             revoke = workers.submit(self.owner.call, INVITES + "/revoke", {"ids": [invitation["id"]]})
-        self.assertIn((redeem.result()[0], revoke.result()[0]), ((201, 400), (403, 200)))
+        redeemed, cancelled = redeem.result()[0], revoke.result()[0]
+        self.assertIn((redeemed, cancelled), ((201, 400), (403, 200)))
+        store = self.app["PLATFORM"]
+        self.assertEqual(store.private_profile_email("member_fixtureracinginvite"), email if redeemed == 201 else None)
+        with closing(store.connect()) as db:
+            contact = db.execute("SELECT recipient_email,reserved_handle FROM profile_invitations WHERE public_id=?",
+                                 (invitation["id"],)).fetchone()
+        self.assertEqual(tuple(contact), (None, None))
+
+    def test_legacy_inactive_contacts_are_hidden_and_scrubbed_in_bounded_batches(self):
+        from evidence_store import EvidenceStore
+        from platform_store import PlatformStore
+
+        root = Path(__file__).resolve().parents[1]
+        moderator = {"id":"u_admin", "role":"admin"}
+        initial = "2020-01-01T00:00:00+00:00"
+        old = "2020-01-07T00:00:00+00:00"
+        case_ids = tuple(f"invite_fixture_privacy_{state}" for state in ("used", "revoked", "expired", "active"))
+        with tempfile.TemporaryDirectory(prefix="k1nd-invitation-legacy-") as directory, patch.dict(
+            os.environ, {"K1ND_DATA_DIR":directory}
+        ):
+            evidence = EvidenceStore(root)
+            store = PlatformStore(root, evidence)
+            with closing(store.connect()) as db, db:
+                for state, public_id in zip(("used", "revoked", "expired", "active"), case_ids):
+                    db.execute("""INSERT INTO profile_invitations
+                        (token_hash,public_id,created_at,expires_at,used_at,revoked_at,revoked_by,recipient_email,reserved_handle)
+                        VALUES (?,?,?,?,?,?,?,?,?)""",
+                        ("fixturehash_" + state, public_id, initial, "2099-01-01T00:00:00+00:00" if state == "active" else old,
+                         old if state == "used" else None, old if state == "revoked" else None,
+                         moderator["id"] if state == "revoked" else None,
+                         f"fixture{state}@example.invalid", f"fixture{state}"))
+
+            def contacts():
+                with closing(store.connect()) as db:
+                    return {row["public_id"]: (row["recipient_email"], row["reserved_handle"]) for row in db.execute(
+                        "SELECT public_id,recipient_email,reserved_handle FROM profile_invitations WHERE public_id LIKE 'invite_fixture_privacy_%'")}
+
+            rows = {row["id"]:row for row in store.recent_profile_invitations(moderator, include_contact=True)}
+            for public_id in case_ids[:3]:
+                self.assertNotIn("email", rows[public_id])
+                self.assertNotIn("handle", rows[public_id])
+                self.assertIsNotNone(contacts()[public_id][0])
+            self.assertEqual(rows[case_ids[-1]]["email"], "fixtureactive@example.invalid")
+
+            with patch("platform_store.INVITATION_CONTACT_BATCH", 2):
+                store = PlatformStore(root, evidence)
+                self.assertEqual(sum(contacts()[public_id] == (None, None) for public_id in case_ids[:3]), 2)
+                store.issue_profile_invitation(moderator, {"accountType":"member"})
+            updated = contacts()
+            self.assertTrue(all(updated[public_id] == (None, None) for public_id in case_ids[:3]))
+            self.assertEqual(updated[case_ids[-1]], ("fixtureactive@example.invalid", "fixtureactive"))
+            with closing(store.connect()) as db:
+                audits = {row["public_id"]:tuple(row)[1:] for row in db.execute("""SELECT public_id,created_at,expires_at,
+                    used_at,revoked_at,revoked_by FROM profile_invitations WHERE public_id LIKE 'invite_fixture_privacy_%'""")}
+            self.assertEqual(audits[case_ids[0]], (initial, old, old, None, None))
+            self.assertEqual(audits[case_ids[1]], (initial, old, None, old, moderator["id"]))
+            self.assertEqual(audits[case_ids[2]], (initial, old, None, None, None))
 
 
 if __name__ == "__main__":
