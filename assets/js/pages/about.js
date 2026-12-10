@@ -29,6 +29,12 @@ export function renderAbout(outlet) {
         </div>
         <p><a class="text-link" data-link href="/appeals">Appeal a moderation decision</a></p>
       </section>
+      <section aria-labelledby="private-messages-title">
+        <div class="sec-head"><h2 id="private-messages-title">Private messages</h2></div>
+        <p>Members who follow each other can request a text conversation. The recipient decides whether to accept before seeing the introduction. Either person can close the conversation or block the other account.</p>
+        <p>K1ND.WORLD stores and checks messages to deliver them and apply safety rules. Both people can agree to switch off tone checks in that chat. Either can switch them back on. Safety checks and reporting stay available.</p>
+        <p>Use <strong>Report this message</strong> to send that message and any details you choose to add to the safety team. The rest of the conversation stays out of the report.</p>
+      </section>
       <section>
         <div class="sec-head"><h2>Reporting and complaints</h2></div>
         <p>Use the report control near a post or reply, or open Safety and support. You can report illegal content, content that might harm a child, or an intimate image shared without consent. You can also complain about a safety decision, a restriction on your account, your privacy, or how we handled a report.</p>

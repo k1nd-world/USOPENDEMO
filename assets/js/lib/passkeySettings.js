@@ -16,20 +16,20 @@ export function mountPasskeySettings(root) {
   if (auth.user?.personalProfile !== true) return;
   const active = () => root.isConnected && getServerSession() === auth;
   root.hidden = false;
-  root.innerHTML = '<h2>Passkeys and devices</h2><p role="status" data-access-status>Checking available sign-in options…</p><div data-access-panel></div>';
+  root.innerHTML = '<h2>Passkeys and devices</h2><p role="status" data-access-status>Checking available sign-in options…</p><div class="account-security-panel" data-access-panel></div>';
   const status = root.querySelector("[data-access-status]");
   const panel = root.querySelector("[data-access-panel]");
   let settings;
   let change;
 
-  function showOptions(focus = false) {
+  function showOptions(focus = null) {
     const keys = settings.passkeys;
     const supported = settings.available && supportsPasskeys();
     panel.innerHTML = `<p>Use a passkey to sign in with Face ID, Touch ID or your device’s screen lock. Your device handles that check privately.</p>
-      ${keys.length ? `<ul class="stack">${keys.map(key => `<li><span>${escapeHtml(key.name)}</span>
+      ${keys.length ? `<ul class="account-security-devices">${keys.map(key => `<li><span>${escapeHtml(key.name)}</span>
         <button type="button" class="btn btn-quiet" data-remove-passkey="${escapeHtml(key.id)}" aria-label="Remove passkey ${escapeHtml(key.name)}">Remove</button></li>`).join("")}</ul>`
         : "<p>No passkeys added yet.</p>"}
-      <div class="button-row">
+      <div class="account-security-actions">
         ${supported ? '<button class="btn btn-teal" type="button" data-add-passkey>Add a passkey</button>' : ""}
         <button class="btn btn-ghost" type="button" data-revoke-sessions>Sign out other devices</button>
       </div>
@@ -38,18 +38,22 @@ export function mountPasskeySettings(root) {
     panel.querySelector("[data-revoke-sessions]").addEventListener("click", () => showForm("revoke"));
     panel.querySelectorAll("[data-remove-passkey]").forEach(button => button.addEventListener("click",
       () => showForm("remove", keys.find(key => key.id === button.dataset.removePasskey))));
-    if (focus) (panel.querySelector("[data-add-passkey]") || panel.querySelector("[data-revoke-sessions]")).focus();
+    if (focus) {
+      const action = focus.kind === "remove" ? [...panel.querySelectorAll("[data-remove-passkey]")]
+        .find(button => button.dataset.removePasskey === focus.id) : panel.querySelector(focus.kind === "revoke" ? "[data-revoke-sessions]" : "[data-add-passkey]");
+      (action || panel.querySelector("[data-revoke-sessions]"))?.focus();
+    }
   }
 
   function showForm(kind, key) {
     status.textContent = "";
-    panel.innerHTML = `<form class="stack">
+    panel.innerHTML = `<form class="account-security-form">
       <h3 tabindex="-1">${kind === "remove" ? "Remove " + escapeHtml(key.name) : actions[kind]}</h3>
       ${kind === "add" ? '<label class="field"><span>Passkey name</span><input name="name" placeholder="e.g. My iPhone" required maxlength="40"></label>'
         : "<p>You’ll stay signed in here. Your other browsers and devices will need to sign in again.</p>"}
       ${currentPassword}${settings.phoneCodeRequired ? verificationCode : ""}
       <p class="action-error" role="alert" hidden data-access-error></p>
-      <div class="button-row"><button type="submit" class="btn btn-teal">${actions[kind]}</button>
+      <div class="account-security-actions"><button type="submit" class="btn btn-teal">${actions[kind]}</button>
         <button type="button" class="btn btn-ghost" data-access-cancel>Cancel</button></div>
     </form>`;
     const form = panel.querySelector("form");
@@ -57,7 +61,7 @@ export function mountPasskeySettings(root) {
     form.querySelector("[data-access-cancel]").addEventListener("click", () => {
       change?.abort();
       change = null;
-      showOptions(true);
+      showOptions({kind, id:key?.id});
     });
     form.addEventListener("submit", async event => {
       event.preventDefault();
@@ -84,7 +88,7 @@ export function mountPasskeySettings(root) {
         settings = next;
         status.textContent = {add:"Passkey added.", remove:"Passkey removed. Other devices signed out.",
           revoke:"Other devices signed out."}[kind];
-        showOptions(true);
+        showOptions({kind});
       } catch (problem) {
         if (live()) {
           error.textContent = passkeyError(problem, "We couldn’t update your security settings.");

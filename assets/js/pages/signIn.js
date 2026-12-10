@@ -7,6 +7,7 @@ import { staffPasswordRequired } from "../lib/staffAccess.js";
 import { recoveryHref, returnToPublicActivity, signupHref } from "../lib/recoveryNavigation.js";
 import { privateCaseId, privateCaseHref } from "../lib/privateCase.js";
 import { passkeyError, supportsPasskeys, usePasskey } from "../lib/passkeys.js";
+import { messagesSelection, messagesHref } from "../lib/messageNavigation.js";
 
 const PREVIEW_ACCOUNTS = [
   { id:"u_adult", name:"Priya Anand" },
@@ -21,8 +22,10 @@ export function signInDestination(search = window.location.search) {
   const next = params.get("next");
   if (["submissions", "appeals"].includes(next)) return privateCaseHref(next === "submissions" ? "submission" : "appeal",privateCaseId(search)) || "/" + next;
   if (next === "notifications") return "/notifications";
+  if (next === "messages") return messagesHref(messagesSelection(search));
   if (next === "safety-drill") return "/safety-drill";
   if (next === "account-security") return "/account-security";
+  if (next === "blocked-accounts") return "/blocked-accounts";
   return returnToPublicActivity(search)?.href || "/feed";
 }
 
@@ -30,7 +33,7 @@ export function renderSignIn(outlet) {
   if (isServerAuthenticated()) {
     const user = useCurrentUser();
     const next = new URLSearchParams(window.location.search).get("next");
-    const continueLabel = { conversation:"Return to conversation", "public-profile":"Return to profile", appeals:"View appeals", submissions:"View submissions", notifications:"View notifications", "safety-drill":"Open the safety drill", "account-security":"Open account security" }[next] || "Continue to feed";
+    const continueLabel = { conversation:"Return to conversation", "public-profile":"Return to profile", appeals:"View appeals", submissions:"View submissions", notifications:"View notifications", messages:"Open messages", "safety-drill":"Open the safety drill", "account-security":"Open account security", "blocked-accounts":"View blocked accounts" }[next] || "Continue to feed";
     outlet.innerHTML = `<section class="auth-shell product-auth entry-sign-in entry-sign-in-complete"><div class="auth-card card card-pad stack">
       <span class="eyebrow">Your account</span><h1>Signed in as ${escapeHtml(user.displayName)}</h1>
       <p class="muted">Pick up where you left off.</p>

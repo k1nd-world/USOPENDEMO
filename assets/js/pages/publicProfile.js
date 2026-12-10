@@ -3,6 +3,7 @@
 import {
   useCurrentUser, getState, getProfile, getProfileByHandle, profilePath, isFollowing, getFollowerCount,
   getFollowingCount, getFollowers, getFollowing, hasLiked, getLikeCount, commitSocialSnapshot, isServerAuthenticated, isProfileMuted,
+  isProfileBlocked, isProfileHidden,
 } from "../store.js?v=4.24.1.brand1";
 import { escapeHtml, timeAgo, fmtDate, fmtCount } from "../lib/util.js";
 import { authorBadges, heartIcon, commentIcon } from "../lib/ui.js";
@@ -18,6 +19,7 @@ import { openPostPhoto, postPhotoHtml } from "../lib/postPhoto.js";
 import { openPostActions, postActionsButton, postActionStatusHtml } from "../lib/postActions.js";
 import { updateSocialPreference } from "../serverPlatform.js?v=4.24.1.brand1";
 import { memberIcon } from "../lib/memberIcons.js";
+import { canBlockProfile, confirmBlockProfile } from "../lib/memberBlocks.js";
 
 const activeTabs = new Map();
 const PROFILE_TABS = new Set(["posts", "replies", "about", "followers", "following"]);
@@ -50,7 +52,7 @@ export function renderPublicProfile(outlet, params = {}) {
   const viewer = useCurrentUser();
   const publicMode = isPublicExperience();
 
-  if (!profile) {
+  if (!profile || isProfileBlocked(profile.id)) {
     outlet.innerHTML = `
       <div class="card card-pad stack profile-not-found">
         <span class="eyebrow">Profile unavailable</span>
@@ -65,7 +67,7 @@ export function renderPublicProfile(outlet, params = {}) {
   const posts = muted ? [] : state.posts
     .filter((post) => post.authorId === profile.id && post.moderationStatus !== "removed" && !isSafetyHiddenPost(post.id))
     .sort((a, b) => new Date(b.sampleDisplayAt || b.createdAt) - new Date(a.sampleDisplayAt || a.createdAt));
-  const publicComments = muted ? [] : state.posts.flatMap(post => visibleConversationComments(state, post.id, isProfileMuted));
+  const publicComments = muted ? [] : state.posts.flatMap(post => visibleConversationComments(state, post.id, isProfileHidden));
   const replies = publicComments
     .filter((comment) => comment.authorId === profile.id)
     .sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
@@ -73,6 +75,8 @@ export function renderPublicProfile(outlet, params = {}) {
   const tab = PROFILE_TABS.has(requestedTab) ? requestedTab : activeTabs.get(profile.id) || "posts";
   const ownProfile = isServerAuthenticated() && viewer.id === profile.id;
   const canMute = isServerAuthenticated() && viewer.personalProfile && !ownProfile;
+  const canBlock = isServerAuthenticated() && canBlockProfile(viewer, profile);
+  const messageHandle = canBlock && profile.personalProfile && /^[a-z][a-z0-9]{2,23}$/.test(profile.handle) ? profile.handle : "";
   const avatar = visibleAvatarUrl(profile.avatarUrl);
   const avatarVersion = publicAvatarVersion(avatar);
 
@@ -90,11 +94,13 @@ export function renderPublicProfile(outlet, params = {}) {
           <div class="site-menu-panel">
             <a class="site-menu-item" data-link href="/safety?profile=${encodeURIComponent(profile.handle || profile.id)}">${memberIcon("report")}<span>Report profile</span></a>
             ${avatarVersion ? `<a class="site-menu-item" data-link href="/safety?avatar=${avatarVersion}">${memberIcon("photo")}<span>Report profile photo</span></a>` : ""}
+            ${canBlock ? `<button class="site-menu-item" type="button" data-block-profile>${memberIcon("block")}<span>Block account</span></button>` : ""}
           </div>
         </details>`}
         <div class="public-profile-name-row">
           <h1>${escapeHtml(profile.displayName)}</h1>
           ${ownProfile ? "" : followButton(viewer, profile, tab)}
+          ${messageHandle ? `<a class="follow-action public-profile-message" data-link href="/messages?to=${encodeURIComponent(messageHandle)}" aria-label="Message ${escapeHtml(profile.displayName)}">${memberIcon("comment")}<span>Message</span></a>` : ""}
         </div>
         <div class="public-profile-handle"><span>@${escapeHtml(profile.handle || profile.id)}</span>${authorBadges(profile, { hideRole: publicMode })}</div>
         <p class="form-error social-action-error" data-social-error role="alert" hidden></p>
@@ -160,7 +166,7 @@ function renderPosts(posts, viewer, state, profile) {
     const signedIn = isServerAuthenticated();
     const liked = signedIn && hasLiked(viewer.id, post.id);
     const likeCount = getLikeCount(post.id);
-    const commentCount = visibleConversationComments(state, post.id, isProfileMuted).length;
+    const commentCount = visibleConversationComments(state, post.id, isProfileHidden).length;
     const href = conversationHref(post.id, { from:profile.id, tab:"posts" });
     return `<article class="post profile-post" id="activity-post-${escapeHtml(post.id)}" tabindex="-1">
       <header class="profile-post-head">
@@ -248,6 +254,16 @@ function attachProfileHandlers(root, profile, viewer) {
     const mute = event.target.closest("[data-mute-profile]");
     if (mute) {
       updateProfileMute(root, mute, profile);
+      return;
+    }
+    const block = event.target.closest("[data-block-profile]");
+    if (block) {
+      const menu = block.closest("details");
+      if (menu) menu.open = false;
+      confirmBlockProfile(profile, {
+        returnFocus: () => root.querySelector(".public-profile-options > summary"),
+        onBlocked: () => navigate("/feed"),
+      });
       return;
     }
 

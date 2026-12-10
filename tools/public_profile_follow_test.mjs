@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import {beforeEach,mock,test} from "node:test";
 const pages=new URL("../assets/js/pages/",import.meta.url);
-let viewer,profile,state,authenticated,following,muted,muteRevision,session,outlet,frames,calls,request,destination;
+let viewer,profile,state,authenticated,following,muted,blocked,muteRevision,session,outlet,frames,calls,request,destination;
 mock.module(new URL("../store.js?v=4.24.1.brand1",pages),{exports:{
   useCurrentUser:()=>viewer,isServerAuthenticated:()=>authenticated,getState:()=>state,
   getProfile:id=>state.profiles.find(person=>person.id===id),getProfileByHandle:handle=>state.profiles.find(person=>person.handle===handle),
@@ -15,6 +15,8 @@ mock.module(new URL("../store.js?v=4.24.1.brand1",pages),{exports:{
   },
   hydrateServerPlatform:()=>render(),
   currentMuteRevision:()=>muteRevision,isProfileMuted:id=>authenticated&&muted&&id===profile.id,
+  isProfileBlocked:id=>authenticated&&blocked&&id===profile.id,
+  isProfileHidden:id=>authenticated&&(muted||blocked)&&id===profile.id,
 }});
 mock.module(new URL("../serverPlatform.js?v=4.24.1.brand1",pages),{exports:{
   getServerSession:()=>session,
@@ -54,7 +56,7 @@ const flush=()=>{const ready=frames;frames=[];ready.forEach(callback=>callback()
 beforeEach(()=>{
   viewer={id:"fictional-viewer",handle:"viewer",displayName:"Fictional Viewer",personalProfile:true};profile={id:"fictional-profile",handle:"fictionalplayer",displayName:"Fictional Player",bio:"A fictional tennis profile.",verificationStatus:"verified_adult",createdAt:"2026-12-01T12:00:00Z",avatarUrl:"/fictional.jpg"};
   state={profiles:[viewer,profile],posts:[{id:"p1",authorId:profile.id,content:"A fictional match observation.",sport:"tennis",createdAt:"2026-12-07T12:00:00Z"}],comments:[]};
-  authenticated=true;session={authenticated,user:viewer};following=false;muted=false;muteRevision=0;frames=[];calls=[];destination=null;request=async(kind,_targetId,active)=>({social:{kind,active}});
+  authenticated=true;session={authenticated,user:viewer};following=false;muted=false;blocked=false;muteRevision=0;frames=[];calls=[];destination=null;request=async(kind,_targetId,active)=>({social:{kind,active}});
   globalThis.window={addEventListener(){}};setUrl("/user/fictionalplayer?tab=posts");
   globalThis.document={body:{},documentElement:{},activeElement:null,getElementById:()=>null,
     querySelector:selector=>selector==="[data-mute-status]"?outlet.root.status:null,
@@ -86,6 +88,19 @@ test("guest compact Follow preserves exact profile/tab sign-in context without a
 test("own profile keeps one Manage link and no Follow while full names remain escaped and complete",()=>{
   viewer=profile;render();assert.match(outlet.innerHTML,/class="public-profile-actions"><a class="btn btn-ghost" data-link href="\/profile">Manage my profile/);assert.doesNotMatch(outlet.innerHTML,/follow-action|data-follow-user/);
   viewer=state.profiles[0];profile.displayName='A Very Long Fictional <Player> Name';render();assert.match(outlet.innerHTML,/<h1>A Very Long Fictional &lt;Player&gt; Name<\/h1>/);
+});
+test("eligible signed-in members can message and block another personal profile",()=>{
+  profile.personalProfile=true;
+  render();
+  assert.match(outlet.innerHTML, /data-block-profile>[\s\S]*?<span>Block account<\/span>/);
+  assert.match(outlet.innerHTML, /href="\/messages\?to=fictionalplayer" aria-label="Message Fictional Player"/);
+  blocked=true;
+  render();
+  assert.match(outlet.innerHTML, /We couldn't find that user/);
+  assert.doesNotMatch(outlet.innerHTML, /Fictional Player|data-block-profile|\/messages\?to=/);
+  authenticated=false;
+  render();
+  assert.doesNotMatch(outlet.innerHTML, /data-block-profile|\/messages\?to=/);
 });
 test("the exact photo report belongs to another profile’s visible managed photo version",()=>{
   const version = "abe25600337f4a66845d65db49d6a83b";

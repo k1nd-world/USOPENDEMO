@@ -419,6 +419,15 @@ export function currentMuteRevision() {
 export function isProfileMuted(profileId) {
   return mutedProfileIds().includes(profileId);
 }
+
+export function isProfileBlocked(profileId) {
+  return serverAuthenticated && serverSocial?.viewerId === currentUserId
+    && (serverSocial.blockedProfileIds || []).includes(profileId);
+}
+
+export function isProfileHidden(profileId) {
+  return isProfileBlocked(profileId) || isProfileMuted(profileId);
+}
 const withdrawnPostIds = new Set();
 const withdrawnCommentIds = new Set();
 
@@ -500,9 +509,9 @@ export function applyServerRemovals({postIds, commentIds}) {
   return {postIds:[...changedPosts], commentIds:[...changedComments]};
 }
 
-export function hydrateServerPlatform(payload = {}) {
+export function hydrateServerPlatform(payload = {}, notify = true) {
   if (payload.participation) setPersonalParticipation(payload.participation);
-  if (Array.isArray(payload.profiles) && payload.profiles.length) {
+  if (Array.isArray(payload.profiles)) {
     state.profiles = payload.profiles.map((profile) => {
       if (profile.id !== "u_tennisdesk") return profile;
       return {
@@ -519,7 +528,7 @@ export function hydrateServerPlatform(payload = {}) {
   if (Array.isArray(payload.comments)) state.comments = withholdWithdrawnComments(payload.comments);
   if (payload.feedCursor === null || typeof payload.feedCursor === "string") state.feedCursor = payload.feedCursor;
   if (payload.social && !isOlderSocialSnapshot(payload.social)) serverSocial = payload.social;
-  emit();
+  if (notify) emit();
 }
 
 export function appendServerFeedPosts(payload) {

@@ -12,7 +12,7 @@ const TYPE_LABELS = {
 };
 const URGENT = new Set(["child-safety", "immediate-safety", "intimate-image", "intimate-complaint"]);
 const OUTCOMES = new Set(["reviewing", "closed", "hold", "restore", "remove"]);
-const CONTRIBUTION_LABELS = {post:"Post", comment:"Reply", reaction:"Matchday reaction"};
+const CONTRIBUTION_LABELS = {post:"Post", comment:"Reply", reaction:"Matchday reaction", "direct-message":"Private message"};
 const ORIGINAL_REPORT_STATUS = {received:"Received", reviewing:"In review", closed:"Decision recorded"};
 const AVATAR_REMOVE_LABEL = "Remove profile photo and close";
 const DATE = new Intl.DateTimeFormat("en-GB", {
@@ -47,7 +47,8 @@ function caseRow(item, draft) {
   const target = localTarget(item.link);
   const profilePhoto = !!publicAvatarVersion(target);
   const held = !profilePhoto && item.held;
-  const removal = item.canRemove && Boolean(target);
+  const privateMessage = item.target?.type === "direct-message";
+  const removal = item.canRemove && (Boolean(target) || privateMessage);
   const urgent = URGENT.has(item.kind);
   const standing = item.standing === "depicted" ? "Person depicted" : item.standing === "representative" ? "Authorised representative" : "";
   const original = item.kind === "intimate-complaint" ? item.originalReport : null;
@@ -68,7 +69,7 @@ function caseRow(item, draft) {
       : '<button class="btn btn-ghost btn-sm" type="button" data-safety-ack>Acknowledge alert</button>' : ""}
     ${profilePhoto && !item.target ? "<p>The reported version is no longer public.</p>"
       : target && !held ? `<p><a href="${escapeHtml(target)}" target="_blank" rel="noopener noreferrer">${profilePhoto ? "Open reported profile photo in a new tab" : "Open reported content"}</a></p>` : ""}
-    ${item.target ? `<details><summary>Reported ${profilePhoto ? "profile photo" : escapeHtml(item.target.type)}</summary>
+    ${item.target ? `<details><summary>Reported ${profilePhoto ? "profile photo" : privateMessage ? "private message" : escapeHtml(item.target.type)}</summary>
       <p>${escapeHtml(item.target.author || "Community member")}</p>
       ${profilePhoto ? "" : `<p class="reported-content">${escapeHtml(item.target.preview || "No text was attached.")}</p>`}</details>` : ""}
     <details><summary>Report details</summary><div class="reported-content">${escapeHtml(item.details || "")}</div>

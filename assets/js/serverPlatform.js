@@ -1,4 +1,4 @@
-import { commitSocialSnapshot, currentMuteRevision, getLegacySocialPreferences, hydrateServerIdentity, hydrateServerPlatform, getProfile, useCurrentUser } from "./store.js?v=4.24.1.brand1";
+import { commitSocialSnapshot, getLegacySocialPreferences, hydrateServerIdentity, hydrateServerPlatform, getProfile, useCurrentUser } from "./store.js?v=4.24.1.brand1";
 import { clearMemberSafetyCache, replaceMemberReportCache } from "./lib/memberSafety.js";
 import { setStaffAccessConfig } from "./lib/staffAccess.js";
 import { setOwnerAccess } from "./lib/ownerAccess.js";
@@ -28,7 +28,7 @@ export async function serverRequest(path, options = {}) {
     throw new Error("The K1ND.WORLD application service is unavailable. Open the hosted web-service address, not a static-file or Netlify upload.");
   }
   const payload = await response.json().catch(() => ({}));
-  if (response.status === 404 && path.startsWith("/api/")) {
+  if (response.status === 404 && !payload.error && path.startsWith("/api/")) {
     throw new Error("This address is serving only the website files. K1ND.WORLD requires its hosted application service for sign-in and moderation.");
   }
   if (!response.ok || !payload.ok) {
@@ -90,11 +90,18 @@ export async function signInWithPasskey(credential, signal) {
 }
 
 async function acceptSession(payload) {
-  session = { authenticated:true, user:payload.user, csrfToken:payload.csrfToken, expiresAt:payload.expiresAt };
+  const auth = { authenticated:true, user:payload.user, csrfToken:payload.csrfToken, expiresAt:payload.expiresAt };
+  session = auth;
   setOwnerAccess(payload.ownerAccess, payload.user);
   replaceMemberReportCache(payload.user.id, payload.myReports);
   setSafetyVisibility(payload.user.id, payload.myReports, payload.mySafetyHidden);
-  hydrateServerIdentity(payload.user, payload.social);
+  // The guest feed may include either side of a block. Replace that projection
+  // before rendering the newly signed-in identity, even if the refresh fails.
+  const projection = await serverRequest("/api/platform/bootstrap", {signal:globalThis.AbortSignal?.timeout?.(5000)}).catch(() => null);
+  if (session !== auth) return payload;
+  const matching = projection?.session?.user?.id === payload.user.id;
+  hydrateServerPlatform(matching ? projection : { profiles:[], posts:[], comments:[], feedCursor:null }, false);
+  hydrateServerIdentity(payload.user, matching ? projection.social : payload.social);
   if (payload.social) await restoreDeviceSocialPreferences();
   return payload;
 }
@@ -146,17 +153,15 @@ async function restorePublicFeed() {
 export function clearRecoveredSession(handle) {
   const normalized = value => String(value || "").trim().replace(/^@/, "").toLowerCase();
   if (!session.authenticated || !session.user?.personalProfile || useCurrentUser()?.id !== session.user.id || normalized(session.user.handle) !== normalized(handle)) return false;
-  const reload = currentMuteRevision() > 0;
   clearClientSession();
-  if (reload) void restorePublicFeed();
+  void restorePublicFeed();
   return true;
 }
 
 export async function logoutServerSession() {
-  const reload = currentMuteRevision() > 0;
   const payload = await serverRequest("/api/auth/logout", { method:"POST", headers:{ "Content-Type":"application/json" }, body:"{}" });
   clearClientSession(payload.social);
-  if (reload) await restorePublicFeed();
+  await restorePublicFeed();
   return payload;
 }
 

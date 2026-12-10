@@ -4,7 +4,7 @@ import {
   useCurrentUser, getState, getProfile, canComment, canPublish, isServerAuthenticated,
   addComment, hasLiked, getLikeCount, commitSocialSnapshot,
   isFollowing, profilePath, toggleRepost, getConversationEnvelope,
-  appendServerFeedPosts, hydrateServerPlatform, isProfileMuted,
+  appendServerFeedPosts, hydrateServerPlatform, isProfileBlocked, isProfileHidden, isProfileMuted,
 } from "../store.js?v=4.24.1.brand1";
 import { timeAgo, escapeHtml } from "../lib/util.js";
 import { heartIcon, commentIcon, flagIcon, authorBadges, toast } from "../lib/ui.js";
@@ -26,6 +26,7 @@ import { openPostPhoto, postPhotoHtml } from "../lib/postPhoto.js";
 import { openPostActions, postActionsButton, postActionStatusHtml } from "../lib/postActions.js";
 import { serverRequest, updateSocialPreference } from "../serverPlatform.js?v=4.24.1.brand1";
 import { feedUpdatesHtml, mountFeedUpdates } from "../lib/feedUpdates.js";
+import { canBlockProfile, confirmBlockProfile } from "../lib/memberBlocks.js";
 
 // In-progress comment text, preserved across store-driven re-renders.
 let commentDrafts = {};
@@ -95,7 +96,7 @@ function visibleInFollowing(post, viewer) {
 function availablePilotHref(posts, viewer) {
   if (!viewer?.personalProfile) return "";
   const available = posts.filter(post => isPersonalPilotConversation(post.id)
-    && !isSafetyHiddenPost(post.id) && !isProfileMuted(post.authorId) && canComment(viewer, post.id));
+    && !isSafetyHiddenPost(post.id) && !isProfileHidden(post.authorId) && canComment(viewer, post.id));
   const preferred = available.find(post => !post.sampleDisplayAt) || available[0];
   return preferred ? conversationHref(preferred.id) : "";
 }
@@ -113,7 +114,7 @@ function addNewCards(root, payload, viewer, mode, request) {
     [...feed.querySelectorAll("article.post")].find(node => node.getBoundingClientRect().bottom > headerBottom);
   const previousTop = anchor ? anchor.getBoundingClientRect().top : null;
   const added = appendServerFeedPosts(payload);
-  const visible = added.filter(post => !post.sampleDisplayAt && !isSafetyHiddenPost(post.id) && !isProfileMuted(post.authorId)
+  const visible = added.filter(post => !post.sampleDisplayAt && !isSafetyHiddenPost(post.id) && !isProfileHidden(post.authorId)
     && (mode === "all" || visibleInFollowing(post, viewer)));
   const newIds = new Set(visible.map(post => post.id));
   if (!newIds.size) return { count:0, focusTarget:anchor || root.querySelector('[data-action="feed-mode"][aria-pressed="true"]') };
@@ -194,13 +195,10 @@ function lookUpConversation(request, viewerId) {
       const post = payload.posts.find(item => item.id === id && item.moderationStatus !== "removed");
       const posts = state.posts.filter(item => item.id !== id);
       const comments = state.comments.filter(item => item.postId !== id);
-      const profiles = new Map(state.profiles.map(person => [person.id, person]));
+      const profiles = new Map(payload.profiles.map(person => [person.id, person]));
       if (post) {
         posts.push(post);
-        comments.push(...visibleConversationComments(payload, id, isProfileMuted));
-      }
-      for (const profile of payload.profiles) {
-        if (!profiles.has(profile.id)) profiles.set(profile.id, profile);
+        comments.push(...visibleConversationComments(payload, id, isProfileHidden));
       }
       lookup.status = "settled";
       rememberConversationBackFocus(lookup);
@@ -225,10 +223,10 @@ function renderFocusedConversation(outlet, request, state, viewer, publicMode) {
   const entry = state.posts.find(post => post.id === request.postId);
   const reported = isSafetyHiddenPost(request.postId) || isSafetyHiddenComment(request.replyId);
   const muted = isProfileMuted(entry?.authorId);
-  const hidden = reported || muted;
+  const hidden = reported || isProfileHidden(entry?.authorId);
   const post = entry && entry.moderationStatus !== "removed"
-    && !isSafetyHiddenPost(request.postId) && !isProfileMuted(entry.authorId) ? entry : null;
-  const reply = post && request.replyId && visibleConversationComments(state, post.id, isProfileMuted).find(comment => comment.id === request.replyId);
+    && !isSafetyHiddenPost(request.postId) && !isProfileHidden(entry.authorId) ? entry : null;
+  const reply = post && request.replyId && visibleConversationComments(state, post.id, isProfileHidden).find(comment => comment.id === request.replyId);
   const missingReply = post && request.replyRequested && !reply;
   const needsLookup = !hidden && request.postId && entry?.moderationStatus !== "removed"
     && (!post || (missingReply && request.replyId));
@@ -333,7 +331,7 @@ export function renderFeed(outlet) {
     return;
   }
   linkedConversationShown = null;
-  const allPosts = [...s.posts].filter((p) => p.moderationStatus !== "removed" && !isSafetyHiddenPost(p.id) && !isProfileMuted(p.authorId))
+  const allPosts = [...s.posts].filter((p) => p.moderationStatus !== "removed" && !isSafetyHiddenPost(p.id) && !isProfileHidden(p.authorId))
     .sort((a, b) => (publicMode ? Number(Boolean(a.sampleDisplayAt)) - Number(Boolean(b.sampleDisplayAt)) : 0)
       || comparePostDates(a, b));
   const displayMode = feedMode;
@@ -355,7 +353,7 @@ export function renderFeed(outlet) {
   const welcomeAfterLead = publicMode && displayMode === "all" && timelineCards.length > 0;
   const sampleCards = samplePosts.map(renderCard).join("");
   const showSamples = communitySamplesOpen ?? !communityPosts.length;
-  const discovery = displayMode === "all" ? null : {profiles:s.profiles, posts:allPosts, viewer, profilePath, isFollowing};
+  const discovery = displayMode === "all" ? null : {profiles:s.profiles.filter(person => !isProfileBlocked(person.id)), posts:allPosts, viewer, profilePath, isFollowing};
 
   outlet.innerHTML = `
     <div class="feed-wrap ${publicMode ? "product-feed feed-experience" : ""}">
@@ -455,9 +453,10 @@ function renderPost(p, viewer, s, publicMode, request, pilotHref, mediaFirst = f
   const a = getProfile(p.authorId) || { displayName: "Unknown", avatarUrl: "" };
   const liked = !!viewer && hasLiked(viewer.id, p.id);
   const likeCount = getLikeCount(p.id);
-  const comments = visibleConversationComments(s, p.id, isProfileMuted);
+  const comments = visibleConversationComments(s, p.id, isProfileHidden);
   const focused = request.postId === p.id;
   const photo = postPhotoHtml(p);
+  const visibleProfiles = s.profiles.filter(profile => !isProfileBlocked(profile.id));
 
   return `
     <article class="post" id="post-${escapeHtml(p.id)}" tabindex="-1">
@@ -479,12 +478,12 @@ function renderPost(p, viewer, s, publicMode, request, pilotHref, mediaFirst = f
           </div>
         </div>
         ${publicMode ? "" : `<button class="trust-icon-btn" data-action="trust" data-type="post" data-id="${p.id}" title="Open K1ND.WORLD Trust Trail">🛡</button>`}
-        ${postActionsButton(p, viewer, !viewer || canComment(viewer))}
+        ${postActionsButton(p, viewer, !viewer || canComment(viewer) || canBlockProfile(viewer, a))}
         ${viewer?.id === p.authorId && p.publicationId ? "" : reportControl(viewer, "post", p.id)}
       </header>
 
       ${mediaFirst ? photo : ""}
-      <div class="post-body">${renderMentions(p.content, s.profiles, profilePath)}</div>
+      <div class="post-body">${renderMentions(p.content, visibleProfiles, profilePath)}</div>
       ${mediaFirst ? "" : photo}
 
       <div class="post-actions conversation-share-actions">
@@ -498,7 +497,7 @@ function renderPost(p, viewer, s, publicMode, request, pilotHref, mediaFirst = f
 
       <div class="comments" id="thread-${p.id}" ${openThreads.has(p.id) ? "" : "hidden"}>
         ${focused ? `<h2 class="conversation-comments-heading">Comments</h2>${comments.length ? "" : '<p class="conversation-comments-empty">No comments yet.</p>'}` : ""}
-        ${comments.filter((c) => !c.parentId).map((c) => renderComment(c, comments, viewer, publicMode, s.profiles, focused ? request.replyId : null)).join("")}
+        ${comments.filter((c) => !c.parentId).map((c) => renderComment(c, comments, viewer, publicMode, visibleProfiles, focused ? request.replyId : null)).join("")}
         ${commentComposer(p, viewer, publicMode, request, comments, pilotHref)}
       </div>
     </article>`;
@@ -638,7 +637,7 @@ function attachCommentDrafts(root) {
         autoGrow(ta);
       },
     });
-    attachMentionSuggestions(ta, () => getState().profiles);
+    attachMentionSuggestions(ta, () => getState().profiles.filter(person => !isProfileBlocked(person.id)));
     if (ta.value) autoGrow(ta);
   });
 }
@@ -689,7 +688,20 @@ function attachHandlers(root, user) {
           toast(result.ok ? result.reposted ? "Repost saved on this device" : "Repost removed" : result.error || "Unable to repost");
         },
       } : null;
-      openPostActions(btn, from ? {from, tab} : undefined, extraAction);
+      const extras = extraAction ? [extraAction] : [];
+      const post = getState().posts.find(item => item.id === id);
+      const author = post && getProfile(post.authorId);
+      if (canBlockProfile(user, author)) {
+        const returnFocus = () => btn.isConnected ? btn : document.querySelector('[data-action="feed-mode"][aria-pressed="true"]');
+        extras.push({label:"Block account", onClick:() => confirmBlockProfile(author, {
+          returnFocus,
+          onBlocked: () => {
+            if (conversationRequest(window.location.search).requested) navigate("/feed");
+            else returnFocus()?.focus({preventScroll:true});
+          },
+        })});
+      }
+      openPostActions(btn, from ? {from, tab} : undefined, extras);
     } else if (action === "follow" || action === "discover-follow" || action === "like") {
       if (action === "discover-follow") discoveryView.open = true;
       updateFeedSocial(root, btn, user, action === "like" ? "like" : "follow", action === "like" ? id : btn.dataset.user);
@@ -750,7 +762,7 @@ async function submitComment(user, postId, root) {
 
   const pendingParentId = replyTargets[postId]?.commentId || null;
   if (!canComment(user, postId, pendingParentId)) return;
-  if (pendingParentId && !visibleConversationComments(getState(), postId, isProfileMuted).some(comment => comment.id === pendingParentId)) return;
+  if (pendingParentId && !visibleConversationComments(getState(), postId, isProfileHidden).some(comment => comment.id === pendingParentId)) return;
   const moderationContext = getConversationEnvelope({ postId, parentId:pendingParentId, currentAuthorId:user.id });
   const submittedRoute = focusUrl(), submittedNavigation = conversationFocusVersion;
   const sameContext = () => isServerAuthenticated() && useCurrentUser().id === user.id

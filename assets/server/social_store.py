@@ -1,4 +1,5 @@
 from evidence_store import now_iso
+from profile_blocks import block_exists, set_profile_block
 
 
 class SocialStore:
@@ -38,8 +39,12 @@ class SocialStore:
             return False
         if kind == "like":
             return db.execute("""SELECT 1 FROM platform_posts p JOIN platform_users u ON u.user_id=p.author_id
-                WHERE p.content_id=? AND p.moderation_status<>'removed' AND u.active=1""", (target,)).fetchone() is not None
-        return actor != target and db.execute("SELECT 1 FROM platform_users WHERE user_id=? AND active=1", (target,)).fetchone() is not None
+                WHERE p.content_id=? AND p.moderation_status<>'removed' AND u.active=1 AND NOT EXISTS (
+                    SELECT 1 FROM profile_block_pairs b WHERE b.viewer=? AND b.target=p.author_id
+                )""", (target, actor)).fetchone() is not None
+        return (actor != target and db.execute("SELECT 1 FROM platform_users WHERE user_id=? AND active=1",
+                                              (target,)).fetchone() is not None
+                and (kind != "follow" or not block_exists(db, actor, target)))
 
     @staticmethod
     def _write(db, kind, actor, target, active, *, import_only=False):
@@ -51,6 +56,17 @@ class SocialStore:
     def snapshot(self, actor=None):
         with self.platform.lock, self.platform.connect() as db:
             return self._snapshot(db, actor)
+
+    def blocked_accounts(self, actor):
+        with self.platform.lock, self.platform.connect() as db:
+            self._require_personal(db, actor)
+            return [{
+                "id": row["target"], "handle": row["handle"], "displayName": row["display_name"],
+            } for row in db.execute("""SELECT b.target,
+                    CASE WHEN u.active=1 THEN json_extract(u.profile_json,'$.handle') END AS handle,
+                    CASE WHEN u.active=1 THEN json_extract(u.profile_json,'$.displayName') END AS display_name
+                FROM profile_blocks b JOIN platform_users u ON u.user_id=b.target
+                WHERE b.actor=? ORDER BY b.created_at DESC,b.target""", (actor,))]
 
     @staticmethod
     def _snapshot(db, actor):
@@ -64,6 +80,8 @@ class SocialStore:
                     SELECT m.target FROM profile_mutes m JOIN platform_users u ON u.user_id=m.target
                     WHERE m.actor=? AND u.active=1 ORDER BY m.target
                 """, (actor,))],
+                "blockedProfileIds": [row[0] for row in db.execute(
+                    "SELECT target FROM profile_blocks WHERE actor=? ORDER BY target", (actor,))],
             }
         return {
             "viewerId": actor,
@@ -71,29 +89,49 @@ class SocialStore:
             **mutes,
             "likedPostIds": [row[0] for row in db.execute("""SELECT l.target FROM social_likes l
                 JOIN platform_posts p ON p.content_id=l.target JOIN platform_users u ON u.user_id=p.author_id
-                WHERE l.actor=? AND l.active=1 AND p.moderation_status<>'removed' AND u.active=1""", (actor,))] if actor else [],
+                WHERE l.actor=? AND l.active=1 AND p.moderation_status<>'removed' AND u.active=1
+                AND NOT EXISTS (SELECT 1 FROM profile_block_pairs b WHERE b.viewer=? AND b.target=p.author_id)
+                """, (actor, actor))] if actor else [],
             "likeCounts": dict(db.execute("""SELECT l.target, COUNT(*) FROM social_likes l
                 JOIN platform_posts p ON p.content_id=l.target JOIN platform_users u ON u.user_id=l.actor
-                WHERE l.active=1 AND p.moderation_status<>'removed' AND u.active=1 GROUP BY l.target""").fetchall()),
+                WHERE l.active=1 AND p.moderation_status<>'removed' AND u.active=1
+                AND NOT EXISTS (SELECT 1 FROM profile_block_pairs b
+                    WHERE b.viewer=? AND b.target IN (l.actor,p.author_id)) GROUP BY l.target""", (actor,)).fetchall()),
             "follows": [{"followerId": row[0], "targetId": row[1]} for row in db.execute("""SELECT f.actor, f.target FROM social_follows f
                 JOIN platform_users source ON source.user_id=f.actor JOIN platform_users target ON target.user_id=f.target
-                WHERE f.active=1 AND source.active=1 AND target.active=1""")],
+                WHERE f.active=1 AND source.active=1 AND target.active=1
+                AND NOT EXISTS (SELECT 1 FROM profile_block_pairs b
+                    WHERE b.viewer=? AND b.target IN (f.actor,f.target))""", (actor,))],
         }
+
+    @staticmethod
+    def _require_personal(db, actor):
+        if not db.execute("""SELECT 1 FROM platform_users WHERE user_id=? AND active=1
+            AND json_extract(profile_json,'$.personalProfile')=1""", (actor,)).fetchone():
+            raise PermissionError("Sign in with a personal profile to manage blocked or muted accounts.")
 
     def set_preference(self, actor, payload):
         if not isinstance(payload, dict):
             raise ValueError("Choose a valid social action.")
         kind, target, active = payload.get("kind"), payload.get("targetId"), payload.get("active")
-        if kind not in ("like", "follow", "mute") or type(active) is not bool:
+        if kind not in ("like", "follow", "mute", "block") or type(active) is not bool:
             raise ValueError("Choose a valid social action.")
         with self.platform.lock, self.platform.connect() as db:
-            if kind == "mute" and not db.execute("""
-                SELECT 1 FROM platform_users WHERE user_id=? AND active=1 AND json_extract(profile_json,'$.personalProfile')=1
-            """, (actor,)).fetchone():
-                raise PermissionError("Sign in with a personal profile to mute someone.")
+            db.execute("BEGIN IMMEDIATE")
+            if kind in ("mute", "block"):
+                self._require_personal(db, actor)
+            if kind == "block" and not active:
+                if not isinstance(target, str) or not target or len(target) > 160 or target == actor:
+                    raise ValueError("Choose a valid account to unblock.")
+                if set_profile_block(db, actor, target, False):
+                    db.execute("UPDATE social_state SET revision=revision+1 WHERE id=1")
+                return self._snapshot(db, actor)
             if not self._target_exists(db, kind, actor, target):
                 raise ValueError("This post or profile is no longer available for that action.")
-            if kind == "mute":
+            if kind == "block":
+                if set_profile_block(db, actor, target, active):
+                    db.execute("UPDATE social_state SET revision=revision+1 WHERE id=1")
+            elif kind == "mute":
                 sql = ("INSERT INTO profile_mutes VALUES (?,?) ON CONFLICT DO NOTHING" if active
                        else "DELETE FROM profile_mutes WHERE actor=? AND target=?")
                 if db.execute(sql, (actor, target)).rowcount:
@@ -110,6 +148,7 @@ class SocialStore:
         if not all(isinstance(ids, list) and len(ids) <= 1000 for ids in (liked, followed)):
             raise ValueError("Choose valid saved preferences.")
         with self.platform.lock, self.platform.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
             changed = 0
             for kind, targets in (("like", liked), ("follow", followed)):
                 for target in targets:

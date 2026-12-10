@@ -275,6 +275,81 @@ body.public-experience-active .product-topbar .account-popover #session-logout {
   font-weight: 780;
 }
 .public-profile-actions .btn { border-radius: 999px; }
+.public-profile-name-row:has(.public-profile-message) { flex-wrap: wrap; }
+.public-profile-message { gap: 4px; }
+.public-profile-message svg { width: 16px; height: 16px; }
+.blocked-account-name { min-width: 0; overflow-wrap: anywhere; }
+
+.account-security.auth-shell {
+  width: min(100%, 600px);
+  margin: 0 auto;
+  padding: 8px 0 40px;
+}
+.account-security-card {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 20px;
+  padding: clamp(16px, 4vw, 28px);
+  border-radius: 14px;
+  background: #fff;
+}
+.account-security :is(h1, h2, h3, p, ul) { margin: 0; overflow-wrap: anywhere; }
+.account-security h1 { font-size: clamp(1.75rem, 5vw, 2.25rem); line-height: 1.12; }
+.account-security h2 { font-size: 1.25rem; }
+.account-security h3 { font-size: 1.0625rem; }
+.account-security-section,
+.account-security-panel,
+.account-security-form {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
+  gap: 12px;
+}
+.account-security-section { padding-top: 18px; border-top: 1px solid var(--line); }
+.account-security [role="status"]:empty,
+.account-security [hidden] { display: none; }
+.account-security-form { gap: 16px; }
+.account-security-form label {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 6px;
+  font-weight: 650;
+}
+.account-security-form input {
+  width: 100%;
+  min-width: 0;
+  min-height: 48px;
+  padding: 10px 12px;
+  box-sizing: border-box;
+  border: 1px solid var(--line-strong);
+  border-radius: 8px;
+  background: #fff;
+  color: var(--ink);
+  font: 400 1rem/1.5 var(--font-sans);
+}
+.account-security-form input[readonly] { background: var(--soft); }
+.account-security-form img { max-width: 100%; height: auto; }
+.account-security-form .action-error { margin: 0; }
+.account-security-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.account-security :is(button, a.btn, .text-link) {
+  display: inline-flex;
+  align-items: center;
+  justify-self: start;
+  max-width: 100%;
+  min-height: 48px;
+  white-space: normal;
+  text-align: start;
+}
+.account-security-devices { display: grid; gap: 6px; padding: 0; list-style: none; }
+.account-security-devices li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.account-security-devices li span { min-width: 0; overflow-wrap: anywhere; }
+.account-security-devices button { flex: none; }
+
 .public-profile-options { position: absolute; inset: 8px 13px auto auto; }
 .public-profile-options > summary {
   display: grid;

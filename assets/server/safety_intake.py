@@ -63,6 +63,12 @@ class SafetyIntake:
                     case_id TEXT PRIMARY KEY REFERENCES safety_intake(id),
                     report_id TEXT NOT NULL UNIQUE REFERENCES member_reports(report_id)
                 );
+                CREATE TABLE IF NOT EXISTS dm_reports (
+                    message_id TEXT NOT NULL REFERENCES dm_messages(id) ON DELETE CASCADE,
+                    reporter TEXT NOT NULL REFERENCES platform_users(user_id) ON DELETE CASCADE,
+                    case_id TEXT NOT NULL UNIQUE REFERENCES safety_intake(id),
+                    PRIMARY KEY(message_id,reporter)
+                );
                 CREATE TABLE IF NOT EXISTS safety_intake_complaints (
                     case_id TEXT PRIMARY KEY REFERENCES safety_intake(id),
                     original_case_id TEXT NOT NULL REFERENCES safety_intake(id),
@@ -296,7 +302,7 @@ class SafetyIntake:
                 original_created = fields.pop("original_created_at")
                 original_due = fields.pop("original_due_at")
                 original_reply = fields.pop("original_reply")
-                target = self._target(row["link"])
+                target = self._case_target(db, row)
                 item = self._content(db, target)
                 state = self._hold(db, target) if item else None
                 held = bool(state and state["case_id"] == row["id"] and not self._author_removed(db, target))
@@ -352,6 +358,11 @@ class SafetyIntake:
             return None
         return ("comment", replies[0], posts[0]) if replies else ("post", posts[0], None)
 
+    def _case_target(self, db, row):
+        case_id = row["case_id"] if "case_id" in row.keys() else row["id"]
+        direct = db.execute("SELECT message_id FROM dm_reports WHERE case_id=?", (case_id,)).fetchone()
+        return ("direct-message", direct["message_id"], None) if direct else self._target(row["link"])
+
     @staticmethod
     def _hold(db, target):
         return db.execute("SELECT * FROM safety_intake_holds WHERE target_type=? AND target_id=?", target[:2]).fetchone()
@@ -360,6 +371,12 @@ class SafetyIntake:
         if not target:
             return None
         kind, content_id, post_id = target
+        if kind == "direct-message":
+            row = db.execute("""SELECT m.text,m.sender,m.visibility,
+                json_extract(u.profile_json,'$.displayName') AS author
+                FROM dm_messages m JOIN platform_users u ON u.user_id=m.sender WHERE m.id=?""", (content_id,)).fetchone()
+            return {**dict(row), "member":row["sender"], "preview":row["text"],
+                    "moderation_status":row["visibility"]} if row else None
         if kind == "reaction":
             item = self.arena.safety_reaction(db, content_id) if self.arena else None
             return {**item, "member":item["memberId"], "author":item["displayName"]} if item else None
@@ -405,6 +422,7 @@ class SafetyIntake:
             "post": ("content", "member", "revision", "moderation_status", "image_url", "photo_key"),
             "comment": ("content", "member", "parent_id", "moderation_status"),
             "reaction": ("arenaId", "participantId", "member", "preview", "visibility", "visibilityAt"),
+            "direct-message": ("text", "sender", "visibility"),
         }[target[0]]
         return self.digest("removal", json.dumps([target, *(item[field] for field in fields)]))
 
@@ -432,7 +450,7 @@ class SafetyIntake:
             (case["id"], *target[:2], original, self._removal_fingerprint(target, removed), now))
 
     def _correction_target(self, db, row):
-        target = self._target(row["link"])
+        target = self._case_target(db, row)
         item = self._content(db, target)
         if (not item or item["visibility"] != "removed"
                 or target[:2] != (row["target_type"], row["target_id"]) or row["original_status"] == "removed"
@@ -478,6 +496,8 @@ class SafetyIntake:
             kind, content_id = row["target_type"], row["target_id"]
             if kind == "reaction":
                 arena_revision = self.arena.correct_safety_reaction_removal(db, item)
+            elif kind == "direct-message":
+                db.execute("UPDATE dm_messages SET visibility=? WHERE id=?", (row["original_status"], content_id))
             elif kind == "post":
                 db.execute("UPDATE platform_posts SET moderation_status=?,revision=revision+1 WHERE content_id=?",
                            (row["original_status"], content_id))
@@ -493,13 +513,16 @@ class SafetyIntake:
                 SELECT report_id FROM safety_intake_member_reports WHERE case_id=?)""", (CORRECTION_REPLY, case_id))
             if item["member"]:
                 record_decision_notification(db, item["member"], actor["id"], "safety", case_id + "_correction",
-                                             "restored", content_kind=kind, created_at=now)
+                                             "restored", content_kind=kind if kind != "direct-message" else None, created_at=now)
         if arena_revision is not None:
             self.arena.notify_safety_revision(arena_revision)
         return {"id":case_id, "restoredAt":now}
 
     def _set_visibility(self, db, target, item, visibility, *, match_photo=False):
         kind, content_id, _ = target
+        if kind == "direct-message":
+            db.execute("UPDATE dm_messages SET visibility=? WHERE id=?", (visibility, content_id))
+            return None
         if kind == "reaction":
             return self.arena.set_safety_reaction_visibility(db, content_id, visibility)
         if kind == "avatar":
@@ -550,7 +573,7 @@ class SafetyIntake:
                                   (case_id,)).fetchone()
             if previous and (previous["status"], previous["reply"]) == (action, reply):
                 return self.public_status(row)
-            target = self._target(row["link"])
+            target = self._case_target(db, row)
             if target and target[0] == "avatar" and action in ("hold", "restore"):
                 raise ValueError("Review the exact profile photo and choose whether to remove it.")
             hold = self._hold(db, target) if target else None
@@ -596,7 +619,8 @@ class SafetyIntake:
                     if item["member"] and (visibility != "removed" or item["visibility"] != "removed" or hold):
                         outcome = "restored" if visibility == "visible" else visibility
                         record_decision_notification(db, item["member"], actor["id"], "safety",
-                            case_id + "_" + uuid.uuid4().hex, outcome, content_kind=target[0], created_at=now)
+                            case_id + "_" + uuid.uuid4().hex, outcome,
+                            content_kind=target[0] if target[0] != "direct-message" else None, created_at=now)
             db.execute("UPDATE safety_intake SET status=?,reply=?,updated_at=? WHERE id=?", (status, reply, now, case_id))
             db.execute("INSERT INTO safety_intake_events(case_id,actor,status,reply,created_at) VALUES(?,?,?,?,?)",
                        (case_id, actor["id"], action, reply, now))

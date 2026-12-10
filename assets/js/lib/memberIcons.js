@@ -10,6 +10,7 @@ const paths = {
   down: '<path d="m6 9 6 6 6-6"/>',
   more: '<circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/>',
   report: '<path d="M5 21V4m0 1c4-4 9 4 14 0v10c-5 4-10-4-14 0"/>',
+  block: '<circle cx="12" cy="12" r="8"/><path d="m6.5 6.5 11 11"/>',
   photo: '<rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="8" cy="9" r="1.5"/><path d="m4 17 4-4 3 3 4-5 5 6"/>',
   mention: '<circle cx="12" cy="12" r="3"/><path d="M15 12v1a2 2 0 0 0 4 0v-1a7 7 0 1 0-4 6.3"/>',
   comment: '<path d="M20 11a8 8 0 0 1-8 8 8.1 8.1 0 0 1-3-.6L4 20l1.3-4.2A8 8 0 1 1 20 11Z"/><path d="M9 10h6m-6 3h4"/>',

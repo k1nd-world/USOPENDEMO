@@ -21,12 +21,12 @@ export function postActionsButton(post, viewer, extraAction = false) {
   </button>`;
 }
 
-export function openPostActions(button, viewOptions, extraAction = null) {
+export function openPostActions(button, viewOptions, extraActions = []) {
   const postId = button.dataset.id;
   const post = getState().posts.find(item => item.id === postId);
   const actorId = activeAuthor();
   const author = isAuthor(post, actorId);
-  if (!safeConversationId(postId) || !post || (!author && !extraAction)) return;
+  if (!safeConversationId(postId) || !post || (!author && !extraActions.length)) return;
   const url = window.location.href;
   const samePage = () => activeAuthor() === actorId && window.location.href === url;
   const position = [...document.querySelectorAll(TRIGGER)].indexOf(button);
@@ -48,7 +48,7 @@ export function openPostActions(button, viewOptions, extraAction = null) {
         {label:"Edit post", class:"btn-ghost", onClick:() => { if (samePage()) openPostEdit(post, context); }},
         {label:"Remove post", class:"btn-ghost", onClick:() => { if (samePage()) openPostRemoval(post, context); }},
       ] : []),
-      ...(extraAction ? [{...extraAction, class:"btn-ghost", onClick:() => { if (samePage()) extraAction.onClick(); }}] : []),
+      ...extraActions.map(action => ({...action, class:"btn-ghost", onClick:() => { if (samePage()) action.onClick(); }})),
     ],
   });
 }

@@ -11,6 +11,7 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "assets/server"))
 from member_notifications import init_notifications, MemberNotifications, record_decision_notification
+from profile_blocks import initialize_profile_blocks
 
 OLD_SCHEMA = """CREATE TABLE member_notifications (
  notification_id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -36,6 +37,7 @@ class NotificationMigrationTest(unittest.TestCase):
                 CREATE TABLE platform_posts(content_id TEXT PRIMARY KEY,author_id TEXT,moderation_status TEXT);
                 CREATE TABLE platform_comments(content_id TEXT PRIMARY KEY,post_id TEXT,parent_id TEXT,author_id TEXT,moderation_status TEXT);
                 CREATE TABLE profile_avatar_reviews(user_id TEXT PRIMARY KEY,version TEXT UNIQUE,status TEXT,created_at TEXT);""")
+            initialize_profile_blocks(db)
             for identifier, personal in (("member", True), ("other", True), ("staff", False)):
                 db.execute("INSERT INTO platform_users VALUES (?,?,1)", (identifier, json.dumps({"displayName": identifier, "personalProfile": personal})))
             db.executemany("INSERT INTO platform_posts VALUES (?,'staff','clean')", (("p1",), ("p2",), ("p3",)))

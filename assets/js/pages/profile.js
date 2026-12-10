@@ -99,6 +99,7 @@ function accountActivity(user) {
       <a class="profile-account-link" data-link href="/submissions" data-profile-submissions>${memberIcon("inbox")}<strong>My submissions</strong><span>Track posts and replies sent for review.</span></a>
       <a class="profile-account-link" data-link href="/appeals" data-profile-appeals>${memberIcon("security")}<strong>Appeal decisions</strong><span>Request a review or check an appeal.</span></a>
       ${user.personalProfile ? `<a class="profile-account-link" data-link href="/muted-profiles">${memberIcon("account")}<strong>Muted profiles</strong><span>Manage whose posts and replies you hide.</span></a>` : ""}
+      ${user.personalProfile ? `<a class="profile-account-link" data-link href="/blocked-accounts">${memberIcon("block")}<strong>Blocked accounts</strong><span>Manage who can interact with you in Feed.</span></a>` : ""}
     </div>
     ${user.personalProfile ? "" : `<div class="profile-account-tools"><a class="text-link" data-link href="/verify">Verification details</a>${isAdmin(user) ? '<a class="text-link" data-link href="/admin">Moderation workspace</a>' : ""}</div>`}
   </section>`;

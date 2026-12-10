@@ -15,7 +15,7 @@ beforeEach(async()=>{
   globalThis.fetch=async(path,options)=>{fetchCalls.push({path,options});return{ok:true,status:200,json:async()=>payload};};await bootstrapServerPlatform();identities=[];ownerUpdates=[];fetchCalls=[];platformUpdates=[];
 });
 test("matching recovered personal handle clears normal cached identity without a logout request",()=>{
-  assert.equal(clearRecoveredSession(" @FictionalPlayer "),true);assert.equal(getServerSession().authenticated,false);assert.equal(getServerSession().csrfToken,null);assert.deepEqual(identities,[null]);assert.equal(safetyClears,1);assert.deepEqual(ownerUpdates,[[null,null]]);assert.equal(fetchCalls.length,0);
+  assert.equal(clearRecoveredSession(" @FictionalPlayer "),true);assert.equal(getServerSession().authenticated,false);assert.equal(getServerSession().csrfToken,null);assert.deepEqual(identities,[null]);assert.equal(safetyClears,1);assert.deepEqual(ownerUpdates,[[null,null]]);assert.deepEqual(fetchCalls.map(call=>call.path),["/api/platform/bootstrap"]);
 });
 test("recovery from a profile with mute history refreshes the guest feed",async()=>{
   muteRevision=1;

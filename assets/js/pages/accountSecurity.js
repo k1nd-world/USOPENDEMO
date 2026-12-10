@@ -13,9 +13,9 @@ const passwordField = '<label class="field"><span>Current sign-in password</span
 const codeField = '<label class="field"><span>Authenticator or backup code</span><input name="code" inputmode="numeric" autocomplete="one-time-code" required maxlength="40"></label>';
 
 export function renderAccountSecurity(outlet) {
-  outlet.innerHTML = `<section class="auth-shell"><div class="card card-pad stack">
+  outlet.innerHTML = `<section class="auth-shell account-security"><div class="card account-security-card">
     <h1>Account security</h1>
-    ${isServerAuthenticated() ? '<section data-passkey-settings hidden></section><section class="stack"><h2>Authenticator app</h2><p data-phone-status role="status">Checking two-step verification…</p><div class="stack" data-phone-settings></div></section>'
+    ${isServerAuthenticated() ? '<section class="account-security-section" data-passkey-settings hidden></section><section class="account-security-section"><h2>Authenticator app</h2><p data-phone-status role="status">Checking two-step verification…</p><div class="account-security-panel" data-phone-settings></div></section>'
       : '<p>Sign in to manage two-step verification.</p><a class="btn btn-teal" data-link href="/sign-in?next=account-security">Sign in</a>'}
     <a class="text-link" data-link href="/profile">Back to my profile</a>
   </div></section>`;
@@ -24,9 +24,9 @@ export function renderAccountSecurity(outlet) {
   mountPasskeySettings(outlet.querySelector("[data-passkey-settings]"));
 
   function form(action, label, body) {
-    settings.innerHTML = `<form class="stack" data-phone-form>${body}
-      <p class="form-error" data-phone-error role="alert" hidden></p>
-      <div><button class="btn btn-teal" type="submit">${label}</button></div>
+    settings.innerHTML = `<form class="account-security-form" data-phone-form>${body}
+      <p class="action-error" data-phone-error role="alert" hidden></p>
+      <div class="account-security-actions"><button class="btn btn-teal" type="submit">${label}</button></div>
     </form>`;
     const current = settings.querySelector("form");
     current.addEventListener("submit", async event => {
@@ -73,7 +73,7 @@ export function renderAccountSecurity(outlet) {
     settings.innerHTML = `<h2 tabindex="-1">Save your backup codes</h2>
       <p>Store these in your password manager or somewhere secure. Each code works once if you lose access to your phone. This is the only time they’re displayed.</p>
       <ul>${codes.map(code => `<li><code>${escapeHtml(code)}</code></li>`).join("")}</ul>
-      <div><button class="btn btn-teal" type="button" data-phone-done>I’ve saved the codes</button></div>`;
+      <div class="account-security-actions"><button class="btn btn-teal" type="button" data-phone-done>I’ve saved the codes</button></div>`;
     settings.querySelector("h2").focus();
     settings.querySelector("[data-phone-done]").addEventListener("click", () => showStatus(true));
   }

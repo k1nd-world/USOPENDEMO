@@ -5,7 +5,6 @@ from pathlib import Path
 import hashlib
 import hmac
 import io
-import ipaddress
 import json
 import os
 import platform
@@ -31,6 +30,7 @@ from phone_authentication import PhoneAuthentication, PhoneCodeInvalid, PhoneCod
 from member_notifications import MemberNotifications
 from home_screen_push import DEVICE_AGE, HomeScreenPush
 from scheduled_posts import ScheduledPosts
+from direct_messages import DirectMessages, MessageConflict, MessageRateLimited, MessageUnavailable
 from passkeys import CHALLENGE_SECONDS, PasskeyLimited, Passkeys, available as passkeys_available, relying_party
 from member_safety import MemberSafetyStore
 from safety_alerts import SafetyAlerts
@@ -62,6 +62,7 @@ from universal_safety import (
 from adversarial_lab import AdversarialLab
 from visual_safety import VisualSafetyEnsemble
 from hosted_media import analyze_hosted_media, hosted_media_status
+from trusted_client import resolve_client_address
 
 os.chdir(ROOT)
 POLICY = PolicyEngine()
@@ -94,6 +95,7 @@ AUDIENCE_ARENA = LiveAudienceArena(EVIDENCE, SAFETY)
 SAFETY_ALERTS = SafetyAlerts(PLATFORM)
 SAFETY_INTAKE = SafetyIntake(PLATFORM, EVIDENCE, arena=AUDIENCE_ARENA, alerts=SAFETY_ALERTS,
                             owner_id=os.environ.get("K1ND_OWNER_PROFILE_ID"))
+MESSAGES = DirectMessages(PLATFORM, SAFETY, SAFETY_INTAKE)
 SAFETY_DRILL = SafetyDrill(PLATFORM, SAFETY_ALERTS)
 MEMBER_SAFETY.safety_intake = SAFETY_INTAKE
 TOURNAMENT = TournamentOperations(EVIDENCE, AUDIENCE_ARENA, STARTUP_GATE, ROOT)
@@ -105,8 +107,9 @@ COOKIE_NAME = "k1nd_session"
 ARENA_COOKIE_NAME = "k1nd_arena_session"
 PASSKEY_COOKIE_NAME = "k1nd_passkey_request"
 PUSH_DEVICE_COOKIE = "k1nd_push_device"
-APP_MODULE_PREFIX = "/assets/december-2026-r35/js/"
+APP_MODULE_PREFIX = "/assets/december-2026-r36/js/"
 PREVIOUS_APP_MODULE_PREFIXES = (
+    "/assets/december-2026-r35/js/",
     "/assets/december-2026-r34/js/",
     "/assets/december-2026-r33/js/",
     "/assets/december-2026-r32/js/",
@@ -140,6 +143,11 @@ PREVIOUS_APP_MODULE_PREFIXES = (
 )
 SECURE_COOKIES = os.environ.get("K1ND_SECURE_COOKIES", "").strip().lower() in {"1", "true", "yes", "on"}
 TRUST_PROXY_HEADERS = os.environ.get("K1ND_TRUST_PROXY_HEADERS", "").strip().lower() in {"1", "true", "yes", "on"}
+# Public Render ingress validates CF-Connecting-IP. Direct and private-network
+# callers may provide it themselves, so only enable this on a public-only path.
+TRUST_RENDER_EDGE_ONLY = (bool(os.environ.get("RENDER_SERVICE_ID")) or os.environ.get("RENDER", "").lower() == "true") and (
+    os.environ.get("K1ND_TRUST_RENDER_EDGE_ONLY", "").strip().lower() in {"1", "true", "yes", "on"}
+)
 DEMO_BETTING_CORRECTION = "k1nd-demo-betting-disclosure-2026-11-12.1"
 DEMO_BETTING_REASON = "The demo blocks this standalone betting-loss disclosure."
 
@@ -158,6 +166,10 @@ class AuthRequired(Exception):
 
 class Forbidden(Exception):
     pass
+
+
+def matches_request_token(expected, supplied):
+    return isinstance(supplied, str) and supplied.isascii() and hmac.compare_digest(str(expected), supplied)
 
 
 def preview_for(text, outcome):
@@ -209,18 +221,18 @@ class SPAHandler(SimpleHTTPRequestHandler):
         return super().send_head()
 
     def request_is_secure(self):
-        return SECURE_COOKIES or self.headers.get("X-Forwarded-Proto", "").split(",", 1)[0].strip().lower() == "https"
+        schemes = self.headers.get_all("X-Forwarded-Proto") or []
+        return SECURE_COOKIES or (
+            TRUST_PROXY_HEADERS and len(schemes) == 1 and schemes[0].rsplit(",", 1)[-1].strip().lower() == "https"
+        )
 
     def session_cookie(self, name, value, max_age):
         secure = "; Secure" if self.request_is_secure() else ""
         return f"{name}={value}; Path=/; HttpOnly; SameSite=Strict; Max-Age={max_age}{secure}"
 
     def request_client_address(self):
-        if TRUST_PROXY_HEADERS:
-            forwarded = self.headers.get("X-Forwarded-For", "").split(",", 1)[0].strip()
-            if forwarded:
-                return forwarded[:120]
-        return str(self.client_address[0])[:120]
+        return resolve_client_address(self.client_address[0], self.headers,
+                                      trust_proxy=TRUST_PROXY_HEADERS, render_edge=TRUST_RENDER_EDGE_ONLY)
 
     def end_headers(self):
         if self.path.partition("?")[0] in {"/index.html", "/push-sw.js", "/site.webmanifest"}:
@@ -257,15 +269,27 @@ class SPAHandler(SimpleHTTPRequestHandler):
         self.wfile.write(body)
 
     def read_json(self, limit=JSON_LIMIT):
-        content_type = self.headers.get("Content-Type", "")
-        length = int(self.headers.get("Content-Length", "0") or 0)
-        if not content_type.startswith("application/json"):
+        content_type = self.headers.get("Content-Type", "").partition(";")[0].strip().lower()
+        if content_type != "application/json":
             self.close_connection = True
             raise ValueError("Content-Type must be application/json")
-        if length <= 0 or length > limit:
+        lengths = self.headers.get_all("Content-Length") or []
+        if len(lengths) != 1 or self.headers.get("Transfer-Encoding") is not None or not re.fullmatch(r"[0-9]{1,10}", lengths[0]):
+            self.close_connection = True
+            raise ValueError("A valid JSON request size is required")
+        length = int(lengths[0])
+        if not 0 < length <= limit:
             self.close_connection = True
             raise ValueError("JSON body is empty or too large")
-        return json.loads(self.rfile.read(length).decode("utf-8"))
+        try:
+            body = self.read_photo_bytes(length)
+        except TimeoutError:
+            self.close_connection = True
+            raise ValueError("The request took too long. Try again.") from None
+        except ValueError:
+            self.close_connection = True
+            raise ValueError("The JSON request was incomplete.") from None
+        return json.loads(body.decode("utf-8"))
 
     def raw_session_token(self):
         cookie = SimpleCookie()
@@ -291,8 +315,10 @@ class SPAHandler(SimpleHTTPRequestHandler):
     def require_session(self, csrf=True):
         session = self.current_session()
         if not session:
+            self.close_connection = True
             raise AuthRequired("Sign in is required for this operation.")
-        if csrf and not hmac.compare_digest(str(session["csrfToken"]), str(self.headers.get("X-K1ND-CSRF", ""))):
+        if csrf and not matches_request_token(session["csrfToken"], self.headers.get("X-K1ND-CSRF", "")):
+            self.close_connection = True
             raise Forbidden("The session safety token is missing or invalid. Refresh and try again.")
         return session
 
@@ -309,6 +335,7 @@ class SPAHandler(SimpleHTTPRequestHandler):
                 # Legacy queue stores check a moderator role, but actions are
                 # attributed to the real owner and the profile stays personal.
                 return {**session, "user": {**session["user"], "role": "admin"}}
+        self.close_connection = True
         raise Forbidden("Moderator permission is required.")
 
     def current_arena_session(self):
@@ -327,8 +354,10 @@ class SPAHandler(SimpleHTTPRequestHandler):
     def require_arena_session(self, csrf=True):
         session = self.current_arena_session()
         if not session:
+            self.close_connection = True
             raise AuthRequired("Join the Live Audience Arena first.")
-        if csrf and not hmac.compare_digest(str(session["csrfToken"]), str(self.headers.get("X-K1ND-ARENA-CSRF", ""))):
+        if csrf and not matches_request_token(session["csrfToken"], self.headers.get("X-K1ND-ARENA-CSRF", "")):
+            self.close_connection = True
             raise Forbidden("The temporary event-pass safety token is missing or invalid.")
         return session
 
@@ -356,6 +385,10 @@ class SPAHandler(SimpleHTTPRequestHandler):
             if clean == "/api/auth/logout": return self.handle_logout()
             if clean in {"/api/notifications/push/subscribe", "/api/notifications/push/unsubscribe"}:
                 return self.handle_push_settings(clean.endswith("/subscribe"))
+            if clean == "/api/messages":
+                self.close_connection = True
+                user = self.require_session()["user"]
+                return self.send_json(200, {"ok": True, **MESSAGES.act(user, self.read_json(limit=8192))})
             if clean == "/api/notifications/read":
                 self.close_connection = True
                 recipient = self.require_session(csrf=True)["user"]["id"]
@@ -432,19 +465,10 @@ class SPAHandler(SimpleHTTPRequestHandler):
                     raise Forbidden("Open Safety and support on this site.")
                 payload = self.read_json(limit=16 * 1024)
                 if clean.endswith("/submit"):
-                    requester = self.client_address[0]
-                    if TRUST_PROXY_HEADERS:
-                        edge = self.headers.get("CF-Connecting-IP", "").strip()
-                        forwarded = self.headers.get("X-Forwarded-For", "").rsplit(",", 1)[-1].strip()
-                        for candidate in (edge, forwarded):
-                            try:
-                                requester = str(ipaddress.ip_address(candidate))
-                                break
-                            except ValueError:
-                                continue
+                    requester = self.request_client_address()
                     session = self.current_session()
-                    reporter = session["user"]["id"] if session and hmac.compare_digest(
-                        str(session["csrfToken"]), str(self.headers.get("X-K1ND-CSRF", ""))) else None
+                    reporter = session["user"]["id"] if session and matches_request_token(
+                        session["csrfToken"], self.headers.get("X-K1ND-CSRF", "")) else None
                     result, created = SAFETY_INTAKE.submit(payload, requester, reporter)
                     return self.send_json(201 if created else 200, {"ok": True, "request": result})
                 if not isinstance(payload, dict):
@@ -550,7 +574,11 @@ class SPAHandler(SimpleHTTPRequestHandler):
             return self.send_json(403, {"ok": False, "error": str(error)})
         except ArenaRateLimited as error:
             return self.send_json(429, {"ok": False, "error": str(error), "retryAfter": error.retry_after}, {"Retry-After": str(error.retry_after)})
-        except SafetyIntakeLimited as error:
+        except MessageUnavailable as error:
+            return self.send_json(404, {"ok": False, "error": str(error)})
+        except MessageConflict as error:
+            return self.send_json(409, {"ok": False, "error": str(error)})
+        except (SafetyIntakeLimited, MessageRateLimited) as error:
             return self.send_json(429, {"ok": False, "error": str(error)})
         except DuplicateSafetyIntake as error:
             return self.send_json(409, {"ok": False, "error": str(error)})
@@ -1446,6 +1474,16 @@ class SPAHandler(SimpleHTTPRequestHandler):
                 session = self.push_personal_session(csrf=False)
                 return self.send_json(200, {"ok": True, **HOME_SCREEN_PUSH.status(session["user"]["id"],
                     self.cookie_value(PUSH_DEVICE_COOKIE))})
+            if clean == "/api/messages":
+                user = self.require_session(csrf=False)["user"]
+                selection = parse_qs(parsed.query, keep_blank_values=True)
+                if set(selection) - {"chat", "to", "before"} or any(len(values) != 1 for values in selection.values()):
+                    raise ValueError("Choose one conversation or profile.")
+                chat, handle, before = (selection.get(key, [None])[0] for key in ("chat", "to", "before"))
+                return self.send_json(200, {"ok": True, **MESSAGES.view(user, chat=chat, handle=handle, before=before)})
+            if clean == "/api/messages/unread":
+                user = self.require_session(csrf=False)["user"]
+                return self.send_json(200, {"ok": True, "unread": MESSAGES.unread(user)})
             if clean in {"/api/notifications", "/api/notifications/unread"}:
                 recipient = self.require_session(csrf=False)["user"]["id"]
                 if clean.endswith("/unread"):
@@ -1461,7 +1499,8 @@ class SPAHandler(SimpleHTTPRequestHandler):
                 viewer = user["id"] if user else None
                 with PLATFORM.lock:
                     feed, social = PLATFORM.feed(viewer), SOCIAL.snapshot(viewer)
-                return self.send_json(200, {"ok": True, "profiles": PLATFORM.list_profiles(), **feed,
+                    profiles = PLATFORM.list_profiles(viewer)
+                return self.send_json(200, {"ok": True, "profiles": profiles, **feed,
                     "participation": pilot_participation_config(), "social": social,
                     "staffPasswordRequired": staff_password_required(),
                     "ownerAccess": OWNER_ACCESS.status(session),
@@ -1500,6 +1539,9 @@ class SPAHandler(SimpleHTTPRequestHandler):
                 owner = OWNER_ACCESS.status(session)["unlocked"]
                 rows = PLATFORM.recent_profile_invitations(session["user"], include_contact=owner)
                 return self.send_json(200, {"ok": True, "invitations": rows, "canManagePrivate": owner})
+            if clean == "/api/profile/blocks":
+                user = self.require_session(csrf=False)["user"]
+                return self.send_json(200, {"ok": True, "accounts": SOCIAL.blocked_accounts(user["id"])})
             if clean == "/api/profile/private":
                 user = self.require_session(csrf=False)["user"]
                 if not user.get("personalProfile"):
@@ -1520,7 +1562,8 @@ class SPAHandler(SimpleHTTPRequestHandler):
                     reviewer = user.get("role") == "admin" or OWNER_ACCESS.status(session)["unlocked"]
                     jpeg = PLATFORM.pending_avatar(version, user["id"], reviewer=reviewer)
                 else:
-                    jpeg = PLATFORM.public_avatar(version)
+                    session = self.current_session()
+                    jpeg = PLATFORM.public_avatar(version, session["user"]["id"] if session else None)
                 if not jpeg:
                     return self.send_json(404, {"ok": False, "error": "Profile photo unavailable."})
                 return self.send_binary(200, jpeg, "image/jpeg")
@@ -1612,6 +1655,8 @@ class SPAHandler(SimpleHTTPRequestHandler):
             return self.send_json(401, {"ok": False, "error": str(error)})
         except (Forbidden, PermissionError) as error:
             return self.send_json(403, {"ok": False, "error": str(error)})
+        except MessageUnavailable as error:
+            return self.send_json(404, {"ok": False, "error": str(error)})
         except ValueError as error:
             return self.send_json(400, {"ok": False, "error": str(error)})
 

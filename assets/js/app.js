@@ -11,6 +11,7 @@ import { renderFeed } from "./pages/feed.js?v=4.24.1.brand1";
 import { renderCreate } from "./pages/create.js?v=4.24.1.journeys2";
 import { renderSubmissions } from "./pages/submissions.js";
 import { renderNotifications } from "./pages/notifications.js";
+import { renderMessages } from "./pages/messages.js";
 import { renderVerify } from "./pages/verify.js?v=4.24.1.journeys2";
 import { renderProfile } from "./pages/profile.js?v=4.24.1.journeys2";
 import { renderAthlete } from "./pages/athlete.js?v=4.24.1.brand1";
@@ -27,6 +28,7 @@ import { renderSafetyDrill } from "./pages/safetyDrill.js";
 import { renderAccountSecurity } from "./pages/accountSecurity.js";
 import { renderPublicProfile } from "./pages/publicProfile.js?v=4.24.1.journeys1";
 import { renderMutedProfiles } from "./pages/mutedProfiles.js";
+import { renderBlockedAccounts } from "./pages/blockedAccounts.js";
 import { renderDemoLab } from "./pages/demoLab.js?v=4.24.1.brand1";
 import { renderHateStressTest } from "./pages/hateStressTest.js?v=4.24.1.brand1";
 import { renderMediaLab } from "./pages/mediaLab.js?v=4.24.1.brand1";
@@ -42,6 +44,7 @@ import { escapeHtml } from "./lib/util.js";
 import { toast } from "./lib/ui.js";
 import { memberIcon } from "./lib/memberIcons.js";
 import { refreshNotificationBadge, startNotificationBadge } from "./lib/notificationBadge.js";
+import { refreshMessageBadge, startMessageBadge } from "./lib/messageBadge.js";
 import { refreshRemovedContent, startFeedRemovals } from "./lib/feedRemovals.js";
 import {
   isPublicExperience, isModeratorSession,
@@ -65,7 +68,7 @@ const WORKSPACE_NAV = [
 function navCurrent(path) {
   if (path === "/") return "/feed";
   if (path === "/match-room") return "/arena";
-  if (["/verify", "/appeals", "/submissions", "/muted-profiles", "/owner", "/recover-account", "/account-security"].includes(path) || path.startsWith("/user/")) return "/profile";
+  if (["/verify", "/appeals", "/submissions", "/muted-profiles", "/blocked-accounts", "/owner", "/recover-account", "/account-security"].includes(path) || path.startsWith("/user/")) return "/profile";
   return path;
 }
 
@@ -85,6 +88,12 @@ function notificationLink() {
   return `<a class="notification-bell" data-notifications-link data-link href="/notifications" aria-label="Notifications">
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 8a6 6 0 0 0-12 0v4c0 2-1 3-2 4h16c-1-1-2-2-2-4V8M10 20h4"/></svg>
     <span data-notifications-count aria-hidden="true" hidden></span>
+  </a>`;
+}
+
+function messagesLink() {
+  return `<a class="notification-bell" data-messages-link data-link href="/messages" aria-label="Messages">
+    ${memberIcon("comment")}<span data-messages-count aria-hidden="true" hidden></span>
   </a>`;
 }
 
@@ -123,7 +132,7 @@ function buildTopbar() {
         <div class="topbar-spacer"></div>
         <div class="roleswitch product-account">
           ${moderator ? '<a class="btn btn-quiet btn-sm workspace-enter" data-link href="/admin">Moderation workspace</a><a class="btn btn-quiet btn-sm workspace-exit" data-link href="/feed">Back to app</a>' : ""}
-          ${authenticated && user.personalProfile ? notificationLink() : ""}
+          ${authenticated && user.personalProfile ? messagesLink() + notificationLink() : ""}
           ${authenticated
             ? accountMenu(user, moderator)
             : '<a class="btn product-sign-in btn-sm" data-link href="/sign-in">Sign in</a>'}
@@ -143,6 +152,7 @@ function mountShell() {
 
   document.getElementById("exit-presenter")?.addEventListener("click", () => setPresenterLocked(false));
   void refreshNotificationBadge();
+  void refreshMessageBadge();
 }
 
 function closeSiteMenus(except = null) {
@@ -208,10 +218,12 @@ registerRoute("/create", renderCreate);
 registerRoute("/verify", renderVerify);
 registerRoute("/profile", renderProfile);
 registerRoute("/muted-profiles", renderMutedProfiles);
+registerRoute("/blocked-accounts", renderBlockedAccounts);
 registerRoute("/owner", (outlet) => renderOwnerControls(outlet, mountMemberReviewTools));
 registerRoute("/appeals", renderAppeals);
 registerRoute("/submissions", renderSubmissions);
 registerRoute("/notifications", renderNotifications);
+registerRoute("/messages", renderMessages);
 registerPatternRoute("/user/:id", renderPublicProfile);
 const presenterOnly = (handler) => (outlet, params) => {
   if (!isModeratorSession()) {
@@ -267,6 +279,9 @@ function updateNavActive(path) {
   const bell = document.querySelector("[data-notifications-link]");
   if (path === "/notifications") bell?.setAttribute("aria-current", "page");
   else bell?.removeAttribute("aria-current");
+  const messages = document.querySelector("[data-messages-link]");
+  if (path === "/messages") messages?.setAttribute("aria-current", "page");
+  else messages?.removeAttribute("aria-current");
 }
 onRouteChange(updateNavActive);
 
@@ -277,6 +292,7 @@ async function boot() {
   mountShell();
   startRouter(document.getElementById("outlet"));
   startNotificationBadge();
+  startMessageBadge();
   startFeedRemovals({
     getContent:getState,
     request:(path, signal) => serverRequest(path, {signal}),

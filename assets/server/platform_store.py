@@ -20,6 +20,7 @@ from pilot_participation import validate_personal_participation
 from post_attachment import validate_image_bytes, validate_post_attachment
 from profile_avatar import (AvatarReviewChanged, DEFAULT_AVATAR_URL, MAX_AVATAR_STORED_BYTES,
                             avatar_url, pending_avatar_url)
+from profile_blocks import initialize_profile_blocks
 from public_emoji import validate_public_emoji
 from sample_seed import apply_sample_seed
 
@@ -39,6 +40,10 @@ DEMO_PINS = {
     for user_id, default_pin in DEFAULT_DEMO_PINS.items()
 }
 SESSION_HOURS = 8
+LOGIN_FAILURE_WINDOW = timedelta(minutes=10)
+LOGIN_FAILURES_PER_PAIR = 8
+LOGIN_FAILURES_PER_ACCOUNT = 24
+LOGIN_FAILURES_PER_SOURCE = 48
 
 # Keep the recorded demo comment and receipt. The public view hides the
 # specific verified row while all four fields still match.
@@ -180,6 +185,8 @@ class PlatformStore:
                     remote_address TEXT NOT NULL, created_at TEXT NOT NULL
                 );
                 CREATE INDEX IF NOT EXISTS idx_auth_failures ON auth_failures(user_id, remote_address, created_at DESC);
+                CREATE INDEX IF NOT EXISTS idx_auth_failures_account_time ON auth_failures(user_id, created_at DESC);
+                CREATE INDEX IF NOT EXISTS idx_auth_failures_address_time ON auth_failures(remote_address, created_at DESC);
                 CREATE TABLE IF NOT EXISTS profile_invitations (
                     token_hash TEXT PRIMARY KEY, expires_at TEXT NOT NULL, used_at TEXT,
                     public_id TEXT, account_type TEXT NOT NULL DEFAULT 'member', created_at TEXT, created_by TEXT,
@@ -240,6 +247,7 @@ class PlatformStore:
                 );
                 CREATE INDEX IF NOT EXISTS idx_cases_queue ON moderation_cases(status, priority, created_at DESC);
             """)
+            initialize_profile_blocks(db)
             init_notifications(db)
             invite_columns = {row["name"] for row in db.execute("PRAGMA table_info(profile_invitations)")}
             for name, definition in (("public_id", "TEXT"), ("account_type", "TEXT NOT NULL DEFAULT 'member'"),
@@ -309,9 +317,13 @@ class PlatformStore:
                 comment["content"], comment.get("moderationStatus", "clean"), None, comment["createdAt"],
             ))
 
-    def list_profiles(self):
+    def list_profiles(self, viewer=None):
         with self.lock, self.connect() as db:
-            return [_public_profile(row) for row in db.execute("SELECT * FROM platform_users WHERE active=1 ORDER BY rowid")]
+            return [_public_profile(row) for row in db.execute("""
+                SELECT u.* FROM platform_users u WHERE u.active=1 AND NOT EXISTS (
+                    SELECT 1 FROM profile_block_pairs b WHERE b.viewer=? AND b.target=u.user_id
+                ) ORDER BY u.rowid
+            """, (viewer,))]
 
     def get_user(self, user_id):
         if not user_id:
@@ -546,10 +558,12 @@ class PlatformStore:
 
             return {"user": profile, "avatarReview": self._queue_personal_avatar(db, user_id, jpeg)}
 
-    def public_avatar(self, version):
+    def public_avatar(self, version, viewer=None):
         with self.lock, self.connect() as db:
             row = db.execute("""SELECT a.jpeg FROM profile_avatars a JOIN platform_users u ON u.user_id=a.user_id
-                WHERE a.version=? AND u.active=1""", (version,)).fetchone()
+                WHERE a.version=? AND u.active=1 AND NOT EXISTS (
+                    SELECT 1 FROM profile_block_pairs b WHERE b.viewer=? AND b.target=a.user_id
+                )""", (version, viewer)).fetchone()
             return row["jpeg"] if row else None
 
     @staticmethod
@@ -633,21 +647,31 @@ class PlatformStore:
 
     def authenticate(self, user_id, pin, remote_address="local", *, second_factor=None):
         user_id = str(user_id or "")[:80]
+        failure_key = user_id if re.fullmatch(r"[a-z0-9_]{1,80}", user_id) else "_invalid_login"
         remote_address = str(remote_address or "local")[:120]
-        threshold = (datetime.now(timezone.utc) - timedelta(minutes=10)).isoformat()
+        threshold = (datetime.now(timezone.utc) - LOGIN_FAILURE_WINDOW).isoformat()
         with self.lock, self.connect() as db:
             # Keep verifier reads and session creation in one write transaction
             # with password rotation, including other store/process instances.
             db.execute("BEGIN IMMEDIATE")
-            failures = db.execute("""SELECT COUNT(*) FROM auth_failures
-                WHERE user_id=? AND remote_address=? AND created_at>=?""", (user_id, remote_address, threshold)).fetchone()[0]
-            if failures >= 8:
+            pair_count = db.execute("""SELECT COUNT(*) FROM auth_failures
+                WHERE user_id=? AND remote_address=? AND created_at>=?""",
+                (failure_key, remote_address, threshold)).fetchone()[0]
+            account_count = db.execute("""SELECT COUNT(*) FROM auth_failures WHERE user_id=? AND created_at>=?""",
+                                       (failure_key, threshold)).fetchone()[0]
+            # The same table also records recovery and second-factor events.
+            # Only password failures count towards this source's sign-in limit.
+            source_count = db.execute("""SELECT COUNT(*) FROM auth_failures
+                WHERE remote_address=? AND created_at>=? AND user_id NOT GLOB '*[^a-z0-9_]*'""",
+                                      (remote_address, threshold)).fetchone()[0]
+            if (pair_count >= LOGIN_FAILURES_PER_PAIR or account_count >= LOGIN_FAILURES_PER_ACCOUNT
+                    or source_count >= LOGIN_FAILURES_PER_SOURCE):
                 raise PermissionError("Too many unsuccessful sign-in attempts. Try again in ten minutes.")
             row = db.execute("SELECT * FROM platform_users WHERE user_id=? AND active=1", (user_id,)).fetchone()
             pin_matches = bool(row and row["pin_hash"] and hmac.compare_digest(row["pin_hash"], _hash_pin(str(pin or ""), row["pin_salt"])))
             valid = bool(row) and (moderator_credential_matches(pin, pin_matches) if user_id == "u_admin" else pin_matches)
             if not valid:
-                db.execute("INSERT INTO auth_failures (user_id,remote_address,created_at) VALUES (?,?,?)", (user_id, remote_address, now_iso()))
+                db.execute("INSERT INTO auth_failures (user_id,remote_address,created_at) VALUES (?,?,?)", (failure_key, remote_address, now_iso()))
                 db.commit()
                 raise PermissionError("The account or password was not recognised.")
             phone_verified = bool(second_factor and second_factor(db, user_id))
@@ -719,8 +743,10 @@ class PlatformStore:
             posts = [self._post_payload(row) for row in db.execute("""SELECT * FROM platform_posts post
                 WHERE moderation_status <> 'removed' AND NOT EXISTS (
                     SELECT 1 FROM profile_mutes m WHERE m.actor=? AND m.target=post.author_id
+                ) AND NOT EXISTS (
+                    SELECT 1 FROM profile_block_pairs b WHERE b.viewer=? AND b.target=post.author_id
                 )
-                ORDER BY created_at DESC, content_id DESC""", (viewer,))]
+                ORDER BY created_at DESC, content_id DESC""", (viewer, viewer))]
             comments = []
             # The feed renders replies within their parent thread. Omit hidden
             # threads in the same payload used by public profile replies.
@@ -732,6 +758,8 @@ class PlatformStore:
                         OR (content_id = ? AND author_id = ? AND post_id = ? AND content = ?)
                         OR EXISTS (SELECT 1 FROM profile_mutes m
                             WHERE m.actor=? AND m.target=platform_comments.author_id)
+                        OR EXISTS (SELECT 1 FROM profile_block_pairs b
+                            WHERE b.viewer=? AND b.target=platform_comments.author_id)
                     UNION
                     SELECT child.content_id, child.post_id FROM platform_comments child
                     JOIN hidden_comments parent
@@ -741,11 +769,12 @@ class PlatformStore:
                 JOIN platform_posts post ON post.content_id = comment.post_id
                 WHERE post.moderation_status <> 'removed'
                     AND NOT EXISTS (SELECT 1 FROM profile_mutes m WHERE m.actor=? AND m.target=post.author_id)
+                    AND NOT EXISTS (SELECT 1 FROM profile_block_pairs b WHERE b.viewer=? AND b.target=post.author_id)
                     AND NOT EXISTS (
                         SELECT 1 FROM hidden_comments hidden WHERE hidden.content_id = comment.content_id
                     )
                 ORDER BY comment.created_at
-            """, (*DEMO_HIDDEN_COMMENT, *APPEARANCE_HIDDEN_COMMENT, viewer, viewer)):
+            """, (*DEMO_HIDDEN_COMMENT, *APPEARANCE_HIDDEN_COMMENT, viewer, viewer, viewer, viewer)):
                 comments.append({
                     "id": row["content_id"], "publicationId": row["publication_id"], "postId": row["post_id"],
                     "parentId": row["parent_id"], "authorId": row["author_id"], "content": row["content"],
@@ -766,7 +795,8 @@ class PlatformStore:
             params = []
             if viewer:
                 where.append("NOT EXISTS (SELECT 1 FROM profile_mutes m WHERE m.actor=? AND m.target=p.author_id)")
-                params.append(viewer)
+                where.append("NOT EXISTS (SELECT 1 FROM profile_block_pairs b WHERE b.viewer=? AND b.target=p.author_id)")
+                params.extend((viewer, viewer))
             if anchor:
                 where.append("(p.created_at,p.content_id) > (?,?)")
                 params.extend(anchor)
@@ -782,11 +812,11 @@ class PlatformStore:
 
     @staticmethod
     def _conversation_post(db, post_id):
-        return db.execute("SELECT content_id,sport,moderation_status FROM platform_posts WHERE content_id=?", (post_id,)).fetchone()
+        return db.execute("SELECT content_id,sport,moderation_status,author_id FROM platform_posts WHERE content_id=?", (post_id,)).fetchone()
 
     @staticmethod
     def _conversation_comment(db, comment_id):
-        return db.execute("""SELECT content_id,post_id,parent_id,moderation_status FROM platform_comments
+        return db.execute("""SELECT content_id,post_id,parent_id,moderation_status,author_id FROM platform_comments
             WHERE content_id=? AND NOT (content_id=? AND author_id=? AND post_id=? AND content=?)
             AND NOT (content_id=? AND author_id=? AND post_id=? AND content=?)""",
             (comment_id, *DEMO_HIDDEN_COMMENT, *APPEARANCE_HIDDEN_COMMENT)).fetchone()
@@ -797,14 +827,33 @@ class PlatformStore:
         if not scope or tuple(scope) != (post_id, parent_id):
             raise PermissionError("Check this comment again in the conversation where you want to post it.")
 
-    def validate_member_participation(self, user, content_type, metadata=None, receipt_id=None, *, db=None):
-        if user.get("personalProfile") is not True:
+    def _validate_block_for_comment(self, db, actor, post_id, parent_id):
+        blocked = {row[0] for row in db.execute("SELECT target FROM profile_block_pairs WHERE viewer=?", (actor,))}
+        if not blocked:
             return
+        post = self._conversation_post(db, post_id)
+        if post and post["author_id"] in blocked:
+            raise PermissionError("This conversation is no longer available.")
+        seen = set()
+        while isinstance(parent_id, str) and parent_id and parent_id not in seen:
+            seen.add(parent_id)
+            parent = self._conversation_comment(db, parent_id)
+            if not parent or parent["post_id"] != post_id:
+                break
+            if parent["author_id"] in blocked:
+                raise PermissionError("This conversation is no longer available.")
+            parent_id = parent["parent_id"]
+
+    def validate_member_participation(self, user, content_type, metadata=None, receipt_id=None, *, db=None):
         if db is None:
             with self.lock, self.connect() as connection:
                 return self.validate_member_participation(user, content_type, metadata, receipt_id, db=connection)
         metadata = metadata if isinstance(metadata, dict) else {}
         post_id, parent_id = metadata.get("postId"), metadata.get("parentId") or None
+        if content_type == "comment" and isinstance(post_id, str):
+            self._validate_block_for_comment(db, user.get("id"), post_id, parent_id)
+        if user.get("personalProfile") is not True:
+            return
         validate_personal_participation(user, content_type, post_id, parent_id,
                                         lambda item: self._conversation_post(db, item),
                                         lambda item: self._conversation_comment(db, item))
@@ -848,6 +897,7 @@ class PlatformStore:
             raise PermissionError("Only verified participants can comment.")
         post_id = str(metadata.get("postId") or "")
         parent_id = str(metadata.get("parentId") or "") or None
+        self._validate_block_for_comment(db, user.get("id"), post_id, parent_id)
         if not db.execute("SELECT 1 FROM platform_posts WHERE content_id=? AND moderation_status<>'removed'", (post_id,)).fetchone():
             raise ValueError("The post being replied to is no longer available.")
         if parent_id and not db.execute("SELECT 1 FROM platform_comments WHERE content_id=? AND post_id=?", (parent_id, post_id)).fetchone():

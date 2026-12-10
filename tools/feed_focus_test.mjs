@@ -37,7 +37,7 @@ stub("../store.js?v=4.24.1.brand1", {
   getConversationEnvelope:() => ({ conversationHistory:[] }),
   appendServerFeedPosts:() => [],
   hydrateServerPlatform:payload => { Object.assign(state, payload); remount(); },
-  currentMuteRevision:() => 0, isProfileMuted:id => muted.has(id),
+  currentMuteRevision:() => 0, isProfileMuted:id => muted.has(id), isProfileBlocked:() => false, isProfileHidden:id => muted.has(id),
 });
 stub("../serverPlatform.js?v=4.24.1.brand1", {
   getServerSession:() => ({authenticated:signedIn, user}),
@@ -54,7 +54,7 @@ stub("../lib/ui.js", { heartIcon:() => "", commentIcon:() => "", flagIcon:() => 
 stub("../lib/moderationFlow.js?v=4.24.1.brand1", { submitWithModeration:async () => {} });
 stub("../lib/liveGuard.js?v=4.24.1.brand1", { attachLiveSafetyGuard:(input, options) => { input.safeInput = options.onSafeInput; }, getLiveGuardIncident:() => null });
 stub("../lib/modal.js", { openModal:() => {} });
-stub("../lib/postActions.js", {postActionStatusHtml:"", postActionsButton:() => "", openPostActions:(_control, _options, action) => action.onClick()});
+stub("../lib/postActions.js", {postActionStatusHtml:"", postActionsButton:() => "", openPostActions:(_control, _options, actions) => actions[0].onClick()});
 stub("../lib/trustTrail.js?v=4.24.1.brand1", { openTrustTrail:() => {} });
 stub("../lib/router.js", { render:() => renderFeed(outlet), navigate:path => {
   const url = new URL(path, "https://fictional.invalid");

@@ -73,7 +73,7 @@ h1, h2, h3, h4 { font-weight: 600; }
 }
 .notification-bell:hover, .notification-bell[aria-current="page"] { color: var(--brand-accent); background: #20231d; }
 .notification-bell svg { width: 22px; height: 22px; }
-.notification-bell [data-notifications-count]:not([hidden]) {
+.notification-bell :is([data-notifications-count], [data-messages-count]):not([hidden]) {
   position: absolute;
   inset: 1px 0 auto auto;
   padding: 1px 4px;
