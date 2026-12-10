@@ -5,8 +5,25 @@ let current = null;
 
 function badgeState() {
   const session = getServerSession();
-  if (current?.session !== session) current = {session, unread:0, requestedAt:0, revision:0, pending:false};
+  if (current?.session !== session) {
+    const priorUser = current?.session.user?.id;
+    if (!session.authenticated || (priorUser && priorUser !== session.user?.id)) {
+      paintAppBadge(0);
+      try { globalThis.navigator?.serviceWorker?.controller?.postMessage({type:"clear-account-notifications"}); }
+      catch { /* The service worker may have shut down between checks. */ }
+    }
+    current = {session, unread:0, requestedAt:0, revision:0, pending:false};
+  }
   return current;
+}
+
+async function paintAppBadge(unread) {
+  try {
+    if (unread) await globalThis.navigator?.setAppBadge?.(Math.min(unread, 99));
+    else await globalThis.navigator?.clearAppBadge?.();
+  } catch {
+    // Browser and OS badge support do not affect notifications inside the app.
+  }
 }
 
 function paintBadge(state) {
@@ -25,6 +42,7 @@ export function applyNotificationCount(session, unread) {
   state.unread = unread;
   state.revision += 1;
   paintBadge(state);
+  if (session.authenticated) void paintAppBadge(unread);
 }
 
 export async function refreshNotificationBadge() {

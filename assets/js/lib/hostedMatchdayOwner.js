@@ -43,9 +43,18 @@ export function mountHostedMatchdayOwner(panel, allowed) {
     </form>${event ? `<section class="hosted-matchday-sharing" aria-label="Share the hosted match">
       <h3>Share the match</h3><p>${escapeHtml(matchdayStartTime(event))}</p>
       <label class="field"><span>Public event link</span><input readonly data-host-share-url value="${escapeHtml(url)}"></label>
-      <div class="button-row"><button class="btn btn-ghost" type="button" data-host-copy="url">Copy link</button><a class="text-link" data-link href="${escapeHtml(link)}">Open match page</a></div>
-      <label class="field"><span>Private room code</span><input readonly data-host-share-code value="${escapeHtml(event.roomCode)}"></label>
-      <button class="btn btn-ghost" type="button" data-host-copy="code">Copy room code</button>
+      <div class="button-row"><button class="btn btn-ghost" type="button" data-host-copy="url">Copy event link</button><a class="text-link" data-link href="${escapeHtml(link)}">Open match page</a></div>
+      <details class="hosted-matchday-qr" data-host-qr>
+        <summary>Show event QR code</summary>
+        <p>Scanning this opens the public match page.</p>
+        <img width="180" height="180" alt="QR code for the public match page" hidden>
+        <p data-host-qr-status role="status"></p>
+      </details>
+      <div class="hosted-matchday-pass">
+        <label class="field"><span>Private room code</span><input readonly data-host-share-code value="${escapeHtml(event.roomCode)}"></label>
+        <p>Send this code separately to the people you’re inviting.</p>
+        <button class="btn btn-ghost" type="button" data-host-copy="code">Copy room code</button>
+      </div>
     </section>` : ""}`;
     const form = content.querySelector("form");
     form.addEventListener("submit", async submit => {
@@ -83,6 +92,21 @@ export function mountHostedMatchdayOwner(panel, allowed) {
         status.textContent = "The text is selected. Copy it to share.";
       }
     }));
+    const qr = content.querySelector("[data-host-qr]");
+    if (qr) {
+      const image = qr.querySelector("img");
+      const qrStatus = qr.querySelector("[data-host-qr-status]");
+      image.addEventListener("load", () => {
+        image.hidden = false;
+        qrStatus.textContent = "";
+      });
+      image.addEventListener("error", () => { qrStatus.textContent = "The QR code couldn’t load. Copy the public event link above."; });
+      qr.addEventListener("toggle", () => {
+        if (!qr.open || image.hasAttribute("src")) return;
+        qrStatus.textContent = "Loading QR code…";
+        image.src = `/api/audience-arena/qr.png?${new URLSearchParams({ url })}`;
+      });
+    }
   }
 
   async function load() {

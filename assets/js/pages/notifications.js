@@ -1,6 +1,7 @@
 import { getServerSession, serverRequest } from "../serverPlatform.js?v=4.24.1.brand1";
 import { conversationHref } from "../lib/conversation.js";
 import { applyNotificationCount } from "../lib/notificationBadge.js";
+import { deviceNotificationsHtml, mountDeviceNotifications } from "../lib/deviceNotifications.js";
 import { escapeHtml, timeAgo } from "../lib/util.js";
 import { closeNotifications } from "../lib/router.js";
 import { privateCaseHref } from "../lib/privateCase.js";
@@ -78,10 +79,12 @@ export function renderNotifications(outlet) {
       <ul class="notification-list" data-notifications-list aria-label="Recent notifications"></ul>
     </div>
     <button class="btn btn-ghost" type="button" data-notifications-more hidden>Load older notifications</button>
+    ${auth.user?.personalProfile ? deviceNotificationsHtml() : ""}
   </section>`;
 
   const section = outlet.querySelector(".notifications-page");
   attachClose(section);
+  if (auth.user?.personalProfile) mountDeviceNotifications(section, auth);
   const list = section.querySelector("[data-notifications-list]");
   const results = section.querySelector("[data-notifications-results]");
   const empty = section.querySelector("[data-notifications-empty]");

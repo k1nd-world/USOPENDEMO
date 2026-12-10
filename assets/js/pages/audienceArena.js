@@ -18,6 +18,9 @@ import { current } from "../lib/router.js";
 
 const TENNIS_SCORES_URL = "https://sportmicro.com/embed/livescore?sport=tennis";
 const MATCHDAY_REACTION_ID = /^arena_msg_[0-9a-f]{32}$/;
+const FAN_POLL_MS = 1250;
+const FAN_STREAM_CHECK_MS = 10000;
+const FAN_STREAM_RETRY_MS = 15000;
 
 let fanArena = null;
 let fanDecision = null;
@@ -26,7 +29,8 @@ let fanDraft = "";
 let fanSource = null;
 let fanPoll = null;
 let unsubscribeFanVisibility = null;
-let fanConnection = "connecting";
+let fanStreamReady = false;
+let fanStreamRetryAt = 0;
 let fanVisit = 0;
 let fanPassEnded = false;
 let fanJoinDetails = { displayName:"", roomCode:"" };
@@ -44,6 +48,8 @@ let controlConnection = "connecting";
 function stopFanLive() {
   if (fanSource) fanSource.close();
   fanSource = null;
+  fanStreamReady = false;
+  fanStreamRetryAt = 0;
   clearTimeout(fanPoll);
   unsubscribeFanVisibility?.();
   unsubscribeFanVisibility = null;
@@ -166,8 +172,11 @@ function attachLiveTennisScores(outlet) {
 
 function hostedMatchInformation(event) {
   const start = matchdayStartTime(event);
-  return `<div class="matchday-hosted-information"><p>${escapeHtml(event.score.player)} · ${escapeHtml(event.score.opponent)}</p>
-    <p>${escapeHtml(event.court)}${start ? ` · <time datetime="${escapeHtml(event.startsAt)}">${escapeHtml(start)}</time>` : ""}</p></div>`;
+  return `<div class="matchday-hosted-information">
+    <p class="matchday-matchup"><strong>${escapeHtml(event.score.player)}</strong> <span>vs</span> <strong>${escapeHtml(event.score.opponent)}</strong></p>
+    <p>${escapeHtml(event.court)}</p>
+    ${start ? `<p class="matchday-start-time"><span>Start time</span> <time datetime="${escapeHtml(event.startsAt)}">${escapeHtml(start)}</time></p>` : ""}
+  </div>`;
 }
 
 function paintJoin(outlet, match, rejoining=false) {
@@ -177,6 +186,7 @@ function paintJoin(outlet, match, rejoining=false) {
   const finished = hosted && match.status === "finished";
   useFanRoom(match);
   const code = fanJoinDetails.roomCode || (hosted ? "" : params.get("room")) || "";
+  const joinLabel = rejoining ? "Rejoin Matchday" : hosted ? "Join match" : "Join Matchday";
   outlet.innerHTML = `
     <div class="arena-wrap arena-join-wrap">
       <section class="arena-join-hero product-matchday" aria-labelledby="matchday-entry-title">
@@ -187,17 +197,19 @@ function paintJoin(outlet, match, rejoining=false) {
             : '<p>Use a sample room code from your host to try the match conversation.</p>'}
           <button class="text-link matchday-scores-jump" type="button" data-matchday-scores-jump aria-controls="matchday-live-scores">See live tour scores</button>
         </div>
-        ${hosted ? `<p class="card card-pad" data-matchday-room-closed${finished ? "" : " hidden"}>The match room is closed to new attendees.<br><a class="text-link" data-link href="/feed">Browse the community feed</a></p>` : ""}
+        ${hosted ? `<div class="card card-pad matchday-closeout" data-matchday-room-closed${finished ? "" : " hidden"}>
+          <p>This room is closed to new attendees.</p><a class="btn btn-teal" data-link href="/feed">Back to the feed</a>
+        </div>` : ""}
         <form class="arena-join-card" data-arena-join${finished ? " hidden" : ""}>
-          ${rejoining ? '<p class="matchday-entry-notice" role="status">Your match pass has ended. Your unsent draft is kept while you rejoin.</p>' : ""}
+          ${rejoining ? `<p class="matchday-entry-notice" role="status">Your match pass has expired. Enter the current room code from your host.${fanDraft ? " Your unsent reaction is still here." : ""}</p>` : ""}
           ${fanRequestedReaction ? '<p class="matchday-entry-notice">Join the reaction’s match room to open it.</p>' : ""}
           <div class="matchday-entry-field"><label>Room code<input name="roomCode" value="${escapeHtml(code)}" maxlength="12" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="Room code" aria-describedby="matchday-room-code-help matchday-join-error" required></label>
             <p class="matchday-field-help" id="matchday-room-code-help">Get the room code from your event host. It’s separate from a profile invitation.</p></div>
           <div class="matchday-entry-field"><label>Display name<input name="displayName" value="${escapeHtml(fanJoinDetails.displayName)}" minlength="2" maxlength="30" autocomplete="nickname" placeholder="Your name for this match" aria-describedby="matchday-name-help matchday-join-error" required></label>
             <p class="matchday-field-help" id="matchday-name-help">Shown with your reactions for this match.</p></div>
           <div class="action-error" id="matchday-join-error" role="alert" aria-atomic="true" data-arena-join-error hidden><p data-join-error-copy></p><button class="btn btn-ghost btn-sm" type="button" data-join-retry aria-label="Retry joining Matchday">Retry</button></div>
-          <button class="btn btn-teal" type="submit">${rejoining ? "Rejoin Matchday" : "Join Matchday"}</button>
-          <p class="matchday-pass-guidance"><a class="text-link" data-link href="/feed">Browse the community feed</a></p>
+          <button class="btn btn-teal" type="submit">${joinLabel}</button>
+          ${hosted ? "" : '<p class="matchday-pass-guidance"><a class="text-link" data-link href="/feed">Browse the community feed</a></p>'}
         </form>
       </section>
       ${liveTennisScores()}
@@ -241,6 +253,7 @@ function paintJoin(outlet, match, rejoining=false) {
         : badName ? "Use 2–30 letters, numbers, spaces, hyphens or apostrophes for your display name."
         : /has finished/i.test(error.message || "") ? "The match has finished. The room is closed to new attendees."
         : /paused/i.test(error.message || "") ? "Joining is paused for this room. Try again when the host reopens it."
+        : error.status === 429 ? `${error.message || "Please wait before trying again."}${error.retryAfter ? ` Try again in ${error.retryAfter} seconds.` : ""}`
         : "We couldn’t join Matchday. Your details are still here. Check your connection and retry.";
       joinError.querySelector("[data-join-error-copy]").textContent = copy; joinError.hidden = false;
       if (badCode || badName) {
@@ -250,7 +263,7 @@ function paintJoin(outlet, match, rejoining=false) {
         field.focus();
       }
       outlet.querySelector("[data-join-retry]").hidden = badCode || badName;
-      button.disabled = false; button.textContent = rejoining ? "Rejoin Matchday" : "Join Matchday";
+      button.disabled = false; button.textContent = joinLabel;
     }
   });
   if (hosted) scheduleHostedPreview(outlet, match.slug, visit);
@@ -279,6 +292,7 @@ function paintFan(outlet, joined=false) {
   fanPassEnded = false;
   const session = getArenaSessionState();
   const event = fanArena.event, hosted = event.hosted;
+  const finished = isFinishedMatch(event);
   useFanRoom(event);
   fanJoinDetails = { displayName:session.displayName || fanJoinDetails.displayName, roomCode:session.roomCode || fanJoinDetails.roomCode };
   outlet.innerHTML = `
@@ -291,17 +305,19 @@ function paintFan(outlet, joined=false) {
         ${hosted ? `<div class="arena-score-card matchday-score-card" data-fan-match-info>${hostedMatchInformation(event)}</div>` : scoreCard(event, "data-fan-score")}
       </section>
       <section class="arena-stream"><div class="matchday-conversation-head"><h2 id="matchday-conversation-title" tabindex="-1">Match conversation</h2>
-        <button class="btn btn-ghost matchday-phone-jump" type="button" data-jump-to-reaction aria-controls="matchday-reaction-input">Jump to reaction</button></div>
+        <button class="btn btn-ghost matchday-phone-jump" type="button" data-jump-to-reaction aria-controls="matchday-reaction-input"${finished ? " hidden" : ""}>Jump to reaction</button></div>
+        ${hosted ? `<div class="matchday-closeout" data-fan-closeout${finished ? "" : " hidden"}><p>You can still read this match conversation.</p><a class="text-link" data-link href="/feed">Back to the feed</a></div>` : ""}
         <a class="matchday-safety-link" data-link href="/safety?from=matchday">Report a Matchday concern</a>
         <div class="matchday-safety-notices" data-arena-safety-notices role="status" aria-live="polite">${fanSafetyNotices()}</div>
         <div data-focused-reaction-status role="status">${focusedReactionStatus()}</div>
+        <div class="matchday-connection-status" data-fan-connection role="status"></div>
         ${fanActionErrorHtml("sync")}<div class="arena-stream-list" data-fan-stream role="region" aria-labelledby="matchday-conversation-title" tabindex="0">${fanStreamHtml()}</div></section>
       <section class="arena-fan-grid product-arena-conversation" aria-labelledby="matchday-reaction-title">
         <div class="arena-compose-card">
           <h2 class="matchday-reaction-heading" id="matchday-reaction-title">Your reaction</h2>
           <div class="arena-person-row"><span>${escapeHtml(initials(session.displayName))}</span><div><b>${escapeHtml(session.displayName)}</b><small>${escapeHtml(session.badge)} · temporary</small></div><button type="button" data-arena-leave aria-describedby="matchday-leave-error">Leave</button></div>
           ${fanActionErrorHtml("leave")}
-          <form data-arena-message><textarea id="matchday-reaction-input" name="message" aria-label="Write a match reaction" aria-describedby="matchday-send-error" rows="2" maxlength="700" placeholder="React to the match…"${hosted && event.status === "finished" ? " readonly" : ""} required>${escapeHtml(fanDraft)}</textarea>
+          <form data-arena-message><textarea id="matchday-reaction-input" name="message" aria-label="Write a match reaction" aria-describedby="matchday-send-error" rows="2" maxlength="700" placeholder="React to the match…"${finished ? " readonly" : ""} required>${escapeHtml(fanDraft)}</textarea>
             <div class="arena-submit-row"><span data-fan-room-status>${fanRoomStatusHtml()}</span><button class="btn btn-teal" type="submit"${fanCanSend() ? "" : " disabled"}>Send reaction</button></div>
             ${fanActionErrorHtml("send")}
           </form>
@@ -323,11 +339,14 @@ function paintFan(outlet, joined=false) {
 }
 
 function fanIntroduction(event) {
+  if (isFinishedMatch(event)) return "The match has finished. The conversation is read only.";
   return event.hosted ? "Share your take on the match. Reactions are checked before they appear in the room."
     : `Share your take on the match. Messages are checked before they reach ${event.score.player}.`;
 }
 
-function fanCanSend() { return !fanArena.event.hosted || fanArena.event.status === "live"; }
+function isFinishedMatch(event) { return event.hosted && event.status === "finished"; }
+
+function fanCanSend() { return !fanPassEnded && (!fanArena.event.hosted || fanArena.event.status === "live"); }
 
 function fanActionErrorHtml(action) {
   const label = { send:"Retry sending reaction", rewrite:"Retry sending suggested version", sync:"Retry match connection", leave:"Retry leaving Matchday" }[action];
@@ -351,12 +370,12 @@ function showFanError(outlet, action, error) {
   const unsupported = error.code === "unsupported_emoji";
   const expired = expiredFanPass(error);
   const copy = unsupported ? UNSUPPORTED_EMOJI_MESSAGE
-    : expired ? "Your match pass has expired. Rejoin Matchday to continue. Your draft is still here."
+    : expired ? `Your match pass has expired. Rejoin Matchday to continue.${fanDraft ? " Your draft is still here." : ""}`
     : /has finished|reactions open when/i.test(error.message || "") ? error.message
     : /paused/i.test(error.message || "") ? "This room is paused. Your draft is still here. Try again when it reopens."
     : error.status === 429 ? `${error.message || "Please wait before trying again."}${error.retryAfter ? ` Try again in ${error.retryAfter} seconds.` : ""} Your draft is still here.`
     : ({
-      sync:"The match connection is unavailable. Your draft is still here. Retry to reconnect.",
+      sync:"The match connection is unavailable. We’ll keep trying. Your draft stays in this tab.",
       leave:"We couldn’t confirm that you left the room. Retry to leave.",
       rewrite:"We couldn’t confirm this version. Your original draft is still here. Check the conversation before retrying.",
       send:"We couldn’t confirm your reaction. Your draft is still here. Check the conversation before retrying.",
@@ -368,12 +387,19 @@ function showFanError(outlet, action, error) {
   region.querySelector("[data-fan-rejoin]").hidden = !expired;
   region.hidden = false;
   if (unsupported && action === "send") outlet.querySelector('[name="message"]')?.setAttribute("aria-invalid", "true");
-  if (expired) { fanPassEnded = true; stopFanLive(); }
+  if (expired) {
+    fanPassEnded = true;
+    stopFanLive();
+    showFanConnection(outlet, "");
+    outlet.querySelector('[data-arena-message] button[type="submit"]').disabled = true;
+  }
 }
 function rejoinFan(outlet) {
-  fanDraft = outlet.querySelector('[name="message"]')?.value || fanDraft;
+  fanDraft = outlet.querySelector('[name="message"]')?.value ?? fanDraft;
   fanVisit++; stopFanLive();
   paintJoin(outlet, fanArena.event, true);
+  (outlet.querySelector('[data-arena-join]:not([hidden]) [name="roomCode"]')
+    || outlet.querySelector('[data-matchday-room-closed] a'))?.focus();
 }
 
 function fanStreamHtml() {
@@ -450,8 +476,13 @@ function updateFanLive(outlet) {
     if (status && status.textContent !== phase) status.textContent = phase;
     replaceHtmlIfChanged(outlet.querySelector("[data-fan-match-info]"), hostedMatchInformation(tournament));
     const form = outlet.querySelector("[data-arena-message]");
+    const finished = isFinishedMatch(tournament);
     form.querySelector('button[type="submit"]').disabled = !fanCanSend() || form.getAttribute("aria-busy") === "true";
-    form.querySelector('[name="message"]').readOnly = tournament.status === "finished";
+    form.querySelector('[name="message"]').readOnly = finished;
+    const jump = outlet.querySelector("[data-jump-to-reaction]");
+    if (finished && focused === jump) outlet.querySelector("#matchday-conversation-title").focus({ preventScroll:true });
+    jump.hidden = finished;
+    outlet.querySelector("[data-fan-closeout]").hidden = !finished;
   } else {
     replaceHtmlIfChanged(outlet.querySelector("[data-fan-score]"), fanScoreCardContents(tournament));
   }
@@ -465,7 +496,7 @@ function updateFanLive(outlet) {
   if (afterReading && readingTop != null && stream.scrollHeight > stream.clientHeight + 1) {
     stream.scrollTop += afterReading.getBoundingClientRect().top - readingTop;
   }
-  let afterAnchor = focusedInView ? focused : afterReading;
+  let afterAnchor = focusedInView && !focused.hidden ? focused : afterReading;
   if (focusedReactionRow && !focused.isConnected) {
     const replacement = findReactionRow(stream, focusedReactionRow.dataset.arenaMessageId);
     afterAnchor = (focusedReport ? replacement?.querySelector("[data-reaction-report]") : replacement) || stream;
@@ -540,7 +571,8 @@ function attachFan(outlet) {
       try {
         const result = await getAudienceArenaSummary("fan", "", fanRequestedReaction);
         if (!active() || fanPassEnded) return;
-        acceptFanRevision(outlet, result.arena, visit); clearFanError(outlet, "sync");
+        acceptFanRevision(outlet, result.arena, visit);
+        confirmFanConnection(outlet);
         connectFan(outlet);
       } catch (error) { if (active()) showFanError(outlet, "sync", error); }
       finally { if (active()) retry.disabled = false; }
@@ -548,8 +580,8 @@ function attachFan(outlet) {
   }
   outlet.querySelector("[data-arena-message]")?.addEventListener("submit", async (event) => {
     event.preventDefault(); const button = event.currentTarget.querySelector('button[type="submit"]');
-    if (sending || !fanCanSend()) return;
     if (fanPassEnded) { showFanError(outlet, "send", {status:401}); return; }
+    if (sending || !fanCanSend()) return;
     const submittedDraft = input.value;
     const text = String(new FormData(event.currentTarget).get("message") || "").trim(); if (!text) return;
     if (unsupportedEmojiDecision(text)) {
@@ -625,17 +657,44 @@ function connectFan(outlet) {
   unsubscribeFanVisibility ??= subscribeSafetyVisibility(() => {
     if (visit === fanVisit && !fanPassEnded && isMatchdayOutlet(outlet)) updateFanLive(outlet);
   });
+  startFanStream(outlet, visit);
   scheduleFanPoll(outlet, visit);
-  if (fanSource || !window.EventSource) { fanConnection = "timed fallback"; return; }
-  fanConnection = "live stream + fallback";
+}
+
+function showFanConnection(outlet, message) {
+  const status = outlet.querySelector("[data-fan-connection]");
+  if (status && status.textContent !== message) status.textContent = message;
+}
+
+function confirmFanConnection(outlet) {
+  showFanConnection(outlet, "");
+  clearFanError(outlet, "sync");
+}
+
+function startFanStream(outlet, visit) {
+  if (fanSource || !window.EventSource || Date.now() < fanStreamRetryAt) return;
   const source = new EventSource(audienceArenaEventsUrl("fan", "", fanArena.revision, fanRequestedReaction));
   fanSource = source;
   source.addEventListener("arena", (event) => {
     if (fanSource !== source || visit !== fanVisit || !isMatchdayOutlet(outlet)) return;
-    try { acceptFanRevision(outlet, JSON.parse(event.data).arena, visit); fanConnection = "live stream + fallback"; clearFanError(outlet, "sync"); }
+    try {
+      if (!acceptFanRevision(outlet, JSON.parse(event.data).arena, visit)) return;
+      const wasReady = fanStreamReady;
+      fanStreamReady = true;
+      confirmFanConnection(outlet);
+      if (!wasReady) scheduleFanPoll(outlet, visit);
+    }
     catch (_) {}
   });
-  source.onerror = () => { if (visit === fanVisit && fanSource === source) { source.close(); fanSource = null; fanConnection = "timed fallback"; } };
+  source.onerror = () => {
+    if (visit !== fanVisit || fanSource !== source || !isMatchdayOutlet(outlet)) return;
+    source.close();
+    fanSource = null;
+    fanStreamReady = false;
+    fanStreamRetryAt = Date.now() + FAN_STREAM_RETRY_MS;
+    showFanConnection(outlet, "Reconnecting to the match…");
+    scheduleFanPoll(outlet, visit);
+  };
 }
 
 function scheduleFanPoll(outlet, visit) {
@@ -649,14 +708,18 @@ function scheduleFanPoll(outlet, visit) {
       if (next.revision !== fanArena.revision || next.focusedReaction?.messageId !== fanArena.focusedReaction?.messageId) {
         acceptFanRevision(outlet, next, visit);
       }
-      clearFanError(outlet, "sync");
+      confirmFanConnection(outlet);
+      startFanStream(outlet, visit);
     } catch (error) {
       if (visit !== fanVisit || fanPassEnded || !isMatchdayOutlet(outlet)) return;
-      showFanError(outlet, "sync", error);
+      if (!fanStreamReady || expiredFanPass(error)) {
+        showFanConnection(outlet, "");
+        showFanError(outlet, "sync", error);
+      }
       if (expiredFanPass(error)) return;
     }
     scheduleFanPoll(outlet, visit);
-  }, 1250);
+  }, fanStreamReady ? FAN_STREAM_CHECK_MS : FAN_POLL_MS);
 }
 
 export async function renderArenaAthlete(outlet) {

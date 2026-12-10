@@ -1,14 +1,17 @@
-"""Opt-in authenticator app sign-in for the owner profile."""
+"""Opt-in authenticator app sign-in for the owner and hosted moderator."""
 import base64
 from contextlib import closing
 from datetime import datetime, timedelta, timezone
 import hmac
 from io import BytesIO
+import os
 import re
 import secrets
 from urllib.parse import quote, urlencode
 
 import qrcode
+
+from moderator_access import moderator_credential_matches
 
 
 class PhoneCodeRequired(PermissionError):
@@ -64,7 +67,10 @@ class PhoneAuthentication:
 
     def _eligible(self, session):
         user = session["user"]
-        return user.get("personalProfile") is True and user.get("id") == self.owner_id
+        if user.get("personalProfile") is True and user.get("id") == self.owner_id:
+            return True
+        password = os.environ.get("K1ND_MODERATOR_PASSWORD", "")
+        return user.get("id") == "u_admin" and user.get("role") == "admin" and len(password) >= 16 and bool(password.strip())
 
     def status(self, session):
         eligible = self._eligible(session)
@@ -74,12 +80,12 @@ class PhoneAuthentication:
 
     def _session(self, db, session, now):
         if not self._eligible(session):
-            raise PermissionError("This account cannot manage owner sign-in security.")
+            raise PermissionError("This account cannot manage two-step verification.")
         user_id = session["user"]["id"]
         row = db.execute("""SELECT u.* FROM platform_users u JOIN auth_sessions s ON s.user_id=u.user_id
             WHERE u.user_id=? AND u.active=1 AND s.token_hash=? AND s.revoked_at IS NULL AND s.expires_at>?""",
             (user_id, session["tokenHash"], now.isoformat())).fetchone()
-        if not row:
+        if not row or (user_id == "u_admin" and row["role"] != "admin"):
             raise PermissionError("Sign in again to manage phone verification.")
         return row
 
@@ -102,8 +108,12 @@ class PhoneAuthentication:
     def _confirm_password(self, db, row, password, now):
         failure_key = "phone-settings:" + row["user_id"]
         self._limit(db, failure_key, now)
-        if (not isinstance(password, str) or not 12 <= len(password) <= 128 or not row["pin_salt"] or not row["pin_hash"]
-                or not hmac.compare_digest(row["pin_hash"], self.password_hash(password, row["pin_salt"]))):
+        if row["user_id"] == "u_admin":
+            valid = moderator_credential_matches(password)
+        else:
+            valid = (isinstance(password, str) and 12 <= len(password) <= 128 and row["pin_salt"] and row["pin_hash"]
+                     and hmac.compare_digest(row["pin_hash"], self.password_hash(password, row["pin_salt"])))
+        if not valid:
             self._failure(db, failure_key, now, "The current password wasn’t recognised.")
 
     def _match(self, key, code, now, last_step=-1):

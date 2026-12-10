@@ -195,6 +195,11 @@ class MemberNotifications:
     def _unread(db, recipient_id):
         return db.execute("SELECT COUNT(*) " + _VISIBLE + " AND n.read_at IS NULL", (recipient_id,)).fetchone()[0]
 
+    @staticmethod
+    def push_counts(db, recipient_id):
+        return db.execute("SELECT COUNT(*),COALESCE(MAX(n.notification_id),0) " + _VISIBLE +
+                          " AND n.read_at IS NULL", (recipient_id,)).fetchone()
+
     def unread(self, recipient_id):
         with self.platform.lock, closing(self.platform.connect()) as db:
             return self._unread(db, recipient_id)

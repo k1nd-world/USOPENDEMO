@@ -214,6 +214,20 @@ body:not(.public-experience-active) .workspace-enter,
 .product-join-banner .btn { flex: none; white-space: nowrap; }
 .feed-samples > h2 { margin: 20px 0 10px; color: var(--muted); font-size: .94rem; font-weight: 650; }
 .feed-samples:first-child > h2 { margin-top: 0; }
+.feed-samples > summary {
+  min-height: 44px;
+  padding: 11px 13px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  color: var(--ink);
+  background: #fff;
+  cursor: pointer;
+  font-size: .94rem;
+  font-weight: 650;
+}
+.feed-samples > summary::marker { color: var(--brand-accent-ink); }
+.feed-samples > summary:focus-visible { outline: 2px solid var(--brand-accent-ink); outline-offset: 2px; }
+.feed-samples[open] > summary { margin-bottom: 10px; }
 .feed-updates { position: sticky; top: 82px; z-index: 8; display: grid; justify-items: center; height: 0; }
 .feed-updates-control { display: grid; justify-items: center; max-width: 100%; }
 .feed-updates [hidden] { display: none; }
@@ -900,27 +914,30 @@ body.public-experience-active {
 .create-wrap .page-head h1 { margin: 0; font-size: clamp(1.85rem, 5.4vw, 2.65rem); line-height: 1.1; }
 .create-wrap .page-head > a { display: inline-flex; align-items: center; min-height: 44px; text-underline-offset: 3px; }
 .public-experience-active .create-wrap :is(.composer-card, .locked-state) { border: 1px solid var(--line); border-radius: 12px; background: #fff; padding: clamp(16px, 4vw, 24px); }
-.create-wrap .composer-id { align-items: center; }
+.create-wrap .composer-details { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 10px; margin: 12px 0; }
+.create-wrap .composer-id { align-items: center; margin: 0; }
+.create-wrap .composer-id .muted { font-size: .82rem; }
 .create-wrap .composer-primary-input { min-height: 120px; padding: 13px 14px; border-radius: 9px; border-color: var(--line-strong); background: #f9f9f6; }
-.create-wrap .composer-meta-row select { min-height: 38px; }
+.create-wrap .composer-meta-row { margin: 0; }
+.create-wrap .composer-meta-row select { min-height: 44px; font-size: 1rem; }
 .create-wrap .mention-help { margin: 6px 0 0; font-size: .84rem; color: var(--muted); }
-.create-wrap .composer-attachment-row { padding: 2px 0; }
+.create-wrap .composer-attachment-row { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; padding: 2px 0; }
+.create-wrap .composer-attachment-row [data-photo-remove] { min-height: 44px; }
+.create-wrap .composer-attachment-row .composer-samples[open] { flex-basis: 100%; }
 .create-wrap .composer-attachment-row .composer-upload { margin-top: 0; border: 1px solid var(--line-strong); background: #fff; color: var(--brand-black); }
 .create-wrap .composer-attachment-row .composer-upload:hover { background: var(--brand-accent-tint); }
 .create-wrap .composer-foot { padding-top: 14px; border-top: 1px solid var(--line); }
 .create-wrap .composer-publish-feedback { font-size: .875rem; line-height: 1.45; }
 .create-wrap .composer-publish-feedback .hint[hidden] { display: none; }
 .create-wrap .composer-publish-feedback [data-publish-progress] { font-weight: 700; }
+.create-wrap .composer-publish-feedback .action-error { margin-bottom: 0; }
 .create-wrap .composer-draft-state { display: flex; flex-wrap: wrap; align-items: center; gap: 0 10px; margin: 12px 0 0; }
 .create-wrap .composer-draft-state p { flex: 1 1 210px; margin: 0; color: var(--muted); font-size: .83rem; line-height: 1.45; }
 .create-wrap .composer-draft-state .btn { min-height: 44px; }
 .create-wrap .composer-photo-help, .create-wrap .composer-photo-read { margin: 8px 0; color: var(--muted); font-size: .86rem; line-height: 1.5; }
-.create-wrap .composer-current-photo { display: grid; grid-template-columns: 100px minmax(0, 1fr); align-items: center; gap: 12px; width: 100%; margin: 0; padding: 12px; border: 1px solid var(--line); border-radius: 9px; background: white; }
-.create-wrap .composer-current-photo > img { width: 100%; height: 80px; object-fit: cover; border-radius: 6px; }
-.create-wrap .composer-current-photo figcaption { display: grid; gap: 4px; min-width: 0; overflow-wrap: anywhere; }
-.create-wrap .composer-current-photo figcaption span { color: var(--muted); font-size: .84rem; }
-.create-wrap .composer-photo-actions { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 8px; }
-.create-wrap .composer-photo-actions .btn { min-height: 44px; }
+.create-wrap .composer-current-photo { width: 100%; margin: 0 0 6px; border: 1px solid var(--line); border-radius: 9px; overflow: hidden; background: white; }
+.create-wrap .composer-current-photo > img { display: block; width: 100%; height: clamp(150px, 34svh, 320px); object-fit: contain; border-radius: 0; background: var(--soft); }
+.create-wrap .composer-current-photo figcaption { padding: 7px 10px; color: var(--muted); font-size: .84rem; overflow-wrap: anywhere; }
 .create-wrap .composer-photo-description { margin-top: 12px; }
 .create-wrap .composer-photo-description[hidden] { display: none; }
 .create-wrap .composer-photo-description textarea { min-height: 60px; resize: vertical; }
@@ -981,14 +998,18 @@ body.public-experience-active {
 .create-wrap .composer-upload { min-height: 44px; line-height: 1.4; }
 .create-wrap .composer-upload:focus-within { outline: 3px solid var(--brand-accent-ink); outline-offset: 3px; }
 .create-wrap .composer-samples summary { display: list-item; min-height: 44px; padding: 10px 0; color: var(--muted); }
-.create-wrap :is([data-draft-save-retry], [data-draft-discard], [data-photo-read-status])[hidden] { display: none; }
+.create-wrap :is([data-draft-save-retry], [data-draft-discard], [data-photo-read-status], [data-photo-remove])[hidden] { display: none; }
 @media (max-width: 720px) {
   .create-wrap .composer textarea { font-size: 1rem; }
-  .create-wrap .composer-foot { flex-wrap: wrap; }
-  .create-wrap .composer-publish-feedback { flex: 1 1 100%; }
-  .create-wrap .composer-foot [data-post-submit] { min-height: 48px; width: 100%; }
-  .create-wrap .composer-current-photo { grid-template-columns: 84px minmax(0, 1fr); padding: 10px; }
-  .create-wrap .composer-photo-actions .btn { flex: 1 1 auto; }
+  .create-wrap .composer-foot { padding-block: 10px; gap: 8px; background: #fff; }
+  .create-wrap .composer-publish-feedback { min-width: 0; }
+  .create-wrap .composer-foot [data-post-submit] { min-height: 48px; min-width: 110px; flex-shrink: 0; }
+  .public-experience-active .create-wrap { --composer-bottom: max(calc(54px + env(safe-area-inset-bottom)), var(--composer-keyboard-inset, 0px)); }
+  .public-experience-active .create-wrap:not(.composer-tight-viewport) .composer-foot { position: sticky; bottom: var(--composer-bottom); z-index: 4; }
+  .public-experience-active .create-wrap:not(.composer-tight-viewport) :is(textarea, select, input[type="file"]) {
+    scroll-margin-top: 64px;
+    scroll-margin-bottom: calc(var(--composer-bottom) + 74px);
+  }
 }
 
 /* Matchday keeps a short reading area and a direct route to composing on phones. */

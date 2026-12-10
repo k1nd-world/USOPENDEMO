@@ -220,7 +220,14 @@ test("Community leads with real posts and groups visibly labelled sample convers
   const sampleHeading = html.indexOf('id="feed-samples-title"');
   const sample = html.indexOf('id="post-p1"');
   assert.ok(latest >= 0 && latest < sampleHeading && sampleHeading < sample);
-  assert.match(html, /Sample conversations/);
+  assert.match(html, /<details class="feed-samples" data-community-samples>\s*<summary id="feed-samples-title">Sample conversations/);
+  state.posts = [state.posts[0]];
+  remount();
+  assert.match(outlet.root.html, /<details class="feed-samples" data-community-samples open>/);
+  window.location.search = "?post=p1";
+  remount();
+  assert.match(outlet.root.html, /id="post-p1"/);
+  assert.doesNotMatch(outlet.root.html, /data-community-samples/);
 });
 
 test("People is reachable from Community and opens search directly", () => {

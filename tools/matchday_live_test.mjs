@@ -5,7 +5,7 @@ import { beforeEach, mock, test } from "node:test";
 // Exercise the public page lifecycle with a small DOM double. Browser QA checks
 // actual layout/virtual keyboards; these checks catch accidental composer
 // remounts, duplicate handlers and stale network callbacks without a service.
-let path, outlet, latest, summary, send, timers, sources, messages, joined, previewRequest, joinRequest, leaveRequest, rewriteSuggestion, hiddenReactions, crossTabVisibility;
+let path, outlet, latest, summary, send, timers, sources, messages, joined, joinedSlug, previewRequest, joinRequest, leaveRequest, rewriteSuggestion, hiddenReactions, crossTabVisibility;
 const pages = new URL("../assets/js/pages/", import.meta.url);
 function stub(path, exports) { mock.module(new URL(path, pages), { exports }); }
 stub("../store.js?v=4.24.1.brand1", { isAdmin:() => false, useCurrentUser:() => ({}) });
@@ -26,7 +26,8 @@ stub("../lib/router.js", { current:() => path });
 stub("../arenaPlatform.js?v=4.24.1.brand1", {
   audienceArenaEventsUrl:() => "/fictional-events",
   getArenaPublicPreview:() => previewRequest(),
-  getArenaSessionState:() => ({authenticated:joined, participantId:"fictional-self", displayName:"River", badge:"Event verified",roomCode:"K1ND23"}),
+  getArenaSessionState:() => ({authenticated:joined, participantId:"fictional-self", displayName:"River", badge:"Event verified",
+    ...(joinedSlug ? {eventSlug:joinedSlug} : {roomCode:"K1ND23"})}),
   getAudienceArenaSummary:(...args) => summary(...args),
   hydrateArenaSession:async () => {},
   joinAudienceArena:(...args) => joinRequest(...args),
@@ -66,6 +67,7 @@ class Node {
     return this.rows;
   }
   setAttribute(name,value) { this.attributes[name]=value; }
+  getAttribute(name) { return this.attributes[name] || null; }
   removeAttribute(name) { delete this.attributes[name]; }
   requestSubmit() { return this.fire("submit"); }
   click() {
@@ -115,9 +117,17 @@ class Outlet {
       this.nodes.joinError.children["[data-join-error-copy]"]=this.nodes.joinErrorCopy;
       this.nodes.joinError.hidden=true;
     }
+    if (value.includes("data-matchday-room-closed")) {
+      this.nodes.entryCloseout=new Node(this,"entryCloseout");
+      this.nodes.entryCloseout.hidden=value.includes("data-matchday-room-closed hidden");
+    }
     if (!value.includes("data-arena-message>")) return;
     this.mounts++;
-    for (const name of ["input","form","submit","stream","conversationHeading","score","court","intro","status","decision","leave","jump","notices","focusStatus"]) this.nodes[name]=new Node(this,name);
+    for (const name of ["input","form","submit","stream","conversationHeading","score","court","intro","status","decision","leave","jump","notices","focusStatus","connection"]) this.nodes[name]=new Node(this,name);
+    if (value.includes("data-fan-closeout")) {
+      this.nodes.closeout=new Node(this,"closeout");
+      this.nodes.closeout.hidden=value.includes("data-fan-closeout hidden");
+    }
     this.nodes.input.value=value.match(/<textarea[^>]*>([\s\S]*?)<\/textarea>/)?.[1] || "";
     for (const action of ["sync","send","rewrite","leave"]) {
       const region=new Node(this,`${action}Error`); region.hidden=true;
@@ -139,12 +149,15 @@ class Outlet {
       '[data-jump-to-reaction]':"jump",
       '[data-arena-rewrite]':"rewriteButton", '[data-matchday-retry]':"pageRetry",
       '[data-arena-join]':"joinForm", '[data-arena-join-error]':"joinError",
+      '[data-arena-join]:not([hidden]) [name="roomCode"]':"roomCode",
+      '[data-matchday-room-closed]':"entryCloseout",
       '[data-join-error-copy]':"joinErrorCopy", '[data-join-retry]':"joinRetry",
       '[name="displayName"]':"name", '[name="roomCode"]':"roomCode",
       '[data-matchday-scores-panel]':"scoresPanel", '[data-matchday-scores]':"scoresDisclosure",
       '[data-matchday-scores-frame]':"scoresFrame",
       '[data-matchday-scores-jump]':"scoresJump",
       '[data-arena-safety-notices]':"notices", '[data-focused-reaction-status]':"focusStatus",
+      '[data-fan-connection]':"connection", '[data-fan-closeout]':"closeout",
     }[selector];
     const action=selector.match(/^\[data-fan-error="(\w+)"\]$/)?.[1];
     return this.nodes[key || (action && `${action}Error`)] || null;
@@ -161,7 +174,7 @@ for (const name of ["window","document","EventSource"]) {
 }
 beforeEach(t => {
   closeMatchdayView();
-  path="/arena"; joined=true; latest=snapshot(1); summary=async () => ({arena:latest});
+  path="/arena"; joined=true; joinedSlug=""; latest=snapshot(1); summary=async () => ({arena:latest});
   previewRequest=async () => ({arena:latest});
   joinRequest=async () => { joined=true; return {arena:latest}; };
   leaveRequest=async () => { joined=false; };
@@ -171,7 +184,7 @@ beforeEach(t => {
   t.mock.property(globalThis,"window",viewport);
   t.mock.property(globalThis,"document",{activeElement:{},body:{contains:el => el===outlet}});
   t.mock.property(globalThis,"EventSource",Source);
-  t.mock.method(globalThis,"setTimeout",fn => { const timer={fn,cancelled:false}; timers.push(timer); return timer; });
+  t.mock.method(globalThis,"setTimeout",(fn,delay) => { const timer={fn,delay,cancelled:false}; timers.push(timer); return timer; });
   t.mock.method(globalThis,"clearTimeout",timer => { if (timer) timer.cancelled=true; });
   t.mock.property(globalThis,"FormData",class {
     constructor(form) { this.form=form; }
@@ -201,7 +214,10 @@ test("Matchday opens the hosted join form directly and an explicit join focuses 
   previewRequest=async () => ({arena:{...latest,featuredEvent:hostedEvent}});
   await renderAudienceArena(outlet);
   assert.match(outlet.innerHTML,/<h1[^>]*>Fictional Cup<\/h1>/);
+  assert.match(outlet.innerHTML,/<strong>Tara<\/strong> <span>vs<\/span> <strong>Jo<\/strong>/);
+  assert.match(outlet.innerHTML,/Start time<\/span> <time datetime="2026-12-09T18:30:00Z">[^<]*18:30 GMT/);
   assert.match(outlet.innerHTML,/Waiting to start/);
+  assert.equal(outlet.innerHTML.split(">Join match</button>").length - 1, 1);
   assert.doesNotMatch(outlet.innerHTML,/Centre Court|Sample match|Open match page/);
   assert.ok(outlet.nodes.joinForm);
   outlet.nodes.name.value="River";
@@ -514,6 +530,7 @@ test("expired pass offers Rejoin and carries the draft into the new pass", async
   await recover(region,true);
   assert.match(outlet.innerHTML,/Rejoin Matchday/);
   assert.equal(outlet.nodes.name.value,"River"); assert.equal(outlet.nodes.roomCode.value,"K1ND23");
+  assert.equal(document.activeElement,outlet.nodes.roomCode);
   await outlet.nodes.joinForm.fire("submit");
   assert.equal(outlet.nodes.input.value,"Keep this reaction");
 });
@@ -534,6 +551,47 @@ test("sync failure has local recovery and a paused room is not reported as expir
   assert.equal(outlet.nodes.sendError.children["[data-fan-retry]"].hidden,false);
   assert.equal(outlet.nodes.sendError.children["[data-fan-rejoin]"].hidden,true);
   assert.equal(input.value,"Draft survives connection loss");
+});
+
+test("the live stream backs off polling, reports a dropped connection and restores updates without replacing the draft", async () => {
+  await renderAudienceArena(outlet);
+  const input=outlet.nodes.input;
+  input.value="My unfinished reaction"; input.focus();
+  assert.equal(timers.at(-1).delay,1250);
+  sources[0].emit(snapshot(2,1));
+  assert.equal(timers.at(-1).delay,10000);
+  sources[0].onerror();
+  assert.match(outlet.nodes.connection.textContent,/Reconnecting to the match/);
+  assert.equal(timers.at(-1).delay,1250);
+  summary=async () => ({arena:snapshot(3,2)});
+  await timers.at(-1).fn();
+  assert.equal(outlet.nodes.connection.textContent,"");
+  assert.equal(outlet.nodes.input,input);
+  assert.equal(document.activeElement,input);
+  assert.equal(input.value,"My unfinished reaction");
+  assert.equal(outlet.nodes.stream.rows.length,2);
+  assert.equal(sources.length,1,"working fallback respects the live stream retry delay");
+});
+
+test("finishing an attended match shows an onward link, preserves the draft and closes reactions", async () => {
+  joinedSlug=hostedEvent.slug;
+  window.location.search=`?event=${joinedSlug}`;
+  latest={...snapshot(1),event:{...hostedEvent,status:"live"}};
+  previewRequest=async () => ({arena:{...latest,event:hostedEvent}});
+  await renderAudienceArena(outlet);
+  const { input, jump, closeout, submit }=outlet.nodes;
+  input.value="Unsent words";
+  input.focus();
+  assert.match(outlet.innerHTML,/<a class="text-link" data-link href="\/feed">Back to the feed<\/a>/);
+  assert.equal(closeout.hidden,true);
+  sources[0].emit({...snapshot(2),event:{...hostedEvent,status:"finished"}});
+  assert.equal(closeout.hidden,false);
+  assert.equal(jump.hidden,true);
+  assert.equal(submit.disabled,true);
+  assert.equal(input.readOnly,true);
+  assert.equal(outlet.nodes.input,input);
+  assert.equal(input.value,"Unsent words");
+  assert.equal(document.activeElement,input);
 });
 
 test("entry explains closed room access and offers the community feed", async () => {

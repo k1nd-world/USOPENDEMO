@@ -77,7 +77,7 @@ export function renderSafety(outlet) {
   outlet.innerHTML = `<div class="safety-wrap">
     <header class="page-head"><h1>Safety and support</h1></header>
     <p>Report something that worries you or ask us to review a safety decision. You can do either without an account.</p>
-    <div class="safety-links"><a href="#safety-form-title" data-safety-complaint>Make a complaint</a><a href="#check-safety-request">Check a request</a></div>
+    <div class="safety-links"><a data-link href="/safety?reason=child-safety">Report a concern about a child</a><a href="#safety-form-title" data-safety-complaint>Make a complaint</a><a href="#check-safety-request">Check a request</a></div>
     <p class="safety-emergency">If someone is in immediate danger in the UK, call 999.</p>
     <section class="info-card" aria-labelledby="safety-form-title">
       <h2 id="safety-form-title">Send a report or complaint</h2>
@@ -166,12 +166,15 @@ export function renderSafety(outlet) {
     fieldset.hidden = fieldset.disabled = !urgent;
     form.elements.contact.required = form.elements.standing.required = form.elements.goodFaith.required = urgent;
     form.querySelector("[data-safety-contact-label]").textContent = urgent ? "Contact email (required)" : "Contact email (optional)";
+    form.querySelector("#safety-detail-help").textContent = form.elements.kind.value === "child-safety"
+      ? "Tell us what worried you and where it happened. You can report something about yourself or someone else. Share only the details we need to help."
+      : "Include enough to help us find it. If this is about an earlier decision, you can give the date and what you want us to review.";
     configureOriginal();
   }
   form.elements.kind.addEventListener("change", configureForm);
   originalField.addEventListener("input", configureOriginal);
   const reasons = new URLSearchParams(window.location.search).getAll("reason");
-  const initialReason = reasons.length === 1 && ["intimate-image", "intimate-complaint"].includes(reasons[0]) ? reasons[0] : "";
+  const initialReason = reasons.length === 1 && ["intimate-image", "intimate-complaint", "child-safety"].includes(reasons[0]) ? reasons[0] : "";
   if (initialReason) form.elements.kind.value = initialReason;
   configureForm();
   function updateLinkedContent() {

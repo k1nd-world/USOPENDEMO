@@ -1,6 +1,7 @@
 import { isServerAuthenticated } from "../store.js?v=4.24.1.brand1";
 import { serverRequest } from "../serverPlatform.js?v=4.24.1.brand1";
 import { escapeHtml } from "../lib/util.js";
+import { mountPasskeySettings } from "../lib/passkeySettings.js";
 
 function phoneRequest(action, values) {
   return serverRequest("/api/profile/phone-auth/" + action, {
@@ -8,18 +9,19 @@ function phoneRequest(action, values) {
   });
 }
 
-const passwordField = '<label class="field"><span>Current platform password</span><input name="password" type="password" autocomplete="current-password" required maxlength="128"></label>';
+const passwordField = '<label class="field"><span>Current sign-in password</span><input name="password" type="password" autocomplete="current-password" required maxlength="1024"></label>';
 const codeField = '<label class="field"><span>Authenticator or backup code</span><input name="code" inputmode="numeric" autocomplete="one-time-code" required maxlength="40"></label>';
 
 export function renderAccountSecurity(outlet) {
   outlet.innerHTML = `<section class="auth-shell"><div class="card card-pad stack">
     <h1>Account security</h1>
-    ${isServerAuthenticated() ? '<p data-phone-status role="status">Checking phone verification…</p><div class="stack" data-phone-settings></div>'
+    ${isServerAuthenticated() ? '<section data-passkey-settings hidden></section><section class="stack"><h2>Authenticator app</h2><p data-phone-status role="status">Checking two-step verification…</p><div class="stack" data-phone-settings></div></section>'
       : '<p>Sign in to manage two-step verification.</p><a class="btn btn-teal" data-link href="/sign-in?next=account-security">Sign in</a>'}
     <a class="text-link" data-link href="/profile">Back to my profile</a>
   </div></section>`;
   const status = outlet.querySelector("[data-phone-status]"), settings = outlet.querySelector("[data-phone-settings]");
   if (!settings) return;
+  mountPasskeySettings(outlet.querySelector("[data-passkey-settings]"));
 
   function form(action, label, body) {
     settings.innerHTML = `<form class="stack" data-phone-form>${body}
@@ -78,7 +80,7 @@ export function renderAccountSecurity(outlet) {
 
   void serverRequest("/api/profile/phone-auth").then(result => {
     if (!settings.isConnected) return;
-    if (!result.eligible) { status.textContent = "Phone verification setup is available to the owner profile."; return; }
+    if (!result.eligible) { status.parentElement.hidden = true; return; }
     showStatus(result.enabled);
   }).catch(() => {
     if (!settings.isConnected) return;

@@ -173,3 +173,12 @@ test("an unusable original reference has a focused inline error and can be clear
   assert.equal(requests.at(-1).body.link, imageLink);
   assert.equal("originalReference" in requests.at(-1).body, false);
 });
+
+test("child-safety shortcut starts a plain-language report with optional contact", () => {
+  window.location.search = "?reason=child-safety";
+  renderSafety(outlet);
+  const form = safetyForm();
+  assert.equal(form.elements.kind.value, "child-safety");
+  assert.equal(form.elements.contact.required, false);
+  assert.match(form.querySelector("#safety-detail-help").textContent, /Share only the details we need/);
+});

@@ -6,6 +6,7 @@ import { toast } from "../lib/ui.js";
 import { staffPasswordRequired } from "../lib/staffAccess.js";
 import { recoveryHref, returnToPublicActivity, signupHref } from "../lib/recoveryNavigation.js";
 import { privateCaseId, privateCaseHref } from "../lib/privateCase.js";
+import { passkeyError, supportsPasskeys, usePasskey } from "../lib/passkeys.js";
 
 const PREVIEW_ACCOUNTS = [
   { id:"u_adult", name:"Priya Anand" },
@@ -57,6 +58,7 @@ export function renderSignIn(outlet) {
       <label class="field" data-phone-code hidden><span>Authenticator or backup code</span><input name="phoneCode" autocomplete="one-time-code" inputmode="numeric" maxlength="40" disabled></label>
       <a class="text-link entry-auth-recovery" data-link href="${escapeHtml(recoveryHref(window.location.search))}" data-auth-recovery>Forgot your password?</a>
       <button class="btn btn-teal" type="submit">Sign in</button>
+      <button class="btn btn-ghost" type="button" data-passkey-sign-in hidden>Use a passkey</button>
       <p class="form-error" data-auth-error role="alert" hidden></p>
       <button class="btn btn-quiet" type="button" data-auth-mode-toggle aria-expanded="false" aria-controls="preview-account-field">Use a supplied preview account</button>
     </form>
@@ -79,6 +81,9 @@ export function renderSignIn(outlet) {
   };
   let previewMode = false;
   let signingIn = false;
+  const passkey = form.querySelector("[data-passkey-sign-in]");
+  const canUsePasskeys = supportsPasskeys();
+  if (passkey && canUsePasskeys) passkey.hidden = false;
   const updateSecret = () => {
     const moderator = previewMode && form.elements.userId.value === "u_admin" && staffPasswordRequired();
     const pinMode = previewMode && !moderator;
@@ -102,6 +107,7 @@ export function renderSignIn(outlet) {
     form.querySelector("[data-preview-account-field]").hidden = !preview;
     form.querySelector("[data-handle-field]").hidden = preview;
     recovery.hidden = preview;
+    if (passkey) passkey.hidden = preview || !canUsePasskeys;
     form.elements.userId.disabled = !preview;
     form.elements.userId.required = preview;
     form.elements.handle.disabled = preview;
@@ -115,16 +121,47 @@ export function renderSignIn(outlet) {
   modeToggle.addEventListener("click", () => { if (!signingIn) chooseMode(!previewMode, true); });
   recovery.addEventListener("click", event => { if (signingIn) event.preventDefault(); });
   form.elements.userId.addEventListener("change", () => {
-    updateSecret(); error.textContent = ""; error.hidden = true;
+    showPhone(false); updateSecret(); error.textContent = ""; error.hidden = true;
   });
   form.elements.handle.addEventListener("input", () => showPhone(false));
   chooseMode(false);
+  passkey?.addEventListener("click", async () => {
+    if (!canUsePasskeys || signingIn || previewMode) return;
+    const submit = form.querySelector("button[type=submit]");
+    const destination = signInDestination();
+    const controller = new AbortController();
+    const cancel = () => controller.abort();
+    window.addEventListener("pagehide", cancel, {once:true});
+    window.addEventListener("k1nd:navigate", cancel, {once:true});
+    signingIn = true;
+    passkey.disabled = submit.disabled = modeToggle.disabled = true;
+    passkey.textContent = "Waiting for your device…";
+    error.hidden = true;
+    form.setAttribute("aria-busy", "true");
+    try {
+      if (!form.isConnected) return;
+      await usePasskey(controller.signal);
+      if (form.isConnected) { toast("Signed in"); navigate(destination); }
+    } catch (problem) {
+      if (form.isConnected) {
+        error.textContent = passkeyError(problem, "Couldn't sign in with your passkey.");
+        error.hidden = false;
+      }
+    } finally {
+      window.removeEventListener("pagehide", cancel);
+      window.removeEventListener("k1nd:navigate", cancel);
+      signingIn = false;
+      passkey.disabled = submit.disabled = modeToggle.disabled = false;
+      passkey.textContent = "Use a passkey";
+      form.setAttribute("aria-busy", "false");
+    }
+  });
   form.addEventListener("submit", async (event) => {
     event.preventDefault();
     if (signingIn) return;
     signingIn = true;
     const submit = form.querySelector("button[type=submit]");
-    submit.disabled = true; modeToggle.disabled = true; submit.textContent = "Signing in…"; error.hidden = true;
+    submit.disabled = true; modeToggle.disabled = true; if (passkey) passkey.disabled = true; submit.textContent = "Signing in…"; error.hidden = true;
     recovery.setAttribute("aria-disabled", "true"); recovery.setAttribute("tabindex", "-1");
     form.setAttribute("aria-busy", "true");
     const destination = signInDestination();
@@ -140,7 +177,7 @@ export function renderSignIn(outlet) {
       error.textContent = problem.message || "Sign-in failed"; error.hidden = false;
     } finally {
       signingIn = false;
-      submit.disabled = false; modeToggle.disabled = false; submit.textContent = "Sign in";
+      submit.disabled = false; modeToggle.disabled = false; if (passkey) passkey.disabled = false; submit.textContent = "Sign in";
       recovery.removeAttribute("aria-disabled"); recovery.removeAttribute("tabindex");
       form.setAttribute("aria-busy", "false");
     }

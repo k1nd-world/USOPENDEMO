@@ -1,6 +1,7 @@
 """Exercise public safety intake and staff takedowns on an isolated loopback app."""
 import base64
 from datetime import datetime, timedelta, timezone
+from hashlib import sha256
 from io import BytesIO
 import json
 import os
@@ -110,9 +111,10 @@ class SafetyIntakeHTTPTest(unittest.TestCase):
         self.assertEqual(status, 200, result)
         return report, case
 
-    def publish(self, client, text, *, kind="post", metadata=None):
+    def publish(self, client, text, *, kind="post", metadata=None, media_digest=None):
         metadata = metadata or {}
-        status, receipt = client.call("/api/moderation/enforce", enforcement(text, content_type=kind, context=metadata))
+        status, receipt = client.call("/api/moderation/enforce",
+            enforcement(text, content_type=kind, context=metadata, mediaSha256=media_digest))
         self.assertEqual((status, receipt["outcome"]), (200, "clean"), receipt)
         status, result = client.call("/api/publications/commit", {"text": text, "contentType": kind, "metadata": metadata,
             "receiptId": receipt["receiptId"], "signature": receipt["signature"]})
@@ -120,10 +122,12 @@ class SafetyIntakeHTTPTest(unittest.TestCase):
         return result["content"]
 
     def published_photo(self, author, text, jpeg):
-        post = self.publish(author, text)
+        digest = sha256(jpeg).hexdigest()
+        self.app["EVIDENCE"].record_media({"sha256":digest,"bytes":len(jpeg),"ocrTextHash":sha256(b"").hexdigest(),
+            "ocrStatus":"active","visualProvider":"fictional-test-fixture","visualStatus":"active",
+            "serverOutcome":"clean","serverReason":"Fictional illustration fixture"})
         value = "data:image/jpeg;base64," + base64.b64encode(jpeg).decode("ascii")
-        with self.app["PLATFORM"].connect() as db:
-            db.execute("UPDATE platform_posts SET image_url=?,photo_key=NULL WHERE content_id=?", (value, post["id"]))
+        post = self.publish(author, text, metadata={"imageUrl":value}, media_digest=digest)
         return "/feed?post=" + post["id"], post["id"]
 
     def test_possible_copy_requires_staff_confirmation_and_exact_public_revision(self):
@@ -151,7 +155,8 @@ class SafetyIntakeHTTPTest(unittest.TestCase):
         self.assertEqual(self.staff.call(scan, {"caseId":case_id}, csrf=False)[0], 403)
         inbox = self.staff.call("/api/safety/inbox")[1]
         self.assertIn({"caseId":case_id, "receivedAt":closed["created_at"], "dueAt":closed["due_at"],
-                       "removedAt":original_status["request"]["updatedAt"], "availability":"ready"}, inbox["copyReviews"])
+                       "removedAt":original_status["request"]["updatedAt"], "availability":"ready", "pendingCount":0,
+                       "progress":{"complete":False,"examined":0,"skipped":0}}, inbox["copyReviews"])
         status, result = self.staff.call(scan, {"caseId":case_id})
         self.assertEqual(status, 200, result)
         self.assertFalse(result["limited"])
@@ -175,6 +180,7 @@ class SafetyIntakeHTTPTest(unittest.TestCase):
         stale = {**decision, "candidate":matches[second]["candidate"]}
         self.assertEqual(self.staff.call(decide, stale)[0], 400)
         self.assertTrue({second_id, spare_id}.issubset(self.visible()[0]))
+        self.app["SAFETY_INTAKE"].copy_review.run_pending()
         refreshed = self.staff.call(scan, {"caseId":case_id})[1]["candidates"]
         self.assertEqual([item["link"] for item in refreshed], [second])
         dismiss = {**stale, "candidate":refreshed[0]["candidate"], "decision":"dismiss",
@@ -183,6 +189,56 @@ class SafetyIntakeHTTPTest(unittest.TestCase):
         self.assertEqual(self.staff.call(scan, {"caseId":case_id})[1]["candidates"], [])
         self.assertEqual(self.public_post("status", {"reference":original["reference"]})[1], original_status)
         self.assertEqual(set(original_status["request"]), PUBLIC_FIELDS)
+
+    def test_existing_scan_resumes_and_new_upload_candidates_arrive_without_another_scan(self):
+        from platform_store import DEMO_PINS
+        from safety_copy_review import SafetyCopyReview
+
+        author = Client(self.base)
+        self.assertEqual(author.login("u_trusted", DEMO_PINS["u_trusted"])[0], 200)
+        source, _ = self.published_photo(author, "Fictional source court for the paged check.", fictional_court_jpeg())
+        unrelated = fictional_court_jpeg(unrelated=True)
+        copy = fictional_court_jpeg(reencoded=True)
+        existing = [self.published_photo(author, f"Fictional court study number {index}.", unrelated)[1]
+                    for index in range(5)]
+        last_existing = sorted(existing)[-1]
+        with self.app["PLATFORM"].connect() as db:
+            db.execute("UPDATE platform_posts SET image_url=? WHERE content_id=?",
+                       ("data:image/jpeg;base64," + base64.b64encode(copy).decode("ascii"), last_existing))
+        _, closed = self.submit_and_remove(source, kind="intimate-image", standing="depicted", goodFaith=True)
+        case_id = closed["id"]
+        scan = "/api/safety/copy-review/scan"
+        with patch("safety_copy_review.SURFACE_LIMIT", 2):
+            for examined, complete in [(2, False), (4, False), (5, True)]:
+                status, result = self.staff.call(scan, {"caseId":case_id})
+                self.assertEqual(status, 200, result)
+                self.assertEqual(result["progress"], {"complete":complete,"examined":examined,"skipped":0})
+                self.assertEqual(result["limited"], not complete)
+                self.assertEqual([item["link"] for item in result["candidates"]],
+                                 ["/feed?post=" + last_existing] if complete else [])
+
+        new_copy, copy_id = self.published_photo(author, "Another version of the fictional court study.", copy)
+        _, unrelated_id = self.published_photo(author, "An unrelated fictional polygon study.", unrelated)
+        copy_review = self.app["SAFETY_INTAKE"].copy_review
+        restarted = SafetyCopyReview(copy_review.platform, copy_review.digest, copy_review.set_visibility)
+        self.assertEqual(restarted.cases()[0]["pendingCount"], 1)
+        restarted.run_pending()
+        self.assertEqual(restarted.cases()[0]["pendingCount"], 2)
+        inbox = self.staff.call("/api/safety/inbox")[1]
+        self.assertEqual(inbox["copyReviews"][0]["pendingCount"], 2)
+        self.assertNotIn("data:image", json.dumps(inbox["copyReviews"]))
+        result = self.staff.call(scan, {"caseId":case_id})[1]
+        self.assertEqual(result["progress"], {"complete":True,"examined":5,"skipped":0})
+        self.assertEqual({item["link"] for item in result["candidates"]}, {"/feed?post=" + last_existing, new_copy})
+        self.assertTrue({copy_id, unrelated_id}.issubset(self.visible()[0]))
+
+        candidate = next(item for item in result["candidates"] if item["link"] == new_copy)
+        status, _ = self.staff.call("/api/safety/copy-review/decide", {
+            "caseId":case_id,"candidate":candidate["candidate"],"decision":"remove",
+            "reason":"Staff verified this is the same fictional court image."})
+        self.assertEqual(status, 200)
+        self.assertNotIn(copy_id, self.visible()[0])
+        self.assertIn(unrelated_id, self.visible()[0])
 
     def test_guest_submit_retry_and_tracking_keep_private_intake_fields_out_of_the_response(self):
         report = self.report()

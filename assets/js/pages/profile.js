@@ -199,6 +199,7 @@ export function renderProfile(outlet) {
           <section class="profile-photo-editor" data-profile-photo-panel aria-label="Profile photo"></section>
         </form>` : ""}
 
+      ${user.personalProfile || user.role === "admin" ? '<p><a class="text-link" data-link href="/account-security">Account security</a></p>' : ""}
       ${ownerTools(user)}
       ${user.personalProfile ? '<section class="info-card" aria-labelledby="profile-private-email-title"><h2 id="profile-private-email-title">Linked email</h2><p role="status" data-profile-private-email>Checking your account email…</p></section>' : ""}
       ${accountActivity(user)}

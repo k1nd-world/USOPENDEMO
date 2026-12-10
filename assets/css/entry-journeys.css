@@ -27,7 +27,15 @@
 .matchday-standby-actions a:focus-visible { outline: 2px solid var(--brand-accent); outline-offset: 3px; }
 #matchday-conversation-title { scroll-margin-top: 80px; }
 .matchday-hosted-information p { margin: .35rem 0; overflow-wrap: anywhere; }
+.matchday-hosted-information .matchday-matchup { font-size: clamp(1.125rem, 2.6vw, 1.4rem); line-height: 1.35; }
+.matchday-matchup span { font-size: .875em; opacity: .8; }
+.matchday-start-time span { font-weight: 650; margin-inline-end: .35em; }
 .matchday-hosted-information time { white-space: normal; }
+.matchday-closeout:not([hidden]) { display: grid; justify-items: start; gap: 6px; }
+.matchday-closeout > p { margin: 0; }
+.arena-join-wrap .matchday-closeout > p { color: var(--muted); }
+.matchday-closeout a { display: inline-flex; align-items: center; min-height: 44px; }
+.arena-fan-wrap :is(.matchday-closeout, .matchday-phone-jump)[hidden] { display: none; }
 .arena-join-wrap [data-arena-join][hidden], .arena-join-wrap [data-matchday-room-closed][hidden] { display: none; }
 .hosted-matchday-form { display: grid; gap: 10px; max-width: 680px; }
 .hosted-matchday-form .field, .hosted-matchday-sharing .field { min-width: 0; }
@@ -35,6 +43,13 @@
 .hosted-matchday-form .muted { margin: 0; }
 .hosted-matchday-sharing { margin-top: 20px; display: grid; gap: 10px; max-width: 680px; }
 .hosted-matchday-sharing :is(h3, p) { margin: 0; }
+.hosted-matchday-sharing .button-row { align-items: center; flex-wrap: wrap; }
+.hosted-matchday-sharing :is(.btn, .text-link, summary) { min-height: 44px; }
+.hosted-matchday-sharing .text-link { display: inline-flex; align-items: center; }
+.hosted-matchday-qr summary { cursor: pointer; align-content: center; }
+.hosted-matchday-qr img { margin-block: 6px; max-width: 100%; height: auto; }
+.hosted-matchday-pass { display: grid; justify-items: start; gap: 6px; padding-block-start: 12px; border-top: 1px solid var(--line); }
+.hosted-matchday-pass .field { width: 100%; }
 .public-experience-active .arena-join-wrap .arena-join-hero {
   grid-template-columns: minmax(0, .9fr) minmax(0, 1.1fr);
   align-items: start;
@@ -297,7 +312,7 @@
   outline: 2px solid var(--brand-accent-ink);
   outline-offset: -2px;
 }
-.matchday-safety-notices:empty, [data-focused-reaction-status]:empty {
+.matchday-safety-notices:empty, [data-focused-reaction-status]:empty, .matchday-connection-status:empty {
   position: absolute;
   width: 1px;
   height: 1px;
@@ -305,6 +320,7 @@
   overflow: hidden;
   clip-path: inset(50%);
 }
+.matchday-connection-status { padding: 6px 0; color: var(--muted); font-size: .875rem; }
 .matchday-safety-notices {
   padding: 10px 12px;
   background: var(--brand-accent-tint);
@@ -315,3 +331,7 @@
 .matchday-safety-notices li + li { margin-top: 6px; }
 .matchday-safety-notices time { display: block; margin-block: 3px; color: var(--muted); }
 .matchday-safety-notices a { display: inline-flex; align-items: center; min-height: 44px; }
+.device-notifications { margin-block-start: 18px; justify-items: start; }
+.device-notifications :is(h2, p) { margin: 0; }
+.device-notifications h2 { font-size: 1.125rem; }
+.device-notifications .btn { min-height: 44px; }

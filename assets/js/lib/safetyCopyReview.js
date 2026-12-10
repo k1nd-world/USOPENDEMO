@@ -36,18 +36,19 @@ function post(path, body) {
 export function mountSafetyCopyReview(section, {current, canStart, setBusy, onAccessLost, caseDate}) {
   if (!section) return {show() {}, clear() {}};
   section.innerHTML = `<summary>Review possible image copies</summary>
-    <p>Check a limited set of public feed and profile photos after an intimate image removal. Open each possible copy and review it before making a decision.</p>
+    <p>Check public feed and profile photos in batches after an intimate image removal. Progress is saved. New public uploads are checked in the background. Open each possible copy and review it before making a decision.</p>
     <div data-copy-cases></div>
     <div data-copy-results hidden>
       <h4 data-copy-heading tabindex="-1">Possible copies</h4>
       <p data-copy-status role="status" tabindex="-1"></p>
+      <button type="button" class="btn btn-ghost btn-sm" data-copy-next hidden>Continue checking</button>
       <p class="form-error" data-copy-error role="alert" tabindex="-1" hidden></p>
       <div data-copy-candidates></div>
     </div>`;
-  const [cases, results, heading, status, error, list] =
-    ["cases", "results", "heading", "status", "error", "candidates"].map(name => section.querySelector(`[data-copy-${name}]`));
+  const [cases, results, heading, status, error, list, next] =
+    ["cases", "results", "heading", "status", "error", "candidates", "next"].map(name => section.querySelector(`[data-copy-${name}]`));
   const sources = new Map(), candidates = new Map();
-  let activeCase = "", busy = false, confirmation = null;
+  let activeCase = "", busy = false, confirmation = null, nextIndex = 0;
 
   function clearResults() {
     activeCase = "";
@@ -56,6 +57,7 @@ export function mountSafetyCopyReview(section, {current, canStart, setBusy, onAc
     status.textContent = "";
     error.textContent = "";
     error.hidden = true;
+    next.hidden = true;
     results.hidden = true;
   }
 
@@ -78,8 +80,11 @@ export function mountSafetyCopyReview(section, {current, canStart, setBusy, onAc
     cases.innerHTML = [...sources.values()].map(item => `<article class="review-item">
       <p><strong>Intimate image report</strong> · received ${caseDate(item.receivedAt)}<br>
         Removed ${caseDate(item.removedAt)}${item.dueAt ? `<br>Original action due ${caseDate(item.dueAt)}` : ""}</p>
+      ${Number.isSafeInteger(item.pendingCount) && item.pendingCount > 0
+        ? `<p><strong>${item.pendingCount} possible ${item.pendingCount === 1 ? "copy" : "copies"} awaiting review</strong></p>` : ""}
       ${item.availability === "ready"
-        ? `<button type="button" class="btn btn-ghost btn-sm" data-copy-scan="${escapeHtml(item.caseId)}">Find possible copies</button>`
+        ? `<button type="button" class="btn btn-ghost btn-sm" data-copy-scan="${escapeHtml(item.caseId)}">${item.pendingCount > 0 || item.progress?.complete
+          ? "Review possible copies" : item.progress?.examined > 0 ? "Continue checking photos" : "Find possible copies"}</button>`
         : "<p>A copy check is unavailable for this removal.</p>"}
     </article>`).join("") || '<p class="adm-empty">There are no recent removal cases to check.</p>';
   }
@@ -98,12 +103,30 @@ export function mountSafetyCopyReview(section, {current, canStart, setBusy, onAc
     return true;
   }
 
-  cases.addEventListener("click", async event => {
-    const button = event.target.closest("[data-copy-scan]");
-    const caseId = button?.dataset.copyScan;
+  function showCandidates(entries) {
+    const received = new Set(entries.map(item => item.candidate));
+    for (const form of list.querySelectorAll("[data-copy-candidate]")) {
+      const index = form.dataset.copyCandidate;
+      if (received.has(candidates.get(index)?.candidate)) continue;
+      candidates.delete(index);
+      form.remove();
+    }
+    const retained = new Set([...candidates.values()].map(item => item.candidate));
+    for (const item of entries) {
+      if (retained.has(item.candidate)) continue;
+      const index = String(nextIndex++);
+      candidates.set(index, item);
+      list.insertAdjacentHTML("beforeend", candidateForm(item, index));
+    }
+  }
+
+  async function scan(caseId) {
     if (!current() || !canStart() || busy || sources.get(caseId)?.availability !== "ready") return;
-    clearResults();
-    activeCase = caseId;
+    if (activeCase !== caseId) {
+      clearResults();
+      activeCase = caseId;
+    }
+    error.hidden = true;
     results.hidden = false;
     status.textContent = "Checking public photos…";
     working(true);
@@ -112,11 +135,20 @@ export function mountSafetyCopyReview(section, {current, canStart, setBusy, onAc
       if (!current() || activeCase !== caseId) return;
       if (!Array.isArray(result.candidates) || typeof result.limited !== "boolean") throw new Error("The scan could not be confirmed.");
       const entries = result.candidates.map(safeCandidate).filter(Boolean);
-      entries.forEach((item, index) => candidates.set(String(index), item));
-      list.innerHTML = entries.map(candidateForm).join("");
+      showCandidates(entries);
       const count = entries.length;
-      status.textContent = count ? `${count} possible ${count === 1 ? "copy" : "copies"} found.` : "No possible copies surfaced in this scan.";
-      if (result.limited || count !== result.candidates.length) status.textContent += " Some public photos were outside this scan or could not be checked.";
+      status.textContent = count ? `${count} possible ${count === 1 ? "copy" : "copies"} awaiting review.` : "No possible copies awaiting review.";
+      const progress = result.progress;
+      if (progress && Number.isSafeInteger(progress.examined) && Number.isSafeInteger(progress.skipped)) {
+        const checked = progress.examined - progress.skipped;
+        status.textContent += ` ${checked} existing public ${checked === 1 ? "photo" : "photos"} checked.`;
+        if (progress.skipped) status.textContent += ` ${progress.skipped} could not be checked.`;
+        if (!progress.complete) status.textContent += " More existing photos are waiting to be checked.";
+      } else if (result.limited) status.textContent += " Some public photos were outside this scan or could not be checked.";
+      if (result.additionalCandidates) status.textContent += " Review candidates here and refresh to see more.";
+      if (count !== result.candidates.length) status.textContent += " Some candidate links could not be opened.";
+      next.hidden = false;
+      next.textContent = progress && !progress.complete ? "Continue checking" : "Refresh possible copies";
       heading.focus();
     } catch (problem) {
       if (!current() || activeCase !== caseId || accessLost(problem)) return;
@@ -127,7 +159,10 @@ export function mountSafetyCopyReview(section, {current, canStart, setBusy, onAc
     } finally {
       if (current()) working(false);
     }
-  });
+  }
+
+  cases.addEventListener("click", event => { void scan(event.target.closest("[data-copy-scan]")?.dataset.copyScan); });
+  next.addEventListener("click", () => { void scan(activeCase); });
 
   async function save(form, decision, reason, alert) {
     const caseId = activeCase, index = form.dataset.copyCandidate;

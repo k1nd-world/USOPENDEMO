@@ -33,6 +33,7 @@ let replyTargets = {};
 let feedViewer;
 let feedMode = "all";
 let discoveryView = {open:null, query:""};
+let communitySamplesOpen;
 const openThreads = new Set();
 let linkedConversationShown;
 let conversationLookup;
@@ -120,7 +121,8 @@ function addNewCards(root, payload, viewer, mode, request) {
   const pilotHref = availablePilotHref(state.posts, viewer);
   const template = document.createElement("template");
   const ordered = state.posts.filter(post => newIds.has(post.id) || cards.has(`post-${post.id}`)).sort(comparePostDates).reverse();
-  let next = feed.querySelector(".feed-samples"), firstAdded = null;
+  const sampleSection = feed.querySelector(".feed-samples");
+  let next = sampleSection, firstAdded = null;
   for (const post of ordered) {
     if (newIds.has(post.id)) {
       template.innerHTML = renderPost(post, viewer, state, true, request, pilotHref);
@@ -132,6 +134,11 @@ function addNewCards(root, payload, viewer, mode, request) {
     } else {
       next = cards.get(`post-${post.id}`);
     }
+  }
+  if (mode === "all" && sampleSection?.open && !cards.size && communitySamplesOpen === undefined) {
+    const readingSamples = (anchor && sampleSection.contains(anchor)) || sampleSection.contains(document.activeElement);
+    if (readingSamples) communitySamplesOpen = true;
+    else sampleSection.open = false;
   }
   feed.querySelector(":scope > .activity-empty")?.remove();
   if (anchor) window.scrollBy({top:anchor.getBoundingClientRect().top - previousTop, behavior:"instant"});
@@ -283,7 +290,7 @@ function restoreFeedActionFocus(outlet, viewer) {
       || snapshot.viewerId !== (isServerAuthenticated() ? useCurrentUser().id : undefined)) return;
     const root = outlet.querySelector(".feed-wrap");
     if (!root) return;
-    const posts = [...root.querySelectorAll(".post")];
+    const posts = [...root.querySelectorAll(".post")].filter(post => post.getClientRects().length);
     const samePost = posts.find(post => post.id === snapshot.postId);
     let target = matchingControl(snapshot.postId ? samePost : root, snapshot.control);
     if (!target && snapshot.postId) {
@@ -316,6 +323,7 @@ export function renderFeed(outlet) {
     commentDrafts = {};
     replyTargets = {};
     discoveryView = {open:null, query:""};
+    communitySamplesOpen = undefined;
     openThreads.clear();
     feedViewer = viewer?.id;
   }
@@ -341,6 +349,8 @@ export function renderFeed(outlet) {
   const samplePosts = publicMode ? posts.filter((post) => post.sampleDisplayAt) : [];
   const pilotHref = availablePilotHref(allPosts, viewer);
   const renderCard = (post) => renderPost(post, viewer, s, publicMode, request, pilotHref);
+  const sampleCards = samplePosts.map(renderCard).join("");
+  const showSamples = communitySamplesOpen ?? !communityPosts.length;
   const discovery = displayMode === "all" ? null : {profiles:s.profiles, posts:allPosts, viewer, profilePath, isFollowing};
 
   outlet.innerHTML = `
@@ -364,10 +374,13 @@ export function renderFeed(outlet) {
         ${discovery ? peopleDiscoveryHtml(discoveryView, discovery, !posts.length, displayMode === "people") : ""}
         <div class="feed">
           ${communityPosts.map(renderCard).join("")}
-          ${samplePosts.length ? `<section class="feed-samples" aria-labelledby="feed-samples-title">
+          ${samplePosts.length ? (displayMode === "all" ? `<details class="feed-samples" data-community-samples${showSamples ? " open" : ""}>
+            <summary id="feed-samples-title">Sample conversations</summary>
+            ${sampleCards}
+          </details>` : `<section class="feed-samples" aria-labelledby="feed-samples-title">
             <h2 id="feed-samples-title">Sample conversations</h2>
-            ${samplePosts.map(renderCard).join("")}
-          </section>` : ""}
+            ${sampleCards}
+          </section>`) : ""}
           ${!posts.length && !discovery ? '<p class="activity-empty">No posts yet.</p>' : ""}
         </div>
       </section>
@@ -377,6 +390,8 @@ export function renderFeed(outlet) {
   const root = outlet.querySelector(".feed-wrap");
   attachHandlers(root, viewer);
   attachFeedWelcome(root);
+  const samples = root?.querySelector("[data-community-samples]");
+  samples?.querySelector("summary")?.addEventListener("click", () => { communitySamplesOpen = !samples.open; });
   if (updatesAvailable) stopFeedUpdates = mountFeedUpdates(root, {
     checkForUpdates: signal => {
       const params = new URLSearchParams({ view: displayMode === "following" ? "following" : "community" });

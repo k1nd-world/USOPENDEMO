@@ -34,10 +34,10 @@ class Node {
 class Case extends Node {
   constructor(id, textarea, markup, list) {
     super();
-    this.dataset = list.corrections ? {safetyCorrection:id} : {safetyCase:id};
+    this.dataset = {[list.kind]:id};
     this.markup = markup;
     this.list = list;
-    this.elements = {[list.corrections ? "reason" : "reply"]:Object.assign(new Node(), {value:textarea})};
+    this.elements = {[list.kind === "safetyCase" ? "reply" : "reason"]:Object.assign(new Node(), {value:textarea})};
     this.buttons = [new Node(), new Node(), new Node()];
     this.nodes = new Map();
   }
@@ -50,13 +50,17 @@ class Case extends Node {
   remove() { this.isConnected = false; this.list.forms = this.list.forms.filter(form => form !== this); }
 }
 class List extends Node {
-  constructor(corrections = false) { super(); this.forms = []; this.corrections = corrections; }
-  set innerHTML(html) {
-    this.html = html;
-    this.forms = [...html.matchAll(/<form[^>]+data-safety-(?:case|correction)="([^"]+)">[\s\S]*?<textarea[^>]+>([\s\S]*?)<\/textarea>[\s\S]*?<\/form>/g)]
+  constructor(kind = "safetyCase") { super(); this.forms = []; this.kind = kind; }
+  parse(html) {
+    return [...html.matchAll(/<form[^>]+data-(?:safety-case|safety-correction|copy-candidate)="([^"]+)">[\s\S]*?<textarea[^>]*>([\s\S]*?)<\/textarea>[\s\S]*?<\/form>/g)]
       .map(([markup, id, textarea]) => new Case(id, textarea, markup, this));
   }
+  set innerHTML(html) {
+    this.html = html;
+    this.forms = this.parse(html);
+  }
   get innerHTML() { return this.html || ""; }
+  insertAdjacentHTML(_position, html) { this.forms.push(...this.parse(html)); }
   querySelectorAll() { return this.forms; }
   submit(form, status) { this.fire("submit", {target:form, submitter:{value:status}, preventDefault() {}}); }
 }
@@ -64,7 +68,13 @@ class Panel extends Node {
   constructor() {
     super();
     this.children = new Map(["refresh", "rows", "error", "feedback", "count", "corrections", "correction-section"]
-      .map(name => [`[data-safety-inbox-${name}]`, ["rows", "corrections"].includes(name) ? new List(name === "corrections") : new Node()]));
+      .map(name => [`[data-safety-inbox-${name}]`, ["rows", "corrections"].includes(name) ? new List(name === "corrections" ? "safetyCorrection" : "safetyCase") : new Node()]));
+    const copySection = new Node();
+    const children = new Map(["cases", "results", "heading", "status", "error", "candidates", "next"]
+      .map(name => [`[data-copy-${name}]`, name === "candidates" ? new List("copyCandidate") : new Node()]));
+    copySection.querySelector = selector => children.get(selector);
+    copySection.querySelectorAll = () => [];
+    this.children.set("[data-safety-inbox-copy-review]", copySection);
   }
   querySelector(selector) { return this.children.get(selector); }
 }
@@ -111,6 +121,33 @@ test("urgent image complaints show linked original context separately from the c
   assert.match(linked.markup, /&lt;b&gt;The fictional original decision&lt;\/b&gt;/);
   assert.doesNotMatch(linked.markup, /<strong>Action due|must-not-render/);
   assert.match(unlinked.markup, /No original report is linked/);
+});
+
+test("the private copy review continues in batches and preserves an in-progress decision reason", async () => {
+  const source = {...urgent, caseId:"safety_copy_fixture", availability:"ready", pendingCount:1};
+  const candidate = {candidate:"private-fixture-token", type:"post", link:"/feed?post=fixture"};
+  request = async path => path.endsWith("/inbox") ? {rows:[], copyReviews:[source]}
+    : {candidates:[candidate], limited:true, progress:{complete:false, examined:3, skipped:1}};
+  mountSafetyInbox(panel, () => allowed);
+  await flush();
+  const child = name => inbox("copy-review").querySelector(`[data-copy-${name}]`);
+  assert.equal(requests.length, 1);
+  assert.match(child("cases").innerHTML, /1 possible copy awaiting review/);
+  child("cases").fire("click", {target:{closest:() => ({dataset:{copyScan:source.caseId}})}});
+  await flush();
+  const [form] = child("candidates").forms;
+  assert.match(form.markup, /href="\/feed\?post=fixture"/);
+  assert.doesNotMatch(form.markup, /private-fixture-token|<img/);
+  form.elements.reason.value = "Fictional private reason in progress.";
+  assert.match(child("status").textContent, /2 existing public photos checked\. 1 could not be checked\. More existing photos/);
+  assert.equal(child("next").textContent, "Continue checking");
+
+  request = async () => ({candidates:[candidate], limited:true, progress:{complete:true, examined:5, skipped:1}});
+  child("next").fire("click");
+  await flush();
+  assert.equal(child("candidates").forms[0], form);
+  assert.equal(form.elements.reason.value, "Fictional private reason in progress.");
+  assert.equal(child("next").textContent, "Refresh possible copies");
 });
 
 test("refresh and failed saves keep the latest draft and only a confirmed reply changes the row", async () => {

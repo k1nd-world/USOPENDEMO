@@ -161,6 +161,9 @@ class AccountRecovery:
             salt = secrets.token_bytes(16)
             db.execute("UPDATE platform_users SET pin_salt=?,pin_hash=? WHERE user_id=?", (salt, _hash_pin(password, salt), target["user_id"]))
             db.execute("UPDATE auth_sessions SET revoked_at=? WHERE user_id=? AND revoked_at IS NULL", (now.isoformat(), target["user_id"]))
+            # On a verified recovery reset, re-enrol passkeys on trusted devices.
+            if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='passkey_users'").fetchone():
+                db.execute("DELETE FROM passkey_users WHERE user_id=?", (target["user_id"],))
             db.execute("UPDATE owner_staff_grants SET revoked_at=? WHERE user_id=? AND revoked_at IS NULL", (now.isoformat(), target["user_id"]))
             db.execute("UPDATE account_recovery_codes SET used_at=? WHERE recovery_id=?", (now.isoformat(), saved["recovery_id"]))
             db.execute("UPDATE account_recovery_codes SET invalidated_at=? WHERE user_id=? AND recovery_id<>? AND used_at IS NULL AND invalidated_at IS NULL", (now.isoformat(), target["user_id"], saved["recovery_id"]))

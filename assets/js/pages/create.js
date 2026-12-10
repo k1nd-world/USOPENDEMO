@@ -62,9 +62,7 @@ function uploadPreviewHtml() {
   const name = uploadedMedia?.name || PHOTO_LABELS[postPhoto];
   const alt = uploadedMedia ? `Selected image: ${name}` : PHOTO_ALTS[postPhoto];
   return `<figure class="composer-current-photo"><img src="${escapeHtml(src)}" alt="${escapeHtml(alt)}">
-    <figcaption><b>${escapeHtml(name)}</b><span>${uploadedMedia ? "Your uploaded photo" : "Selected sample photo"}</span></figcaption>
-    <div class="composer-photo-actions"><button class="btn btn-ghost btn-sm" type="button" data-photo-remove>Remove photo</button>
-      <button class="btn btn-ghost btn-sm" type="button" data-photo-replace>Replace photo</button></div></figure>`;
+    <figcaption>${escapeHtml(name)}</figcaption></figure>`;
 }
 
 function ownerMatches(owner = draftOwner) {
@@ -163,6 +161,15 @@ function syncPublication(root) {
   if (action) action.disabled = !!publicationStage;
 }
 
+function syncComposerViewport() {
+  const root = composerView?.root;
+  const viewport = globalThis.window?.visualViewport;
+  if (!root?.isConnected || !viewport) return;
+  const covered = Math.round(window.innerHeight - viewport.height - viewport.offsetTop);
+  root.style.setProperty("--composer-keyboard-inset", viewport.scale === 1 && covered > 80 ? `${covered + 8}px` : "0px");
+  root.classList.toggle("composer-tight-viewport", viewport.height < 340 || viewport.scale !== 1);
+}
+
 async function readImage(file) {
   const dataUrl = await new Promise((resolve, reject) => {
     const reader = new FileReader();
@@ -187,6 +194,8 @@ export async function renderCreate(outlet) {
   const visit = ++renderVersion;
   if (!navigationListener && typeof window !== "undefined") {
     window.addEventListener("k1nd:navigate", () => { composerFocus = null; });
+    window.visualViewport?.addEventListener("resize", syncComposerViewport);
+    window.visualViewport?.addEventListener("scroll", syncComposerViewport);
     document.addEventListener("focusin", event => {
       if (event.target === document.body || event.target === document.documentElement) return;
       if (composerView && !composerView.root.contains(event.target)) composerFocus = null;
@@ -213,6 +222,7 @@ export async function renderCreate(outlet) {
       if (!outlet.contains(composerView.root)) outlet.replaceChildren(composerView.root);
       syncDraftStatus();
       syncPublication(composerView.root);
+      syncComposerViewport();
       if (composerFocus?.ownerId === user.id && composerView.root.contains(composerFocus.node)) composerFocus.node.focus({preventScroll:true});
       return;
     }
@@ -237,30 +247,35 @@ export async function renderCreate(outlet) {
     const root = outlet.querySelector(".create-wrap");
     composerView = {ownerId:user.id, root};
     attachComposer(root, user);
+    syncComposerViewport();
   }
 
 }
 
 function fullComposer(user) {
+  const hasPhoto = !!(uploadedMedia || postPhoto);
   return `
     <div class="composer-card composer">
-      <div class="composer-id">
-        <img class="avatar" src="${user.avatarUrl}" alt="">
-        <div class="col">
-          <div class="row gap-8"><b>${escapeHtml(user.displayName)}</b>
-            ${["verified_adult", "verified_u18"].includes(user.verificationStatus) || user.role === "admin" ? `<span class="seal">${sealSvg(13)} Verified</span>` : ""}
-
-          </div>
-          <span class="muted" style="font-size:.82rem">Public sport feed</span>
-        </div>
-      </div>
-      <div class="composer-meta-row"><label>Sport <select data-post-sport>${SPORTS.map((sp) => `<option value="${sp}" ${postSport === sp ? "selected" : ""}>${sp[0].toUpperCase()+sp.slice(1)}</option>`).join("")}</select></label></div>
       <textarea class="composer-primary-input" data-post-input aria-label="Write your post" aria-describedby="post-mention-help" placeholder="Share something about the match, athlete or moment…">${escapeHtml(postDraft)}</textarea>
       <p class="action-error" id="post-caption-error" data-caption-error role="alert" aria-atomic="true" hidden></p>
       <p class="mention-help" id="post-mention-help">Type @ to tag someone.</p>
+      <div class="composer-details">
+        <div class="composer-id">
+          <img class="avatar" src="${escapeHtml(user.avatarUrl)}" alt="">
+          <div class="col">
+            <div class="row gap-8"><b>${escapeHtml(user.displayName)}</b>
+              ${["verified_adult", "verified_u18"].includes(user.verificationStatus) || user.role === "admin" ? `<span class="seal">${sealSvg(13)} Verified</span>` : ""}
+            </div>
+            <span class="muted">Public sport feed</span>
+          </div>
+        </div>
+        <div class="composer-meta-row"><label>Sport <select data-post-sport>${SPORTS.map((sp) => `<option value="${sp}" ${postSport === sp ? "selected" : ""}>${sp[0].toUpperCase()+sp.slice(1)}</option>`).join("")}</select></label></div>
+      </div>
       <div class="composer-photos">
+        <div class="composer-upload-preview" data-upload-preview>${uploadPreviewHtml()}</div>
         <div class="composer-attachment-row">
-          <label class="composer-upload">${photoIcon()} Add your photo<input type="file" accept="${POST_PHOTO_ACCEPT}" data-photo-upload aria-label="Upload or replace photo" aria-describedby="post-photo-help"></label>
+          <label class="composer-upload">${photoIcon()}<span data-photo-upload-label>${hasPhoto ? "Replace photo" : "Add photo"}</span><input type="file" accept="${POST_PHOTO_ACCEPT}" data-photo-upload aria-describedby="post-photo-help"></label>
+          <button class="btn btn-ghost btn-sm" type="button" data-photo-remove ${hasPhoto ? "" : "hidden"}>Remove photo</button>
           <details class="composer-samples"><summary>Sample photos</summary><div class="cp-thumbs">
             ${PHOTO_KEYS.map((k) => `<button type="button" class="cp-thumb ${postPhoto === k ? "sel" : ""}" data-photo="${k}" aria-pressed="${postPhoto === k}" aria-label="${PHOTO_LABELS[k]}"><img src="${DEMO_PHOTOS[k]}" alt="${PHOTO_ALTS[k]}"></button>`).join("")}
           </div></details>
@@ -268,30 +283,29 @@ function fullComposer(user) {
         <p class="composer-photo-help" id="post-photo-help">One photo. Large photos and iPhone HEIC resize automatically. GIFs: up to 1.5 MB. No pornography or sexually intimate images. <a class="text-link" data-link href="/about">Photo rules</a></p>
         <p class="composer-photo-read" data-photo-read-status role="status" aria-live="polite" ${pendingPhoto ? "" : "hidden"}>${pendingPhoto ? PREPARING_PHOTO : ""}</p>
         <p class="action-error" id="post-upload-error" data-upload-error role="alert" aria-atomic="true" hidden></p>
-        <div class="composer-upload-preview" data-upload-preview>${uploadPreviewHtml()}</div>
-        <label class="field composer-photo-description" data-photo-description-panel ${uploadedMedia || postPhoto ? "" : "hidden"}>
+        <label class="field composer-photo-description" data-photo-description-panel ${hasPhoto ? "" : "hidden"}>
           <span>Photo description <small>(optional)</small></span>
           <textarea rows="2" maxlength="300" aria-describedby="post-photo-description-help" data-photo-description>${escapeHtml(photoDescription)}</textarea>
           <small id="post-photo-description-help">Describe the current photo for people who use a screen reader. Review this description if you replace the photo.</small>
         </label>
         <p class="action-error" id="post-photo-description-error" data-description-error role="alert" aria-atomic="true" hidden></p>
       </div>
+      <div class="composer-draft-state composer-draft-compact"><p data-draft-status role="status" aria-live="polite">${escapeHtml(saveStatusCopy())}</p>
+        <button class="btn btn-ghost btn-sm" type="button" data-draft-save-retry ${["partial", "unavailable"].includes(draftStatus) ? "" : "hidden"}>Retry saving draft</button>
+        <button class="btn btn-quiet btn-sm" type="button" data-draft-discard ${hasDraft() ? "" : "disabled hidden"}>Discard draft</button></div>
       <div class="composer-foot">
         <div class="composer-publish-feedback">
           <span class="hint" data-publish-hint>${sealSvg(13)} Checked before it appears in the feed.</span>
           <span data-publish-progress role="status" aria-atomic="true"></span>
+          <p class="action-error" id="post-action-error" data-post-error role="alert" aria-atomic="true" hidden></p>
         </div>
         <button class="btn btn-teal" data-post-submit type="button">Publish</button>
       </div>
-      <p class="action-error" id="post-action-error" data-post-error role="alert" aria-atomic="true" hidden></p>
-      <div class="composer-draft-state composer-draft-compact"><p data-draft-status role="status" aria-live="polite">${escapeHtml(saveStatusCopy())}</p>
-        <button class="btn btn-ghost btn-sm" type="button" data-draft-save-retry ${["partial", "unavailable"].includes(draftStatus) ? "" : "hidden"}>Retry saving draft</button>
-        <button class="btn btn-quiet btn-sm" type="button" data-draft-discard ${hasDraft() ? "" : "disabled hidden"}>Discard draft</button></div>
     </div>`;
 }
 
 function photoIcon() {
-  return `<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.7" style="vertical-align:-2px"><rect x="3" y="5" width="18" height="14" rx="2"/><circle cx="8.5" cy="10" r="1.5"/><path d="M21 16l-5-5-9 8" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+  return `<svg aria-hidden="true" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.7"><rect x="3" y="5" width="18" height="14" rx="2"/><circle cx="8.5" cy="10" r="1.5"/><path d="M21 16l-5-5-9 8" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
 }
 
 function inviteOnlyState() {
@@ -340,7 +354,6 @@ function attachComposer(root, user) {
   const btn = root.querySelector("[data-post-submit]");
   const sportSel = root.querySelector("[data-post-sport]");
   const uploadInput = root.querySelector("[data-photo-upload]");
-  const uploadPreview = root.querySelector("[data-upload-preview]");
   root.querySelector("[data-photo-description]")?.addEventListener("input", event => {
     photoDescription = event.target.value;
     edited("description");
@@ -348,16 +361,21 @@ function attachComposer(root, user) {
   root.addEventListener("focusin", event => { composerFocus = {ownerId:user.id, node:event.target}; });
 
   function showSelectedPhoto(target = root) {
+    const hasPhoto = !!(uploadedMedia || postPhoto);
     target.querySelectorAll("[data-photo]").forEach(item => {
       const selected = item.dataset.photo === postPhoto;
       item.classList.toggle("sel", selected);
       item.setAttribute("aria-pressed", String(selected));
     });
     target.querySelector("[data-upload-preview]").innerHTML = uploadPreviewHtml();
+    const uploadLabel = target.querySelector("[data-photo-upload-label]");
+    if (uploadLabel) uploadLabel.textContent = hasPhoto ? "Replace photo" : "Add photo";
+    const remove = target.querySelector("[data-photo-remove]");
+    if (remove) remove.hidden = !hasPhoto;
     const description = target.querySelector("[data-photo-description]");
     const panel = target.querySelector("[data-photo-description-panel]");
     if (description) description.value = photoDescription;
-    if (panel) panel.hidden = !(uploadedMedia || postPhoto);
+    if (panel) panel.hidden = !hasPhoto;
     syncDraftStatus(target);
   }
   function showDraft() {
@@ -370,8 +388,7 @@ function attachComposer(root, user) {
   function focusCorrection(field = "caption") {
     const target = activeRoot();
     if (!target.isConnected || current() !== "/create") return;
-    const replacement = field === "photo" && (uploadedMedia || postPhoto) && target.querySelector("[data-photo-replace]");
-    (replacement || target.querySelector((ERROR_FIELDS[field] || ERROR_FIELDS.caption)[1]))?.focus();
+    target.querySelector((ERROR_FIELDS[field] || ERROR_FIELDS.caption)[1])?.focus();
   }
   function edited(field) {
     if (field) errors[field] = "";
@@ -442,14 +459,8 @@ function attachComposer(root, user) {
     edited("photo");
     return input;
   }
-  uploadPreview?.addEventListener("click", event => {
-    if (!sameOwner()) return;
-    if (event.target.closest("[data-photo-remove]")) {
-      removeSelectedPhoto().focus({preventScroll:true});
-    } else if (event.target.closest("[data-photo-replace]")) {
-      uploadInput.value = "";
-      uploadInput.click();
-    }
+  root.querySelector("[data-photo-remove]")?.addEventListener("click", () => {
+    if (sameOwner()) removeSelectedPhoto().focus({preventScroll:true});
   });
   uploadInput?.addEventListener("change", async () => {
     if (!sameOwner()) return;

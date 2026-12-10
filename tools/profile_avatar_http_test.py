@@ -195,16 +195,23 @@ class ProfileAvatarHTTPTest(unittest.TestCase):
     def test_copy_review_for_a_withdrawn_avatar_cannot_remove_a_new_replacement(self):
         author = self.member("courtavatar", without_photo=True)
         candidate_author = self.member("copyavatar", without_photo=True)
-        for member in (author, candidate_author):
-            photo = self.image_save(member, "navy")
-            self.assertEqual(self.staff.call(QUEUE, {"id":photo["id"], "decision":"approve"})[0], 200)
+        original = self.image_save(author, "navy")
+        self.assertEqual(self.staff.call(QUEUE, {"id":original["id"], "decision":"approve"})[0], 200)
         original_url = self.public_profile("courtavatar")["avatarUrl"]
-        candidate_url = self.public_profile("copyavatar")["avatarUrl"]
         _, report = self.report_photo(self.guest, original_url, "Fictional avatar copy review exercise.")
         case_id = report["id"]
         self.assertEqual(self.staff.call("/api/safety/resolve", {"id":case_id, "status":"remove",
                          "reply":"We reviewed and removed the fictional profile photo."})[0], 200)
         self.assertEqual(self.request_binary(self.guest, original_url)[0], 404)
+        self.assertEqual(self.staff.call("/api/safety/copy-review/scan", {"caseId":case_id})[1]["candidates"], [])
+        photo = self.image_save(candidate_author, "navy")
+        review = self.app["SAFETY_INTAKE"].copy_review
+        review.run_pending()
+        self.assertEqual(review.cases()[0]["pendingCount"], 0, "Unapproved photos must not enter the public queue.")
+        self.assertEqual(self.staff.call(QUEUE, {"id":photo["id"], "decision":"approve"})[0], 200)
+        candidate_url = self.public_profile("copyavatar")["avatarUrl"]
+        review.run_pending()
+        self.assertEqual(review.cases()[0]["pendingCount"], 1)
         candidate_result = self.staff.call("/api/safety/copy-review/scan", {"caseId":case_id})[1]["candidates"]
         self.assertEqual([(item["type"], item["link"]) for item in candidate_result], [("avatar", candidate_url)])
         self.assertEqual(self.request_binary(self.guest, candidate_url)[0], 200)

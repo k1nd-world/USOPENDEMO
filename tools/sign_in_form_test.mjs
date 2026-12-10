@@ -5,15 +5,17 @@ import { setStaffAccessConfig } from "../assets/js/lib/staffAccess.js";
 
 const pages = new URL("../assets/js/pages/", import.meta.url);
 const stub = (path, exports) => mock.module(new URL(path, pages), { exports });
-let authenticated, user, login, calls, destination, toasts, outlet, form;
+let authenticated, user, login, calls, destination, toasts, outlet, form, passkeyAvailable, passkeyAttempt;
 stub("../store.js?v=4.24.1.brand1", { useCurrentUser:() => user, isServerAuthenticated:() => authenticated });
 stub("../serverPlatform.js?v=4.24.1.brand1", { loginServerSession:async (...args) => { calls.push(args); return login(...args); } });
+stub("../lib/passkeys.js", {supportsPasskeys:() => passkeyAvailable, usePasskey:(signal) => passkeyAttempt(signal),
+  passkeyError:problem => problem.message});
 stub("../lib/router.js", { navigate:path => { destination = path; } });
 stub("../lib/ui.js", { toast:message => toasts.push(message) });
 const { renderSignIn, signInDestination } = await import(new URL("signIn.js", pages));
 
 class Node {
-  constructor() { this.value = ""; this.disabled = false; this.required = false; this.hidden = false; this.textContent = ""; this.pattern = ""; this.attrs = new Map(); this.events = new Map(); }
+  constructor() { this.isConnected = true; this.value = ""; this.disabled = false; this.required = false; this.hidden = false; this.textContent = ""; this.pattern = ""; this.attrs = new Map(); this.events = new Map(); }
   setAttribute(key, value) { this.attrs.set(key, value); }
   removeAttribute(key) { this.attrs.delete(key); if (key === "pattern") this.pattern = ""; }
   addEventListener(type, callback) { this.events.set(type, [...this.events.get(type) || [], callback]); }
@@ -42,7 +44,8 @@ beforeEach(() => {
   setStaffAccessConfig({staffPasswordRequired:false});
   authenticated = false; user = { id:"fictional", displayName:"Fictional Player", personalProfile:true };
   calls = []; destination = null; toasts = []; login = async () => ({});
-  globalThis.window = { location:{ search:"" } }; globalThis.document = { activeElement:null };
+  passkeyAvailable = false; passkeyAttempt = async () => {};
+  globalThis.window = Object.assign(new EventTarget(), { location:{ search:"" } }); globalThis.document = { activeElement:null };
   mock.timers.enable({ apis:["setTimeout"] }); render();
 });
 afterEach(() => mock.timers.reset());
@@ -193,4 +196,18 @@ test("continuations are restricted to existing paths and validated conversation 
   authenticated = true; render("?next=conversation&post=p2&reply=c7&tab=replies");
   assert.match(outlet.innerHTML, /Return to conversation/);
   assert.match(outlet.innerHTML, /href="\/feed\?post=p2&amp;reply=c7&amp;tab=replies"/);
+});
+
+test("passkey sign-in preserves the conversation continuation and password fallback", async () => {
+  passkeyAvailable = true;
+  render("?next=conversation&post=p2&reply=c7");
+  const button = form.querySelector("[data-passkey-sign-in]");
+  assert.equal(button.hidden, false);
+  passkeyAttempt = async () => { throw new Error("The device prompt closed."); };
+  await button.fire("click");
+  assert.equal(error().textContent, "The device prompt closed.");
+  assert.equal(submit().disabled, false);
+  passkeyAttempt = async signal => { assert.equal(signal.aborted, false); };
+  await button.fire("click");
+  assert.equal(destination, "/feed?post=p2&reply=c7&tab=posts");
 });

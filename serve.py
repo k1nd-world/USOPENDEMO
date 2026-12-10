@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-from http.cookies import SimpleCookie
+from http.cookies import CookieError, SimpleCookie
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 import hashlib
@@ -29,6 +29,8 @@ from tournament_operations import TournamentOperations
 from platform_store import InvalidProfileInvitation, PlatformStore, _hash_pin
 from phone_authentication import PhoneAuthentication, PhoneCodeInvalid, PhoneCodeRequired
 from member_notifications import MemberNotifications
+from home_screen_push import DEVICE_AGE, HomeScreenPush
+from passkeys import CHALLENGE_SECONDS, PasskeyLimited, Passkeys, available as passkeys_available, relying_party
 from member_safety import MemberSafetyStore
 from safety_alerts import SafetyAlerts
 from safety_drill import SafetyDrill
@@ -66,11 +68,13 @@ EVIDENCE = EvidenceStore(ROOT)
 PLATFORM = PlatformStore(ROOT, EVIDENCE)
 OWNER_ACCESS = OwnerAccess(PLATFORM)
 PHONE_AUTH = PhoneAuthentication(PLATFORM, _hash_pin, os.environ.get("K1ND_OWNER_PROFILE_ID"))
+PASSKEYS = Passkeys(PLATFORM, PHONE_AUTH)
 ACCOUNT_RECOVERY = AccountRecovery(PLATFORM, OWNER_ACCESS)
 POST_LINK_REMOVAL = PostLinkRemoval(PLATFORM)
 SOCIAL = SocialStore(PLATFORM)
 POST_MANAGEMENT = PostManagement(PLATFORM)
 NOTIFICATIONS = MemberNotifications(PLATFORM)
+HOME_SCREEN_PUSH = HomeScreenPush(PLATFORM, NOTIFICATIONS)
 MEMBER_SAFETY = MemberSafetyStore(PLATFORM, EVIDENCE)
 SUBMISSIONS = SubmissionStore(PLATFORM, EVIDENCE)
 CONTEXT = ContextualAdapter()
@@ -98,8 +102,11 @@ PHOTO_PREPARATION_SLOT = Lock()
 HOSTED_MEDIA_ENABLED = platform.system() == "Linux" or bool(os.environ.get("K1ND_MEDIA_MODEL_DIR"))
 COOKIE_NAME = "k1nd_session"
 ARENA_COOKIE_NAME = "k1nd_arena_session"
-APP_MODULE_PREFIX = "/assets/december-2026-r33/js/"
+PASSKEY_COOKIE_NAME = "k1nd_passkey_request"
+PUSH_DEVICE_COOKIE = "k1nd_push_device"
+APP_MODULE_PREFIX = "/assets/december-2026-r34/js/"
 PREVIOUS_APP_MODULE_PREFIXES = (
+    "/assets/december-2026-r33/js/",
     "/assets/december-2026-r32/js/",
     "/assets/december-2026-r31/js/",
     "/assets/december-2026-r30/js/",
@@ -174,7 +181,7 @@ class SPAHandler(SimpleHTTPRequestHandler):
         # Resolve using the static handler's own decoding and normalization.
         # GET and HEAD both pass here before a file can be opened.
         target = Path(self.translate_path(self.path)).resolve()
-        pages = {"index.html", "demo-rehearsal.html", "moderation-test.html"}
+        pages = {"index.html", "demo-rehearsal.html", "moderation-test.html", "site.webmanifest", "push-sw.js"}
         public_dirs = [ROOT / "assets" / name for name in ("css", "fonts", "images", "js")]
         if target == ROOT:
             self.path = "/index.html"
@@ -201,12 +208,12 @@ class SPAHandler(SimpleHTTPRequestHandler):
         return str(self.client_address[0])[:120]
 
     def end_headers(self):
-        if self.path.partition("?")[0] == "/index.html":
+        if self.path.partition("?")[0] in {"/index.html", "/push-sw.js", "/site.webmanifest"}:
             self.send_header("Cache-Control", "no-cache")
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("X-Frame-Options", "DENY")
         self.send_header("Referrer-Policy", "no-referrer")
-        self.send_header("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
+        self.send_header("Permissions-Policy", "camera=(), microphone=(), geolocation=(), publickey-credentials-create=(self), publickey-credentials-get=(self)")
         self.send_header("Cross-Origin-Resource-Policy", "same-origin")
         if self.request_is_secure():
             self.send_header("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
@@ -314,9 +321,14 @@ class SPAHandler(SimpleHTTPRequestHandler):
         clean = self.path.split("?", 1)[0]
         try:
             if clean == "/api/auth/login": return self.handle_login()
+            if clean in {"/api/auth/passkeys/start", "/api/auth/passkeys/finish",
+                         "/api/profile/passkeys/start", "/api/profile/passkeys/finish",
+                         "/api/profile/passkeys/remove", "/api/profile/sessions/revoke-others"}:
+                return self.handle_passkey_access(clean)
             if clean in {"/api/profile/phone-auth/start", "/api/profile/phone-auth/confirm", "/api/profile/phone-auth/disable"}:
                 session = self.require_session()
-                payload = self.read_json(limit=1024)
+                self.close_connection = True
+                payload = self.read_json(limit=8 * 1024)
                 if not isinstance(payload, dict):
                     raise ValueError("Complete the phone verification form.")
                 if clean.endswith("/start"):
@@ -327,6 +339,8 @@ class SPAHandler(SimpleHTTPRequestHandler):
                     result = PHONE_AUTH.disable(session, payload.get("password"), payload.get("code"))
                 return self.send_json(200, {"ok": True, **result})
             if clean == "/api/auth/logout": return self.handle_logout()
+            if clean in {"/api/notifications/push/subscribe", "/api/notifications/push/unsubscribe"}:
+                return self.handle_push_settings(clean.endswith("/subscribe"))
             if clean == "/api/notifications/read":
                 self.close_connection = True
                 recipient = self.require_session(csrf=True)["user"]["id"]
@@ -498,6 +512,8 @@ class SPAHandler(SimpleHTTPRequestHandler):
             return self.send_json(404, {"ok": False, "error": "Unknown API route"})
         except AuthRequired as error:
             return self.send_json(401, {"ok": False, "error": str(error)})
+        except PasskeyLimited as error:
+            return self.send_json(429, {"ok": False, "error": str(error)})
         except PhoneCodeRequired as error:
             return self.send_json(401, {"ok": False, "code": "phone_code_required", "error": str(error)})
         except PhoneCodeInvalid as error:
@@ -527,6 +543,65 @@ class SPAHandler(SimpleHTTPRequestHandler):
         except Exception as error:
             return self.send_json(500, {"ok": False, "error": f"Server operation failed: {type(error).__name__}"})
 
+    def cookie_value(self, name):
+        try:
+            morsel = SimpleCookie(self.headers.get("Cookie", "")).get(name)
+            return morsel.value if morsel else None
+        except (CookieError, ValueError, TypeError):
+            return None
+
+    def push_personal_session(self, *, csrf=True):
+        session = self.require_session(csrf=csrf)
+        if session["user"].get("personalProfile") is not True:
+            raise Forbidden("Use a personal profile for Home Screen notifications.")
+        return session
+
+    def handle_push_settings(self, subscribe):
+        self.close_connection = True
+        session = self.push_personal_session()
+        payload = self.read_json(limit=4096)
+        if not isinstance(payload, dict):
+            raise ValueError("Complete the Home Screen notifications form.")
+        device = self.cookie_value(PUSH_DEVICE_COOKIE)
+        if subscribe:
+            device = HOME_SCREEN_PUSH.subscribe(session, payload, device)
+            cookie = self.session_cookie(PUSH_DEVICE_COOKIE, device, int(DEVICE_AGE.total_seconds()))
+        else:
+            HOME_SCREEN_PUSH.unsubscribe(session, payload, device)
+            cookie = self.session_cookie(PUSH_DEVICE_COOKIE, "", 0)
+        return self.send_json(200, {"ok": True, "subscribed": subscribe}, {"Set-Cookie": cookie})
+
+    def handle_passkey_access(self, clean):
+        self.close_connection = True
+        origin = self.headers.get("Origin", "")
+        rp_id = relying_party(origin, self.server.server_port, hosted=SECURE_COOKIES)
+        if not passkeys_available() and clean != "/api/profile/sessions/revoke-others":
+            raise ValueError("Passkeys are unavailable here. Use your password to sign in.")
+        payload = self.read_json(limit=48 * 1024)
+        if not isinstance(payload, dict):
+            raise ValueError("Complete the account security form.")
+        if clean == "/api/auth/passkeys/start":
+            if self.current_session():
+                raise Forbidden("Sign out before signing in with a passkey.")
+            reference, result = PASSKEYS.start_login(origin, rp_id, self.request_client_address())
+            return self.send_json(200, {"ok": True, **result},
+                                  {"Set-Cookie": self.session_cookie(PASSKEY_COOKIE_NAME, reference, CHALLENGE_SECONDS)})
+        if clean == "/api/auth/passkeys/finish":
+            if self.current_session():
+                raise Forbidden("Sign out before signing in with a passkey.")
+            session = PASSKEYS.finish_login(self.cookie_value(PASSKEY_COOKIE_NAME), payload.get("credential"), origin)
+            return self.send_session(session)
+        session = self.require_session()
+        if clean == "/api/profile/passkeys/start":
+            result = PASSKEYS.start_registration(session, payload, origin, rp_id)
+        elif clean == "/api/profile/passkeys/finish":
+            result = PASSKEYS.finish_registration(session, payload, origin)
+        elif clean == "/api/profile/passkeys/remove":
+            result = PASSKEYS.remove(session, payload)
+        else:
+            result = PASSKEYS.revoke_other_sessions(session, payload)
+        return self.send_json(200, {"ok": True, **result})
+
     def handle_login(self):
         payload = self.read_json()
         if not isinstance(payload, dict):
@@ -538,6 +613,7 @@ class SPAHandler(SimpleHTTPRequestHandler):
     def send_session(self, session, status=200):
         cookie = self.session_cookie(COOKIE_NAME, session["token"], 28800)
         user = session["user"]
+        HOME_SCREEN_PUSH.rebind(self.cookie_value(PUSH_DEVICE_COOKIE), session)
         payload = {"ok": True, "authenticated": True, "user": user, "csrfToken": session["csrfToken"],
                    "expiresAt": session["expiresAt"], "social": SOCIAL.snapshot(user["id"]),
                    "myReports": MEMBER_SAFETY.reports_for(user), "ownerAccess": OWNER_ACCESS.status(session),
@@ -1310,6 +1386,8 @@ class SPAHandler(SimpleHTTPRequestHandler):
             if clean == "/api/owner/status":
                 session = self.require_session(csrf=False)
                 return self.send_json(200, {"ok": True, "ownerAccess": OWNER_ACCESS.status(session)})
+            if clean == "/api/profile/passkeys":
+                return self.send_json(200, {"ok": True, **PASSKEYS.settings(self.require_session(csrf=False))})
             if clean == "/api/profile/phone-auth":
                 session = self.require_session(csrf=False)
                 return self.send_json(200, {"ok": True, **PHONE_AUTH.status(session)})
@@ -1323,6 +1401,10 @@ class SPAHandler(SimpleHTTPRequestHandler):
                 actor = self.safety_drill_role(session)
                 return self.send_json(200, {"ok": True, **SAFETY_DRILL.view(actor),
                     "canStart": actor == "primary" and OWNER_ACCESS.status(session)["unlocked"]})
+            if clean == "/api/notifications/push":
+                session = self.push_personal_session(csrf=False)
+                return self.send_json(200, {"ok": True, **HOME_SCREEN_PUSH.status(session["user"]["id"],
+                    self.cookie_value(PUSH_DEVICE_COOKIE))})
             if clean in {"/api/notifications", "/api/notifications/unread"}:
                 recipient = self.require_session(csrf=False)["user"]["id"]
                 if clean.endswith("/unread"):
@@ -1504,7 +1586,11 @@ if __name__ == "__main__":
         print("Public/LAN binding enabled explicitly. Use HTTPS outside a trusted local network.")
     with ThreadingHTTPServer((host, port), SPAHandler) as server:
         SAFETY_ALERTS.start()
+        SAFETY_INTAKE.copy_review.start()
+        HOME_SCREEN_PUSH.start()
         try:
             server.serve_forever()
         finally:
+            HOME_SCREEN_PUSH.stop()
+            SAFETY_INTAKE.copy_review.stop()
             SAFETY_ALERTS.stop()

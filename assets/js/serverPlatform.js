@@ -82,6 +82,13 @@ export async function loginServerSession(userId, pin, phoneCode) {
   return acceptSession(payload);
 }
 
+export async function signInWithPasskey(credential, signal) {
+  const payload = await serverRequest("/api/auth/passkeys/finish", {
+    method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify({credential}), signal,
+  });
+  return acceptSession(payload);
+}
+
 async function acceptSession(payload) {
   session = { authenticated:true, user:payload.user, csrfToken:payload.csrfToken, expiresAt:payload.expiresAt };
   setOwnerAccess(payload.ownerAccess, payload.user);

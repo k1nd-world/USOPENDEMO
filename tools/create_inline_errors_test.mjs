@@ -232,9 +232,8 @@ test("a late failure does not overwrite a corrected draft's error state", async 
   assert.equal(input().value, "A newer fictional draft.");
 });
 
-async function photoAction(name) {
-  await preview().fire("click",{closest:selector => selector===`[data-photo-${name}]` ? {} : null});
-}
+const removePhoto = () => root.querySelector("[data-photo-remove]");
+const photoLabel = () => root.querySelector("[data-photo-upload-label]");
 async function reopen() {
   ({renderCreate}=await import(new URL(`create.js?inline-fixture=${++sequence}`,pages)));
   outlet=new Outlet(); root=outlet.root; await renderCreate(outlet);
@@ -269,7 +268,7 @@ test("replacing a photo keeps the caption and description editable, including af
   await root.querySelector("[data-photo-description]").fire("input");
   await action().fire("click");
   assert.equal(calls.at(-1).imageAlt, "A tennis ball on a grass court.");
-  await photoAction("remove");
+  await removePhoto().fire("click");
   await choose(photo({name:"private-device-name.png"}));
   await action().fire("click");
   assert.equal(calls.at(-1).imageAlt, "Photo attached to this post");
@@ -320,18 +319,23 @@ test("attachment and description failures point to the right control and retain 
 });
 
 test("sample and uploaded photos have one visible current preview and explicit removal", async () => {
+  assert.equal(photoLabel().textContent, "Add photo");
+  assert.equal(removePhoto().hidden, true);
+  assert.ok(outlet.innerHTML.indexOf("data-post-input") < outlet.innerHTML.indexOf("data-post-sport"));
   write("A caption stays through photo changes.");
   await root.sample.fire("click");
-  assert.match(preview().innerHTML,/Selected sample photo/);
-  assert.match(preview().innerHTML,/Remove photo/);
-  assert.match(preview().innerHTML,/Replace photo/);
+  assert.match(preview().innerHTML,/Fictional sample/);
+  assert.equal(removePhoto().hidden, false);
+  assert.equal(photoLabel().textContent, "Replace photo");
   await choose(photo());
-  assert.match(preview().innerHTML,/Your uploaded photo/);
-  assert.doesNotMatch(preview().innerHTML,/Selected sample photo/);
+  assert.match(preview().innerHTML,/Selected image: fictional\.png/);
+  assert.doesNotMatch(preview().innerHTML,/Fictional sample/);
   await choose(undefined);
   assert.match(preview().innerHTML,/fictional.png/);
-  await photoAction("remove");
+  await removePhoto().fire("click");
   assert.equal(preview().innerHTML,"");
+  assert.equal(removePhoto().hidden, true);
+  assert.equal(photoLabel().textContent, "Add photo");
   assert.equal(input().value,"A caption stays through photo changes.");
   assert.equal(drafts.get(user.id).draft.upload,null);
   assert.equal(upload().focused,true);
@@ -343,7 +347,7 @@ test("an old file read cannot bring back a removed photo or override a sample se
   const pending=upload().fire("change");
   await Promise.resolve();
   const reader=readers.at(-1);
-  await photoAction("remove");
+  await removePhoto().fire("click");
   reader.result="data:image/png;base64,TEFURQ=="; reader.onload(); await pending;
   assert.equal(preview().innerHTML,"");
   upload().files=[photo({name:"second-late.png",deferred:true})];
@@ -352,7 +356,7 @@ test("an old file read cannot bring back a removed photo or override a sample se
   const next=readers.at(-1);
   await root.sample.fire("click");
   next.result="data:image/png;base64,TEFURQ=="; next.onload(); await second;
-  assert.match(preview().innerHTML,/Selected sample photo/);
+  assert.match(preview().innerHTML,/Fictional sample/);
   assert.doesNotMatch(preview().innerHTML,/second-late/);
 });
 

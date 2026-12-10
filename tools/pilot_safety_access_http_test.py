@@ -101,6 +101,40 @@ class PilotSafetyAccessTest(unittest.TestCase):
         self.assertEqual(primary.call(base + "/disable", {"password":PASSWORD, "code":code()})[0], 200)
         self.assertEqual(Client(self.base).login("member_n1m", PASSWORD)[0], 200)
 
+    def test_hosted_moderator_can_opt_in_and_keep_inbox_access_with_a_backup_code(self):
+        moderator, old_session, wrong_role = Client(self.base), Client(self.base), self.client("cass1e")
+        for client in (moderator, old_session):
+            self.assertEqual(client.login("u_admin", OWNER_PASSWORD)[0], 200)
+        base = "/api/profile/phone-auth"
+        self.assertEqual(moderator.call(base)[1], {"ok":True, "eligible":True, "enabled":False})
+        self.assertEqual(moderator.call("/api/safety/inbox")[0], 200, "Unenrolled moderators retain access after upgrade.")
+        self.assertEqual(wrong_role.call(base)[1], {"ok":True, "eligible":False, "enabled":False})
+        self.assertEqual(moderator.call(base + "/start", {"password":PASSWORD})[0], 403)
+        self.assertEqual(moderator.call(base + "/start", {"password":OWNER_PASSWORD}, csrf=False)[0], 403)
+        with patch.dict(os.environ, {"K1ND_MODERATOR_PASSWORD":""}):
+            self.assertEqual(moderator.call(base)[1], {"ok":True, "eligible":False, "enabled":False})
+            self.assertEqual(moderator.call(base + "/start", {"password":OWNER_PASSWORD})[0], 403)
+
+        now = datetime.now(timezone.utc).replace(second=0, microsecond=0) + timedelta(seconds=10)
+        self.app["PHONE_AUTH"].clock = lambda: now
+        status, setup = moderator.call(base + "/start", {"password":OWNER_PASSWORD})
+        self.assertEqual(status, 200, setup)
+        code = self.generate_code(base64.b32decode(setup["key"]), int(now.timestamp())//30)
+        status, result = moderator.call(base + "/confirm", {"code":code})
+        self.assertEqual(status, 200, result)
+        self.assertEqual(old_session.call("/api/safety/inbox")[0], 401)
+        self.assertEqual(moderator.call("/api/safety/inbox")[0], 200)
+        attempt = Client(self.base)
+        status, missing = attempt.login("u_admin", OWNER_PASSWORD)
+        self.assertEqual((status, missing["code"]), (401, "phone_code_required"))
+        with self.assertRaises(sqlite3.IntegrityError):
+            self.app["PLATFORM"].authenticate("u_admin", OWNER_PASSWORD)
+        backup = result["backupCodes"][0]
+        credentials = {"userId":"u_admin", "pin":OWNER_PASSWORD, "phoneCode":backup}
+        self.assertEqual(attempt.call("/api/auth/login", credentials)[0], 200)
+        self.assertEqual(attempt.call("/api/safety/inbox")[0], 200)
+        self.assertEqual(Client(self.base).call("/api/auth/login", credentials)[0], 403)
+
     def test_delayed_clearly_labelled_drill_is_separate_from_the_live_inbox(self):
         primary, backup, witness = self.client("n1m"), self.client("cass1e"), self.client("bystander")
         alerts = self.app["SAFETY_ALERTS"]
