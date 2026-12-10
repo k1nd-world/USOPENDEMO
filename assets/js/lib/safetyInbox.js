@@ -12,6 +12,7 @@ const TYPE_LABELS = {
 const URGENT = new Set(["child-safety", "immediate-safety", "intimate-image", "intimate-complaint"]);
 const OUTCOMES = new Set(["reviewing", "closed", "hold", "restore", "remove"]);
 const CONTRIBUTION_LABELS = {post:"Post", comment:"Reply", reaction:"Matchday reaction"};
+const ORIGINAL_REPORT_STATUS = {received:"Received", reviewing:"In review", closed:"Decision recorded"};
 const AVATAR_REMOVE_LABEL = "Remove profile photo and close";
 const DATE = new Intl.DateTimeFormat("en-GB", {
   day:"numeric", month:"short", year:"numeric", hour:"2-digit", minute:"2-digit",
@@ -48,6 +49,9 @@ function caseRow(item, draft) {
   const removal = item.canRemove && Boolean(target);
   const urgent = URGENT.has(item.kind);
   const standing = item.standing === "depicted" ? "Person depicted" : item.standing === "representative" ? "Authorised representative" : "";
+  const original = item.kind === "intimate-complaint" ? item.originalReport : null;
+  const originalStatus = original && Object.hasOwn(ORIGINAL_REPORT_STATUS, original.status)
+    ? ORIGINAL_REPORT_STATUS[original.status] : "Unavailable";
   return `<form class="review-item safety-inbox-case" data-safety-case="${escapeHtml(item.id)}">
     <div class="review-item-head"><div><strong>${TYPE_LABELS[item.kind] || "Safety request"}</strong>
       ${urgent ? '<span class="badge badge-warn">Priority</span>' : ""}
@@ -55,6 +59,10 @@ function caseRow(item, draft) {
       <span class="badge" data-safety-case-status>${item.status === "reviewing" ? "In review" : "Received"}</span></div>
       <span>Received ${caseDate(item.created_at)}</span></div>
     ${item.due_at ? `<p><strong>Action due</strong> ${caseDate(item.due_at)}</p>` : ""}
+    ${original ? `<p><strong>Original intimate image report</strong> · ${originalStatus}<br>
+      Received ${caseDate(original.createdAt)}${original.dueAt ? `<br>Original action due ${caseDate(original.dueAt)}` : ""}</p>
+      ${original.reply ? `<details><summary>Response on the original report</summary><p class="reported-content">${escapeHtml(original.reply)}</p></details>` : ""}`
+      : item.kind === "intimate-complaint" ? "<p>No original report is linked. Check the complaint details.</p>" : ""}
     ${urgent ? item.acknowledgedAt ? `<p>Alert acknowledged ${caseDate(item.acknowledgedAt)}</p>`
       : '<button class="btn btn-ghost btn-sm" type="button" data-safety-ack>Acknowledge alert</button>' : ""}
     ${profilePhoto && !item.target ? "<p>The reported version is no longer public.</p>"

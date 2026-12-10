@@ -96,6 +96,23 @@ test("access gating and safe local links protect the private inbox", async () =>
   assert.equal(inbox("count").textContent, "2 open");
 });
 
+test("urgent image complaints show linked original context separately from the complaint", async () => {
+  const complaint = {...urgent, id:"safety_complaint", kind:"intimate-complaint", due_at:null,
+    originalReport:{status:"closed", createdAt:urgent.created_at, dueAt:urgent.due_at,
+      reply:"<b>The fictional original decision</b>", reference:"must-not-render"}};
+  request = async () => ({rows:[complaint, {...complaint, id:"safety_unlinked", originalReport:null}]});
+  mountSafetyInbox(panel, () => allowed);
+  await flush();
+  const [linked, unlinked] = inbox("rows").forms;
+  assert.match(linked.markup, /Intimate image complaint/);
+  assert.match(linked.markup, /Priority/);
+  assert.match(linked.markup, /Original intimate image report<\/strong> · Decision recorded/);
+  assert.match(linked.markup, /Original action due <time datetime="2026-12-10T10:00:00.000Z"/);
+  assert.match(linked.markup, /&lt;b&gt;The fictional original decision&lt;\/b&gt;/);
+  assert.doesNotMatch(linked.markup, /<strong>Action due|must-not-render/);
+  assert.match(unlinked.markup, /No original report is linked/);
+});
+
 test("refresh and failed saves keep the latest draft and only a confirmed reply changes the row", async () => {
   mountSafetyInbox(panel, () => allowed);
   await flush();

@@ -17,6 +17,7 @@ CONTENT_ID = re.compile(r"[A-Za-z0-9_.-]{1,160}")
 REACTION_ID = re.compile(r"arena_msg_[0-9a-f]{32}")
 PUBLIC_AVATAR_LINK = re.compile(r"/api/profile/avatars/([0-9a-f]{32})\.jpg")
 CORRECTION_REPLY = "The safety team reviewed this removal and restored the contribution."
+ORIGINAL_REPORT_ERROR = "We couldn’t link that complaint to the original report. Check the private reference or leave it blank to continue."
 EMAIL = re.compile(r"[^\s@]+@[^\s@]+\.[^\s@]+")
 
 
@@ -25,6 +26,10 @@ class SafetyIntakeLimited(ValueError):
 
 
 class DuplicateSafetyIntake(ValueError):
+    pass
+
+
+class InvalidOriginalSafetyReference(ValueError):
     pass
 
 
@@ -55,6 +60,11 @@ class SafetyIntake:
                 CREATE TABLE IF NOT EXISTS safety_intake_member_reports (
                     case_id TEXT PRIMARY KEY REFERENCES safety_intake(id),
                     report_id TEXT NOT NULL UNIQUE REFERENCES member_reports(report_id)
+                );
+                CREATE TABLE IF NOT EXISTS safety_intake_complaints (
+                    case_id TEXT PRIMARY KEY REFERENCES safety_intake(id),
+                    original_case_id TEXT NOT NULL REFERENCES safety_intake(id),
+                    CHECK (case_id <> original_case_id)
                 );
                 CREATE TABLE IF NOT EXISTS safety_intake_hidden (
                     user_id TEXT NOT NULL REFERENCES platform_users(user_id), link TEXT NOT NULL,
@@ -104,7 +114,17 @@ class SafetyIntake:
         kind = payload.get("kind")
         if not isinstance(kind, str) or kind not in KINDS:
             raise ValueError("Choose what you want to report or complain about.")
+        if "originalReference" in payload and kind != "intimate-complaint":
+            raise ValueError("An original report reference is only for intimate image complaints.")
+        original_ref = payload.get("originalReference", "")
+        if not isinstance(original_ref, str):
+            raise InvalidOriginalSafetyReference(ORIGINAL_REPORT_ERROR)
+        original_ref = original_ref.strip().lower()
+        if original_ref and (not REFERENCE.fullmatch(original_ref) or original_ref == ref):
+            raise InvalidOriginalSafetyReference(ORIGINAL_REPORT_ERROR)
         link = self.content_link(payload.get("link", ""))
+        if link and original_ref:
+            raise ValueError("Leave the content link blank when you enter the original report’s reference.")
         target = self._target(link)
         if target and target[0] == "reaction":
             link = "/arena?" + urlencode({"reaction": target[1]})
@@ -115,6 +135,8 @@ class SafetyIntake:
             raise ValueError("Describe what happened in 12–1,600 characters.")
         if not isinstance(contact, str) or len(contact.strip()) > 160 or (contact.strip() and not EMAIL.fullmatch(contact.strip())):
             raise ValueError("Enter a valid email address for private follow-up.")
+        if original_ref and (original_ref in details.lower() or original_ref in contact.lower()):
+            raise ValueError("Keep the original private reference in its own field.")
         standing, good_faith = "", False
         if kind == "intimate-image":
             standing = payload.get("standing")
@@ -124,16 +146,27 @@ class SafetyIntake:
         now = datetime.now(timezone.utc)
         created = now.isoformat()
         details, contact = details.strip(), contact.strip()
-        values = (kind, link, details, contact, standing, int(good_faith))
         with self.lock, self.platform.connect() as db:
             db.execute("BEGIN IMMEDIATE")
+            original_id = None
+            if original_ref:
+                original = db.execute("""SELECT id,link FROM safety_intake
+                    WHERE reference_hash=? AND kind='intimate-image'""", (self.reference_hash(original_ref),)).fetchone()
+                if not original:
+                    raise InvalidOriginalSafetyReference(ORIGINAL_REPORT_ERROR)
+                original_id, link = original["id"], original["link"]
+            values = (kind, link, details, contact, standing, int(good_faith))
             saved = db.execute("SELECT * FROM safety_intake WHERE reference_hash=?", (key,)).fetchone()
             if saved:
-                if tuple(saved[field] for field in ("kind", "link", "details", "contact", "standing", "good_faith")) != values:
+                relationship = db.execute("SELECT original_case_id FROM safety_intake_complaints WHERE case_id=?", (saved["id"],)).fetchone()
+                if ((relationship["original_case_id"] if relationship else None) != original_id
+                        or tuple(saved[field] for field in ("kind", "link", "details", "contact", "standing", "good_faith")) != values):
                     raise ValueError("This reference has already been used. Check its status before sending a new report.")
                 return self.public_status(saved), False
-            self.check_abuse_controls(db, requester, now, kind, link, details, contact)
-            self._save_case(db, key, values, now)
+            self.check_abuse_controls(db, requester, now, kind, link, details, contact, original_id=original_id)
+            case_id = self._save_case(db, key, values, now)
+            if original_id:
+                db.execute("INSERT INTO safety_intake_complaints VALUES (?,?)", (case_id, original_id))
             if reporter and kind not in {"complaint", "intimate-complaint"} and target:
                 db.execute("INSERT OR IGNORE INTO safety_intake_hidden VALUES (?,?)", (reporter, link))
             return {"kind":kind, "status":"received", "createdAt":created, "updatedAt":created, "reply":""}, True
@@ -186,7 +219,7 @@ class SafetyIntake:
         with self.lock, self.platform.connect() as db:
             return [row[0] for row in db.execute("SELECT link FROM safety_intake_hidden WHERE user_id=?", (reporter,))]
 
-    def check_abuse_controls(self, db, requester, now, kind, link, details, contact):
+    def check_abuse_controls(self, db, requester, now, kind, link, details, contact, *, original_id=None):
         hour = now.replace(minute=0, second=0, microsecond=0)
         scope = requester + "|" + hour.isoformat()
         expiry = (hour + timedelta(hours=1)).isoformat()
@@ -194,7 +227,10 @@ class SafetyIntake:
         address = "|".join(part or "" for part in target) if target else link
         # Short-lived keyed fingerprints avoid collecting a guest's identity or
         # suppressing distinct reports submitted from a shared connection.
-        fingerprint = self.digest("duplicate", "\n".join((scope, kind, address, " ".join(details.casefold().split()), contact.lower())))
+        fields = (scope, kind, address, " ".join(details.casefold().split()), contact.lower())
+        if original_id:
+            fields += (original_id,)
+        fingerprint = self.digest("duplicate", "\n".join(fields))
         db.execute("DELETE FROM safety_intake_duplicates WHERE expires_at<=?", (now.isoformat(),))
         if db.execute("SELECT 1 FROM safety_intake_duplicates WHERE fingerprint=?", (fingerprint,)).fetchone():
             raise DuplicateSafetyIntake("A matching request was recently received from this connection. Use your private reference to check its status.")
@@ -226,16 +262,30 @@ class SafetyIntake:
         self._staff(actor)
         with self.lock, self.platform.connect() as db:
             priority = ",".join("?" for _ in URGENT)
-            rows = db.execute(f"""SELECT id,kind,link,details,contact,standing,status,reply,created_at,updated_at,due_at
-                FROM safety_intake WHERE status<>'closed' AND kind<>'rota-drill'
-                ORDER BY CASE WHEN kind IN ({priority}) THEN 0 ELSE 1 END, created_at LIMIT 100""", tuple(URGENT)).fetchall()
+            rows = db.execute(f"""SELECT i.id,i.kind,i.link,i.details,i.contact,i.standing,i.status,i.reply,
+                i.created_at,i.updated_at,i.due_at, o.status AS original_status,
+                o.created_at AS original_created_at, o.due_at AS original_due_at, o.reply AS original_reply
+                FROM safety_intake i
+                LEFT JOIN safety_intake_complaints c ON c.case_id=i.id
+                LEFT JOIN safety_intake o ON o.id=c.original_case_id
+                WHERE i.status<>'closed' AND i.kind<>'rota-drill'
+                ORDER BY CASE WHEN i.kind IN ({priority}) THEN 0 ELSE 1 END,
+                    CASE WHEN o.status<>'closed' THEN o.created_at ELSE i.created_at END,
+                    i.created_at, i.id LIMIT 100""", tuple(URGENT)).fetchall()
             result = []
             for row in rows:
+                fields = dict(row)
+                original_status = fields.pop("original_status")
+                original_created = fields.pop("original_created_at")
+                original_due = fields.pop("original_due_at")
+                original_reply = fields.pop("original_reply")
                 target = self._target(row["link"])
                 item = self._content(db, target)
                 state = self._hold(db, target) if item else None
                 held = bool(state and state["case_id"] == row["id"] and not self._author_removed(db, target))
-                result.append({**dict(row), "canRemove": bool(item), "canHold": bool(item and target[0] != "avatar" and row["kind"] in URGENT
+                result.append({**fields, "originalReport": {"status":original_status, "createdAt":original_created,
+                    "dueAt":original_due, "reply":original_reply} if original_status else None,
+                    "canRemove": bool(item), "canHold": bool(item and target[0] != "avatar" and row["kind"] in URGENT
                     and not state and item["visibility"] == "visible"), "held": held,
                     "acknowledgedAt": self._ack_time(db, row["id"]) if self.alerts and row["kind"] in URGENT else None,
                     "target": item and {"type":target[0], "preview":item["preview"], "author":item["author"]}})
@@ -512,8 +562,12 @@ class SafetyIntake:
                 else:
                     raise ValueError("This case does not hold the reported contribution.")
                 if visibility:
+                    intimate_report = row["kind"] == "intimate-image" or (
+                        row["kind"] == "intimate-complaint"
+                        and db.execute("SELECT 1 FROM safety_intake_complaints WHERE case_id=?", (case_id,)).fetchone()
+                    )
                     arena_revision = self._set_visibility(db, target, item, visibility,
-                        match_photo=row["kind"] == "intimate-image" and visibility == "removed")
+                        match_photo=bool(intimate_report) and visibility == "removed")
                     if visibility == "removed":
                         self._record_removal(db, row, target, item, hold, now)
                     if visibility != "held":

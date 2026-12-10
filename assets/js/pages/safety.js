@@ -14,6 +14,8 @@ const TYPES = {
 };
 const STATUS = {received:"Received", reviewing:"In review", closed:"Decision recorded"};
 
+function privateReference(value) { return value.trim().toLowerCase(); }
+
 function request(path, body) {
   return serverRequest(path, {
     method:"POST",
@@ -84,10 +86,17 @@ export function renderSafety(outlet) {
           <option value="">Choose a reason</option>
           ${Object.entries(TYPES).map(([key, label]) => `<option value="${key}">${label}</option>`).join("")}
         </select></label>
-        <p class="safety-target" id="safety-link-target" role="status" hidden>Linked content <strong data-safety-target></strong></p>
-        <label class="field"><span>Link to the content (optional)</span><input name="link" maxlength="500" inputmode="url" value="${escapeHtml(source)}" placeholder="Paste a K1ND.WORLD link" aria-describedby="safety-link-help safety-link-error"></label>
-        <p id="safety-link-error" class="form-error" hidden></p>
-        <p id="safety-link-help" class="muted">If you can’t share a link, tell us where you saw it. Please leave out the image itself.</p>
+        <div data-safety-original-field hidden>
+          <label class="field"><span>Original private reference (optional)</span><input name="originalReference" autocomplete="off" autocapitalize="none" spellcheck="false" maxlength="64" aria-describedby="safety-original-help safety-original-error"></label>
+          <p id="safety-original-error" class="form-error" role="alert" hidden></p>
+          <p id="safety-original-help" class="muted">Use the reference from your original intimate image report. We’ll use that report to find the content. If you’ve lost it, leave this blank and tell us enough to find your report.</p>
+        </div>
+        <div data-safety-link-fields>
+          <p class="safety-target" id="safety-link-target" role="status" hidden>Linked content <strong data-safety-target></strong></p>
+          <label class="field"><span>Link to the content (optional)</span><input name="link" maxlength="500" inputmode="url" value="${escapeHtml(source)}" placeholder="Paste a K1ND.WORLD link" aria-describedby="safety-link-help safety-link-error"></label>
+          <p id="safety-link-error" class="form-error" hidden></p>
+          <p id="safety-link-help" class="muted">If you can’t share a link, tell us where you saw it. Please leave out the image itself.</p>
+        </div>
         <label class="field"><span>What happened?</span><textarea name="details" rows="4" minlength="12" maxlength="1600" required aria-describedby="safety-detail-help"></textarea></label>
         <p id="safety-detail-help" class="muted">Include enough to help us find it. If this is about an earlier decision, you can give the date and what you want us to review.</p>
         <fieldset class="safety-intimate" data-safety-intimate hidden>
@@ -107,6 +116,7 @@ export function renderSafety(outlet) {
         <label class="field"><span>Private reference</span><input readonly data-safety-reference></label>
         <button type="button" class="btn btn-ghost" data-safety-copy>Copy reference</button>
         <p role="status" data-safety-copied></p>
+        <button type="button" class="btn btn-ghost" data-safety-receipt-complaint hidden>Make a priority complaint about this report</button>
       </div>
     </section>
     <section class="info-card" id="check-safety-request" aria-labelledby="safety-status-title">
@@ -117,6 +127,7 @@ export function renderSafety(outlet) {
       </form>
       <p data-safety-status-result role="status"></p>
       <p data-safety-status-message></p>
+      <button type="button" class="btn btn-ghost" data-safety-status-complaint hidden>Make a priority complaint about this report</button>
     </section>
     <section class="info-card" id="moderation-actions" aria-labelledby="moderation-actions-title">
       <h2 id="moderation-actions-title" tabindex="-1">If your content was hidden</h2>
@@ -130,20 +141,38 @@ export function renderSafety(outlet) {
   const receipt = outlet.querySelector("[data-safety-receipt]");
   const error = outlet.querySelector("[data-safety-error]");
   const referenceInput = outlet.querySelector("[data-safety-reference]");
+  const receiptComplaint = outlet.querySelector("[data-safety-receipt-complaint]");
+  const statusComplaint = outlet.querySelector("[data-safety-status-complaint]");
+  const statusReference = statusForm.elements.reference;
+  const originalField = form.elements.originalReference;
+  const originalError = outlet.querySelector("#safety-original-error");
   const linkField = form.elements.link;
   const linkError = outlet.querySelector("#safety-link-error");
   const target = outlet.querySelector("[data-safety-target]");
-  let previousPayload = null;
+  let previousPayload = null, checkedOriginal = "";
+  function clearOriginalError() {
+    originalField.removeAttribute("aria-invalid");
+    originalError.hidden = true;
+  }
+  function configureOriginal() {
+    const intimateComplaint = form.elements.kind.value === "intimate-complaint";
+    form.querySelector("[data-safety-original-field]").hidden = originalField.disabled = !intimateComplaint;
+    form.querySelector("[data-safety-link-fields]").hidden = linkField.disabled = intimateComplaint && !!privateReference(originalField.value);
+    clearOriginalError();
+  }
   function configureForm() {
     const urgent = form.elements.kind.value === "intimate-image";
     const fieldset = form.querySelector("[data-safety-intimate]");
     fieldset.hidden = fieldset.disabled = !urgent;
     form.elements.contact.required = form.elements.standing.required = form.elements.goodFaith.required = urgent;
     form.querySelector("[data-safety-contact-label]").textContent = urgent ? "Contact email (required)" : "Contact email (optional)";
+    configureOriginal();
   }
   form.elements.kind.addEventListener("change", configureForm);
+  originalField.addEventListener("input", configureOriginal);
   const reasons = new URLSearchParams(window.location.search).getAll("reason");
-  if (reasons.length === 1 && reasons[0] === "intimate-image") form.elements.kind.value = reasons[0];
+  const initialReason = reasons.length === 1 && ["intimate-image", "intimate-complaint"].includes(reasons[0]) ? reasons[0] : "";
+  if (initialReason) form.elements.kind.value = initialReason;
   configureForm();
   function updateLinkedContent() {
     linkField.removeAttribute("aria-invalid");
@@ -154,23 +183,49 @@ export function renderSafety(outlet) {
   }
   linkField.addEventListener("input", updateLinkedContent);
   updateLinkedContent();
+
+  function startComplaint(kind, original = "") {
+    if (form.querySelector('button[type="submit"]').disabled) return;
+    if (form.hidden) {
+      receipt.hidden = true;
+      receiptComplaint.hidden = true;
+      referenceInput.value = "";
+      outlet.querySelector("[data-safety-copied]").textContent = "";
+    }
+    form.hidden = false;
+    form.elements.kind.value = kind;
+    originalField.value = original;
+    error.hidden = true;
+    configureForm();
+    if (original) form.elements.details.focus();
+    else form.elements.kind.focus();
+  }
+
   for (const link of outlet.querySelectorAll("[data-safety-complaint]")) {
     link.addEventListener("click", event => {
-      if (form.hidden) return;
+      if (event.button > 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
       event.preventDefault();
-      form.elements.kind.value = "complaint";
-      configureForm();
-      form.elements.kind.focus();
+      startComplaint("complaint");
     });
   }
+  receiptComplaint.addEventListener("click", () => {
+    if (!receiptComplaint.hidden) startComplaint("intimate-complaint", referenceInput.value);
+  });
+  statusComplaint.addEventListener("click", () => {
+    if (!statusComplaint.hidden && checkedOriginal && checkedOriginal === privateReference(statusReference.value)) {
+      startComplaint("intimate-complaint", checkedOriginal);
+    }
+  });
   form.addEventListener("submit", async event => {
     event.preventDefault();
     const button = form.querySelector('button[type="submit"]');
     if (button.disabled) return;
     error.hidden = true;
+    clearOriginalError();
     updateLinkedContent();
+    const originalReference = originalField.disabled ? "" : privateReference(originalField.value);
     let link;
-    try { link = localLink(linkField.value); }
+    try { link = linkField.disabled ? "" : localLink(linkField.value); }
     catch {
       linkError.textContent = "Use a link to the content on K1ND.WORLD.";
       linkError.hidden = false;
@@ -185,6 +240,7 @@ export function renderSafety(outlet) {
         kind:fields.get("kind"), link, details:fields.get("details").trim(),
         contact:fields.get("contact").trim(), standing:fields.get("standing"), goodFaith:fields.has("goodFaith"),
       };
+      if (body.kind === "intimate-complaint" && originalReference) body.originalReference = originalReference;
       const key = JSON.stringify(body);
       const reference = previousPayload?.key === key ? previousPayload.reference : crypto.randomUUID();
       previousPayload = {key, reference};
@@ -192,22 +248,32 @@ export function renderSafety(outlet) {
       if (!result?.request) throw new Error("Missing safety receipt.");
       const hidden = !body.kind.includes("complaint") && hideReportedLink(body.link);
       if (!form.isConnected) return;
-      if (hidden) {
-        const note = receipt.querySelector("[data-safety-content-hidden]");
-        note.textContent = "We hid the reported content from your view. The safety team will review it.";
-        note.hidden = false;
-      }
+      const visibilityNote = receipt.querySelector("[data-safety-content-hidden]");
+      visibilityNote.textContent = hidden ? "We hid the reported content from your view. The safety team will review it." : "";
+      visibilityNote.hidden = !hidden;
+      previousPayload = null;
       form.reset();
       form.hidden = true;
       receipt.hidden = false;
+      receiptComplaint.hidden = result.request.kind !== "intimate-image";
       referenceInput.value = reference;
-      statusForm.elements.reference.value = reference;
+      statusReference.value = reference;
+      resetStatus();
       receipt.focus();
     } catch (problem) {
       if (form.isConnected) {
-        error.textContent = problem.status ? problem.message : "We couldn’t confirm your request. Try again. Your details are still here.";
-        error.hidden = false;
-        error.focus();
+        if (problem.code === "safety_original_reference" && !originalField.disabled) {
+          if (privateReference(originalField.value) === originalReference) {
+            originalField.setAttribute("aria-invalid", "true");
+            originalError.textContent = problem.message;
+            originalError.hidden = false;
+            originalField.focus();
+          }
+        } else {
+          error.textContent = problem.status ? problem.message : "We couldn’t confirm your request. Try again. Your details are still here.";
+          error.hidden = false;
+          error.focus();
+        }
       }
     } finally { button.disabled = false; }
   });
@@ -216,22 +282,40 @@ export function renderSafety(outlet) {
     try { await navigator.clipboard.writeText(referenceInput.value); result.textContent = "Reference copied."; }
     catch { referenceInput.focus(); referenceInput.select(); result.textContent = "Copy the selected reference to keep it."; }
   });
+  const statusResult = outlet.querySelector("[data-safety-status-result]");
+  const statusMessage = outlet.querySelector("[data-safety-status-message]");
+  function resetStatus() {
+    checkedOriginal = "";
+    statusComplaint.hidden = true;
+    statusResult.textContent = "";
+    statusMessage.textContent = "";
+  }
+  statusReference.addEventListener("input", resetStatus);
   statusForm.addEventListener("submit", async event => {
     event.preventDefault();
     const button = statusForm.querySelector('button[type="submit"]');
-    const result = outlet.querySelector("[data-safety-status-result]");
-    const message = outlet.querySelector("[data-safety-status-message]");
-    button.disabled = true; result.textContent = "Checking…"; message.textContent = "";
+    if (button.disabled) return;
+    const reference = privateReference(statusReference.value);
+    resetStatus();
+    button.disabled = true; statusResult.textContent = "Checking…";
     try {
-      const {request: item} = await request("/api/safety/status", {reference:statusForm.elements.reference.value.trim().toLowerCase()});
-      if (!statusForm.isConnected) return;
-      result.textContent = item ? STATUS[item.status] || "Received" : "No safety request matches that reference.";
-      if (item?.reply) message.textContent = item.reply;
+      const {request: item} = await request("/api/safety/status", {reference});
+      if (!statusForm.isConnected || privateReference(statusReference.value) !== reference) return;
+      statusResult.textContent = item ? STATUS[item.status] || "Received" : "No safety request matches that reference.";
+      if (item?.reply) statusMessage.textContent = item.reply;
+      if (item?.kind === "intimate-image") {
+        checkedOriginal = reference;
+        statusComplaint.hidden = false;
+      }
     } catch (problem) {
-      if (statusForm.isConnected) result.textContent = problem.status ? problem.message : "We couldn’t check your request. Try again.";
+      if (statusForm.isConnected && privateReference(statusReference.value) === reference) {
+        statusResult.textContent = problem.status ? problem.message : "We couldn’t check your request. Try again.";
+      }
     } finally { button.disabled = false; }
   });
   if (window.location.hash === "#moderation-actions") {
     requestAnimationFrame(() => outlet.querySelector("#moderation-actions-title")?.focus());
+  } else if (initialReason) {
+    requestAnimationFrame(() => { if (form.isConnected) form.elements.kind.focus(); });
   }
 }

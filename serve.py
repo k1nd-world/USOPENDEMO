@@ -32,7 +32,7 @@ from member_notifications import MemberNotifications
 from member_safety import MemberSafetyStore
 from safety_alerts import SafetyAlerts
 from safety_drill import SafetyDrill
-from safety_intake import DuplicateSafetyIntake, SafetyIntake, SafetyIntakeLimited
+from safety_intake import DuplicateSafetyIntake, InvalidOriginalSafetyReference, SafetyIntake, SafetyIntakeLimited
 from moderator_access import staff_password_required
 from owner_access import OwnerAccess
 from account_recovery import AccountRecovery, RecoveryInvalid, RecoveryPasswordInvalid, RecoveryRateLimited
@@ -98,8 +98,9 @@ PHOTO_PREPARATION_SLOT = Lock()
 HOSTED_MEDIA_ENABLED = platform.system() == "Linux" or bool(os.environ.get("K1ND_MEDIA_MODEL_DIR"))
 COOKIE_NAME = "k1nd_session"
 ARENA_COOKIE_NAME = "k1nd_arena_session"
-APP_MODULE_PREFIX = "/assets/december-2026-r31/js/"
+APP_MODULE_PREFIX = "/assets/december-2026-r32/js/"
 PREVIOUS_APP_MODULE_PREFIXES = (
+    "/assets/december-2026-r31/js/",
     "/assets/december-2026-r30/js/",
     "/assets/december-2026-r29/js/",
     "/assets/december-2026-r28/js/",
@@ -495,6 +496,8 @@ class SPAHandler(SimpleHTTPRequestHandler):
             return self.send_json(429, {"ok": False, "error": str(error)})
         except DuplicateSafetyIntake as error:
             return self.send_json(409, {"ok": False, "error": str(error)})
+        except InvalidOriginalSafetyReference as error:
+            return self.send_json(400, {"ok": False, "error": str(error), "code": "safety_original_reference"})
         except RecoveryRateLimited as error:
             return self.send_json(429, {"ok": False, "error": str(error), "code": "recovery_rate_limited", "retryAfter": error.retry_after}, {"Retry-After": str(error.retry_after)})
         except RecoveryInvalid as error:

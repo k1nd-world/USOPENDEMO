@@ -156,6 +156,83 @@ class SafetyIntakeHTTPTest(unittest.TestCase):
         self.assertEqual(data["rows"][0]["id"], case["id"])
         self.assertIn("p1", self.visible()[0], "Filing the report must not automatically take down the post.")
 
+    def test_private_linked_complaint_keeps_original_deadline_and_case_status_separate(self):
+        image = self.report(kind="intimate-image", details="Original fictional report about a court graphic.",
+                            standing="depicted", goodFaith=True)
+        self.assertEqual(self.public_post("submit", image)[0], 201)
+        original = self.queued_case(image)
+        self.assertEqual(self.resolve(original, "reviewing")[0], 200)
+        complaint = self.report(kind="intimate-complaint", originalReference=image["reference"],
+                                link="", contact="", details="I would like a second review of the fictional graphic case.")
+        code, receipt = self.public_post("submit", complaint)
+        self.assertEqual(code, 201, receipt)
+        self.assertEqual(set(receipt["request"]), PUBLIC_FIELDS)
+        self.assertEqual(self.public_post("submit", complaint), (200, receipt))
+        self.assertNotIn(image["reference"], json.dumps(receipt))
+
+        code, staff = self.staff.call("/api/safety/inbox")
+        self.assertEqual(code, 200, staff)
+        self.assertNotIn(image["reference"], json.dumps(staff))
+        linked = next(row for row in staff["rows"] if row["kind"] == "intimate-complaint")
+        self.assertEqual(linked["link"], image["link"])
+        self.assertEqual(linked["originalReport"],
+                         {"status": "reviewing", "createdAt": original["created_at"],
+                          "dueAt": original["due_at"], "reply": RESPONSE})
+        self.assertIsNone(linked["due_at"])
+        self.assertNotEqual(linked["id"], original["id"])
+        self.assertIn("p1", self.visible()[0])
+        with self.app["PLATFORM"].connect() as db:
+            paged = db.execute("SELECT case_id, due_at FROM safety_alert_outbox WHERE tier='primary'").fetchall()
+        self.assertEqual(dict(paged), {original["id"]: original["due_at"], linked["id"]: None})
+
+        result = "We have finished reviewing the fictional complaint."
+        self.assertEqual(self.resolve(linked, "closed", result)[0], 200)
+        status, tracked = self.public_post("status", {"reference": complaint["reference"]})
+        self.assertEqual((status, tracked["request"]["status"], tracked["request"]["reply"]), (200, "closed", result))
+        self.assertEqual(set(tracked["request"]), PUBLIC_FIELDS)
+        _, first = self.public_post("status", {"reference": image["reference"]})
+        self.assertEqual((first["request"]["status"], first["request"]["reply"]), ("reviewing", RESPONSE))
+        self.assertEqual(self.queued_case(image)["due_at"], original["due_at"])
+        self.assertIn("p1", self.visible()[0])
+
+    def test_linked_complaints_need_the_original_bearer_reference_and_allow_lost_reference_path(self):
+        ordinary = self.report()
+        self.assertEqual(self.public_post("submit", ordinary)[0], 201)
+        image = self.report(kind="intimate-image", details="Fictional closed report about a separate court image.",
+                            standing="representative", goodFaith=True)
+        self.assertEqual(self.public_post("submit", image)[0], 201)
+        original = self.queued_case(image)
+        self.assertEqual(self.resolve(original, "closed")[0], 200)
+        body = self.report(kind="intimate-complaint", link="", contact="",
+                           details="Please review this fictional decision about the court image.")
+        errors = []
+        for ref in ("not-a-reference", str(uuid4()), ordinary["reference"], original["id"]):
+            code, error = self.public_post("submit", {**body, "originalReference": ref})
+            self.assertEqual(code, 400)
+            self.assertEqual(error["code"], "safety_original_reference")
+            self.assertNotIn(ref, json.dumps(error))
+            errors.append(error)
+        self.assertTrue(all(error == errors[0] for error in errors))
+        self.assertEqual(self.public_post("submit", {**body, "reference": image["reference"],
+                                                     "originalReference": image["reference"]})[0], 400)
+        self.assertEqual(self.public_post("submit", {**body, "link": "/feed?post=p2",
+                                                     "originalReference": image["reference"]})[0], 400)
+        self.assertEqual(self.public_post("submit", {**self.report(), "originalReference": image["reference"]})[0], 400)
+        self.assertIsNone(self.public_post("status", {"reference": body["reference"]})[1]["request"])
+
+        linked = {**body, "originalReference": " " + image["reference"].upper() + " "}
+        self.assertEqual(self.public_post("submit", linked)[0], 201)
+        row = self.queued_case({**linked, "link": image["link"]})
+        self.assertEqual(row["originalReport"]["status"], "closed")
+        self.assertEqual(self.public_post("submit", body)[0], 400, "A retry cannot unlink the existing complaint.")
+
+        lost = self.report(kind="intimate-complaint", link="/feed?post=p2", contact="",
+                           details="Fictional reporter lost the original safety reference.")
+        self.assertEqual(self.public_post("submit", lost)[0], 201)
+        lost_row = self.queued_case(lost)
+        self.assertIsNone(lost_row.get("originalReport"))
+        self.assertIsNone(lost_row["due_at"])
+
     @patch("safety_intake.datetime")
     def test_guest_duplicates_and_bursts_cannot_hide_content_or_block_distinct_reports_upfront(self, clock):
         clock.now.return_value = datetime(2026, 12, 8, 12, tzinfo=timezone.utc)
