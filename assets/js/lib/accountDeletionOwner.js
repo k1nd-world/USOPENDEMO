@@ -73,7 +73,7 @@ export function mountAccountDeletionOwner(panel, hasAccess) {
     refresh.disabled = loading || saving || !!closeDialog;
     gate.hidden = !loaded || canFulfil;
     gate.textContent = backupMode === "checkpoint"
-      ? "Deletion is paused until the approved retention policy is in place. You can still review the list of requests."
+      ? "Permanent deletion is paused while the independent backup archive is being set up. You can still review requests."
       : "Deletion is paused until the retention policy and private backup journal are ready. You can still review the list of requests.";
     if (!loaded) { list.innerHTML = ""; return; }
     const pending = [...rows.values()].filter(row => row.state === "pending");

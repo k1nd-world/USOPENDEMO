@@ -23,6 +23,7 @@ REFERENCE = re.compile(r"del_[A-Za-z0-9_-]{43}")
 REQUEST_ID = re.compile(r"acd_[0-9a-f]{32}")
 UK_TIME = ZoneInfo("Europe/London")
 LOG = logging.getLogger(__name__)
+ERASURE_PAUSED = "Permanent deletion is paused while the independent backup archive is being set up."
 
 
 def _response_due(now):
@@ -204,6 +205,9 @@ class AccountDeletion:
         if not self.owner_access.status_in_transaction(db, session)["unlocked"]:
             raise PermissionError("Unlock Owner controls to manage deletion requests.")
 
+    def _checkpoint_enabled(self):
+        return self.environ.get("K1ND_ACCOUNT_ERASURE_POLICY") == "checkpoint-v1"
+
     def owner_queue(self, session):
         with self.platform.lock, closing(self.platform.connect()) as db, db:
             db.execute("BEGIN IMMEDIATE")
@@ -216,7 +220,8 @@ class AccountDeletion:
                 LEFT JOIN account_erasure_checkpoints c ON c.request_id=r.id
                 ORDER BY (r.state='pending') DESC,
                     CASE WHEN r.state='pending' THEN r.requested_at END ASC, r.resolved_at DESC, r.id LIMIT 100""").fetchall()
-            return {"canFulfil": True, "backupMode": "journal" if path else "checkpoint",
+            return {"canFulfil": bool(path) or self._checkpoint_enabled(),
+                    "backupMode": "journal" if path else "checkpoint",
                     "requests": [{"id": row["id"], "handle": row["handle"],
                                   "hasCheckpoint": bool(row["has_checkpoint"]), **self._projection(row)} for row in rows]}
 
@@ -252,6 +257,8 @@ class AccountDeletion:
                 raise DeletionConflict("This deletion request is no longer available.")
             binding = self._checkpoint_binding(db, request_id)
             if request["state"] == "pending":
+                if not self._checkpoint_enabled():
+                    raise DeletionUnavailable(ERASURE_PAUSED)
                 member = self._review_member(db, request)
                 if not binding:
                     binding = db.execute("""INSERT INTO account_erasure_checkpoints (request_id,subject,prepared_at)
@@ -276,6 +283,8 @@ class AccountDeletion:
             self._owner_gate(db, session)
             request = db.execute("SELECT * FROM account_deletion_requests WHERE id=?", (request_id,)).fetchone()
             binding = self._checkpoint_binding(db, request_id)
+            if manual and request and request["state"] == "pending" and not self._checkpoint_enabled():
+                raise DeletionUnavailable(ERASURE_PAUSED)
             if manual:
                 if not request or request["state"] == "cancelled":
                     raise DeletionConflict("This deletion request is no longer pending.")
@@ -288,7 +297,10 @@ class AccountDeletion:
                 raise DeletionConflict("This deletion request is no longer pending.")
             path = configured_journal(self.environ, self.platform.evidence.data_dir, self.secret)
             if not (path or manual):
-                raise DeletionUnavailable("Save and confirm the independent backup file before completing deletion.")
+                message = ("Save and confirm the independent backup file before completing deletion."
+                           if self._checkpoint_enabled() else
+                           ERASURE_PAUSED)
+                raise DeletionUnavailable(message)
             member = self._review_member(db, request)
             now = self.clock()
             subject = subject_tag(self.secret, member)

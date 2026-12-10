@@ -113,8 +113,9 @@ COOKIE_NAME = "k1nd_session"
 ARENA_COOKIE_NAME = "k1nd_arena_session"
 PASSKEY_COOKIE_NAME = "k1nd_passkey_request"
 PUSH_DEVICE_COOKIE = "k1nd_push_device"
-APP_MODULE_PREFIX = "/assets/december-2026-r43/js/"
+APP_MODULE_PREFIX = "/assets/december-2026-r44/js/"
 PREVIOUS_APP_MODULE_PREFIXES = (
+    "/assets/december-2026-r43/js/",
     "/assets/december-2026-r42/js/",
     "/assets/december-2026-r41/js/",
     "/assets/december-2026-r40/js/",

@@ -143,6 +143,7 @@ class AccountDeletionHTTPTest(unittest.TestCase):
         self.assertEqual(status, 200)
         payload = {"id": queue["requests"][0]["id"], "confirm": True}
         self.assertEqual(queue["backupMode"], "checkpoint")
+        self.assertFalse(queue["canFulfil"])
         self.assertEqual(self.owner.call(QUEUE + "/fulfil", payload)[0], 503)
         self.assertEqual(member.call(QUEUE + "/fulfil", payload)[0], 403)
         self.assertEqual(self.owner.call(QUEUE + "/fulfil", {**payload, "confirm": False})[0], 400)
@@ -267,6 +268,10 @@ class AccountDeletionHTTPTest(unittest.TestCase):
         self.assertFalse(requests["fixturemanual"]["hasCheckpoint"])
         self.assertEqual(member.call(QUEUE + "/checkpoint", target)[0], 403)
         self.assertEqual(self.owner.call(QUEUE + "/checkpoint", target, csrf=False)[0], 403)
+        self.assertFalse(self.owner.call(QUEUE)[1]["canFulfil"])
+        self.assertEqual(self.owner.call(QUEUE + "/checkpoint", target)[0], 503)
+        self.env["K1ND_ACCOUNT_ERASURE_POLICY"] = "checkpoint-v1"
+        self.assertTrue(self.owner.call(QUEUE)[1]["canFulfil"])
         status, prepared = self.owner.call(QUEUE + "/checkpoint", target)
         self.assertEqual(status, 200)
         self.assertEqual(self.owner.call(QUEUE + "/checkpoint", target), (status, prepared))
@@ -276,6 +281,11 @@ class AccountDeletionHTTPTest(unittest.TestCase):
         other_prepared = self.owner.call(QUEUE + "/checkpoint", cancel)[1]["checkpoint"]
         self.assertTrue(all(item["hasCheckpoint"] for item in self.owner.call(QUEUE)[1]["requests"]))
         manual = {**target, "checkpoint": prepared["checkpoint"], "archived": True}
+        self.env["K1ND_ACCOUNT_ERASURE_POLICY"] = ""
+        self.assertFalse(self.owner.call(QUEUE)[1]["canFulfil"])
+        self.assertEqual(self.owner.call(QUEUE + "/fulfil", manual)[0], 503)
+        self.assertTrue(member.call("/api/auth/session")[1]["authenticated"])
+        self.env["K1ND_ACCOUNT_ERASURE_POLICY"] = "checkpoint-v1"
         self.assertEqual(self.owner.call(QUEUE + "/fulfil", target)[0], 503)
         self.assertEqual(self.owner.call(QUEUE + "/fulfil", {**manual, "archived": False})[0], 400)
         self.assertEqual(self.owner.call(QUEUE + "/fulfil", {**manual, "checkpoint": other_prepared})[0], 400)
@@ -291,6 +301,7 @@ class AccountDeletionHTTPTest(unittest.TestCase):
         self.assertEqual(status, 200, result)
         self.assertEqual(result["request"]["state"], "completed")
         self.assertEqual(self.owner.call(QUEUE + "/fulfil", manual), (200, result))
+        self.env["K1ND_ACCOUNT_ERASURE_POLICY"] = ""
         outcome = self.owner.call(QUEUE + "/checkpoint", target)[1]
         self.assertTrue(outcome["filename"].endswith("-completed.json"))
         self.assertEqual(json.loads(outcome["checkpoint"])["phase"], "completed")
