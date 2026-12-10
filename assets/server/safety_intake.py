@@ -8,6 +8,7 @@ from datetime import datetime, timedelta, timezone
 from urllib.parse import parse_qs, urlencode, urlsplit
 
 from member_notifications import record_decision_notification
+from safety_copy_review import SafetyCopyReview
 
 KINDS = {"community-standards", "illegal", "child-safety", "immediate-safety", "intimate-image", "complaint", "intimate-complaint"}
 URGENT = {"child-safety", "immediate-safety", "intimate-image", "intimate-complaint"}
@@ -37,6 +38,7 @@ class SafetyIntake:
     def __init__(self, platform, evidence, *, arena=None, alerts=None, owner_id=None):
         self.platform, self.secret, self.lock = platform, evidence.secret, evidence.lock
         self.arena, self.alerts, self.owner_id = arena, alerts, owner_id
+        self.copy_review = SafetyCopyReview(platform, self.digest, self._set_visibility)
         with self.lock, platform.connect() as db:
             db.executescript("""
                 CREATE TABLE IF NOT EXISTS safety_intake (
@@ -81,6 +83,7 @@ class SafetyIntake:
                 );
                 CREATE INDEX IF NOT EXISTS safety_intake_removal_target ON safety_intake_removals(target_type,target_id);
             """)
+            self.copy_review.initialize(db)
 
     def digest(self, namespace, value):
         return hmac.new(self.secret, f"safety-intake:{namespace}:{value}".encode(), hashlib.sha256).hexdigest()
@@ -257,6 +260,20 @@ class SafetyIntake:
     def _staff(actor):
         if actor.get("role") != "admin":
             raise PermissionError("Moderator permission is required.")
+
+    def copy_reviews(self, actor):
+        self._staff(actor)
+        return self.copy_review.cases()
+
+    def scan_copies(self, actor, case_id):
+        self._staff(actor)
+        return self.copy_review.scan(case_id)
+
+    def decide_copy(self, actor, payload):
+        self._staff(actor)
+        if not isinstance(payload, dict) or set(payload) != {"caseId", "candidate", "decision", "reason"}:
+            raise ValueError("Choose a candidate and record a private decision.")
+        return self.copy_review.decide(actor, payload)
 
     def inbox(self, actor):
         self._staff(actor)
@@ -562,12 +579,16 @@ class SafetyIntake:
                 else:
                     raise ValueError("This case does not hold the reported contribution.")
                 if visibility:
-                    intimate_report = row["kind"] == "intimate-image" or (
-                        row["kind"] == "intimate-complaint"
-                        and db.execute("SELECT 1 FROM safety_intake_complaints WHERE case_id=?", (case_id,)).fetchone()
-                    )
+                    original_case_id = case_id if row["kind"] == "intimate-image" else None
+                    if row["kind"] == "intimate-complaint":
+                        original = db.execute("SELECT original_case_id FROM safety_intake_complaints WHERE case_id=?",
+                                              (case_id,)).fetchone()
+                        if original:
+                            original_case_id = original["original_case_id"]
+                    if original_case_id and visibility == "removed":
+                        self.copy_review.capture(db, original_case_id, target, item, hold, now)
                     arena_revision = self._set_visibility(db, target, item, visibility,
-                        match_photo=bool(intimate_report) and visibility == "removed")
+                        match_photo=bool(original_case_id) and visibility == "removed")
                     if visibility == "removed":
                         self._record_removal(db, row, target, item, hold, now)
                     if visibility != "held":

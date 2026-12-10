@@ -1,6 +1,7 @@
 import { serverRequest } from "../serverPlatform.js?v=4.24.1.brand1";
 import { safeConversationId } from "./conversation.js";
 import { openModal } from "./modal.js";
+import { mountSafetyCopyReview } from "./safetyCopyReview.js";
 import { publicAvatarVersion } from "./safetyVisibility.js";
 import { escapeHtml } from "./util.js";
 
@@ -91,7 +92,7 @@ function caseRow(item, draft) {
 
 export function mountSafetyInbox(panel, hasAccess) {
   if (!panel?.querySelector || !hasAccess()) return () => {};
-  let alive = true, loading = false, loaded = false, closeConfirmation = null;
+  let alive = true, loading = false, loaded = false, closeConfirmation = null, copyBusy = false, canShowCopyReview = false;
   const rows = new Map(), drafts = new Map(), pending = new Set();
   const current = () => alive && panel.isConnected && hasAccess();
   panel.innerHTML = `<div class="adm-head"><div><h3>Safety reports and complaints</h3></div><span class="adm-count" data-safety-inbox-count></span></div>
@@ -99,6 +100,7 @@ export function mountSafetyInbox(panel, hasAccess) {
     <button class="btn btn-ghost" type="button" data-safety-inbox-refresh>Refresh safety inbox</button>
     <p class="form-error" role="alert" data-safety-inbox-error hidden></p>
     <p role="status" tabindex="-1" data-safety-inbox-feedback></p>
+    <details data-safety-inbox-copy-review hidden></details>
     <details data-safety-inbox-correction-section hidden>
       <summary>Recent removal corrections</summary>
       <p>You can restore an exact text contribution after confirming the removal was a mistake. Use manual review for photos and earlier removals.</p>
@@ -108,21 +110,31 @@ export function mountSafetyInbox(panel, hasAccess) {
   const find = name => panel.querySelector(`[data-safety-inbox-${name}]`);
   const refresh = find("refresh"), list = find("rows"), error = find("error"), feedback = find("feedback");
   const correctionList = find("corrections"), correctionSection = find("correction-section");
+  const copyReview = mountSafetyCopyReview(find("copy-review"), {
+    current, caseDate, canStart:() => !loading && !pending.size,
+    setBusy(value) { copyBusy = value; updateCount(); },
+    onAccessLost() {
+      hideRestrictedData();
+      error.textContent = "Access to the safety inbox could not be confirmed. Check your access and refresh.";
+      error.hidden = false;
+    },
+  });
 
   function updateCount() {
     find("count").textContent = loading ? "Loading…" : loaded ? `${rows.size} open` : "Not confirmed";
-    refresh.disabled = loading || pending.size > 0;
+    refresh.disabled = loading || pending.size > 0 || copyBusy;
     if (!rows.size && !loading && loaded) list.innerHTML = '<p class="adm-empty">No safety reports or complaints are waiting.</p>';
   }
   function hideRestrictedData() {
     rows.clear(); drafts.clear(); list.innerHTML = ""; feedback.textContent = ""; loaded = false;
+    copyReview.clear();
     if (correctionList) correctionList.innerHTML = "";
     if (correctionSection) correctionSection.hidden = true;
     const delivery = find("alerts");
     if (delivery) { delivery.textContent = ""; delivery.hidden = true; }
   }
   async function load() {
-    if (!current() || loading || pending.size) return;
+    if (!current() || loading || pending.size || copyBusy) return;
     loading = true;
     error.hidden = true;
     list.setAttribute("aria-busy", "true");
@@ -147,6 +159,9 @@ export function mountSafetyInbox(panel, hasAccess) {
       loaded = true;
       list.innerHTML = result.rows.map(item => caseRow(item, drafts.get(item.id))).join("");
       showCorrections(result.corrections || []);
+      canShowCopyReview = Array.isArray(result.copyReviews);
+      if (canShowCopyReview) copyReview.show(result.copyReviews);
+      else copyReview.clear();
       const linked = new URLSearchParams(globalThis.window?.location?.search).get("safety");
       if (linked && rows.has(linked) && !panel.dataset.safetyFocus) {
         const target = [...list.querySelectorAll("[data-safety-case]")].find(form => form.dataset.safetyCase === linked);
@@ -235,6 +250,7 @@ export function mountSafetyInbox(panel, hasAccess) {
     const buttons = [...form.querySelectorAll("button")];
     const originalFocus = document.activeElement;
     const focusWasInForm = form.contains(originalFocus);
+    let refreshCopyReview = false;
     alert.hidden = true;
     pending.add(id);
     updateCount();
@@ -249,6 +265,7 @@ export function mountSafetyInbox(panel, hasAccess) {
       const confirmed = status === "remove" || status === "closed" ? "closed" : "reviewing";
       if (result.request?.status !== confirmed || result.request.reply !== reply) throw new Error("The response could not be confirmed.");
       const profilePhoto = !!publicAvatarVersion(rows.get(id).link);
+      refreshCopyReview = canShowCopyReview && status === "remove" && ["intimate-image", "intimate-complaint"].includes(rows.get(id).kind);
       drafts.delete(id);
       if (confirmed === "closed") {
         rows.delete(id);
@@ -290,6 +307,7 @@ export function mountSafetyInbox(panel, hasAccess) {
         for (const button of buttons) button.disabled = false;
         form.setAttribute("aria-busy", "false");
         updateCount();
+        if (refreshCopyReview) void load();
       }
     }
   }

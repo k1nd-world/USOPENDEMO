@@ -192,6 +192,32 @@ class ProfileAvatarHTTPTest(unittest.TestCase):
         self.assertEqual(self.request_binary(self.guest, current_url)[0], 200)
         self.assertEqual(self.request_binary(self.guest, old_url)[0], 404)
 
+    def test_copy_review_for_a_withdrawn_avatar_cannot_remove_a_new_replacement(self):
+        author = self.member("courtavatar", without_photo=True)
+        candidate_author = self.member("copyavatar", without_photo=True)
+        for member in (author, candidate_author):
+            photo = self.image_save(member, "navy")
+            self.assertEqual(self.staff.call(QUEUE, {"id":photo["id"], "decision":"approve"})[0], 200)
+        original_url = self.public_profile("courtavatar")["avatarUrl"]
+        candidate_url = self.public_profile("copyavatar")["avatarUrl"]
+        _, report = self.report_photo(self.guest, original_url, "Fictional avatar copy review exercise.")
+        case_id = report["id"]
+        self.assertEqual(self.staff.call("/api/safety/resolve", {"id":case_id, "status":"remove",
+                         "reply":"We reviewed and removed the fictional profile photo."})[0], 200)
+        self.assertEqual(self.request_binary(self.guest, original_url)[0], 404)
+        candidate_result = self.staff.call("/api/safety/copy-review/scan", {"caseId":case_id})[1]["candidates"]
+        self.assertEqual([(item["type"], item["link"]) for item in candidate_result], [("avatar", candidate_url)])
+        self.assertEqual(self.request_binary(self.guest, candidate_url)[0], 200)
+        replacement = self.image_save(candidate_author, "yellow")
+        self.assertEqual(self.staff.call(QUEUE, {"id":replacement["id"], "decision":"approve"})[0], 200)
+        new_url = self.public_profile("copyavatar")["avatarUrl"]
+        self.assertNotEqual(new_url, candidate_url)
+        self.assertEqual(self.staff.call("/api/safety/copy-review/decide", {"caseId":case_id,
+                         "candidate":candidate_result[0]["candidate"], "decision":"remove",
+                         "reason":"Fictional stale action must leave the newer photo alone."})[0], 400)
+        self.assertEqual(self.request_binary(self.guest, new_url)[0], 200)
+        self.assertEqual(self.staff.call("/api/safety/copy-review/scan", {"caseId":case_id})[1]["candidates"], [])
+
     def test_pending_photo_privacy_moderation_stale_decisions_and_removal(self):
         member = self.member("photofixture", without_photo=True)
         owner = self.member("avatarowner", without_photo=True)

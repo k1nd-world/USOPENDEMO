@@ -11,9 +11,9 @@ export function renderAbout(outlet) {
         <p>Debate the point, the tactics or the referee’s call. Strong opinions, swearing in frustration and celebrating a rival’s loss all have a place here. Threats, hateful language and personal attacks cross the line.</p>
       </section>
       <section aria-labelledby="intimate-images-title">
-        <div class="sec-head"><h2 id="intimate-images-title">No pornography or intimate images</h2></div>
-        <p>Keep pornography and intimate images off K1ND.WORLD. That includes images showing sexual activity, exposed genitals, or someone undressed in an intimate setting. The rule applies to post and profile photos, including edited or AI-generated images, even when everyone depicted agreed to share them.</p>
-        <p>Ordinary, non-sexual sportswear and match photos are welcome.</p>
+        <div class="sec-head"><h2 id="intimate-images-title">No pornography or sexually intimate images</h2></div>
+        <p>Do not upload pornography or sexually intimate images to K1ND.WORLD. This includes images of sexual activity, explicit genital exposure, or someone undressed in a private, intimate setting. The rule applies to posts and profile photos, including manipulated and AI-generated images. It applies even if everyone depicted agreed to share the image.</p>
+        <p>Ordinary portraits, sportswear and match photos are welcome, as is non-sexual health education.</p>
         <p>If an intimate image of you or someone you represent was shared without consent, use the dedicated report below. Anyone can flag imagery that breaks this rule under <strong>Content that breaks the community standards</strong>. Share a link or tell us where you found it. Leave out the image itself.</p>
         <a class="btn btn-ghost" data-link href="/safety?reason=intimate-image">Report an intimate image shared without consent</a>
         <p>Already reported it? You can use your private reference to link a complaint to the original report. You can also complain if you lost the reference.</p>

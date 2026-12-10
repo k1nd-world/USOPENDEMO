@@ -98,8 +98,9 @@ PHOTO_PREPARATION_SLOT = Lock()
 HOSTED_MEDIA_ENABLED = platform.system() == "Linux" or bool(os.environ.get("K1ND_MEDIA_MODEL_DIR"))
 COOKIE_NAME = "k1nd_session"
 ARENA_COOKIE_NAME = "k1nd_arena_session"
-APP_MODULE_PREFIX = "/assets/december-2026-r32/js/"
+APP_MODULE_PREFIX = "/assets/december-2026-r33/js/"
 PREVIOUS_APP_MODULE_PREFIXES = (
+    "/assets/december-2026-r32/js/",
     "/assets/december-2026-r31/js/",
     "/assets/december-2026-r30/js/",
     "/assets/december-2026-r29/js/",
@@ -280,7 +281,8 @@ class SPAHandler(SimpleHTTPRequestHandler):
         path = self.path.split("?", 1)[0]
         if path in {"/api/profile/invitations", "/api/profile/avatars/review", "/api/submissions/review", "/api/submissions/resolve",
                     "/api/appeals/review", "/api/appeals/adjudicate", "/api/reports/review", "/api/reports/resolve",
-                    "/api/safety/inbox", "/api/safety/resolve", "/api/safety/ack", "/api/safety/correct-removal"}:
+                    "/api/safety/inbox", "/api/safety/resolve", "/api/safety/ack", "/api/safety/correct-removal",
+                    "/api/safety/copy-review/scan", "/api/safety/copy-review/decide"}:
             if OWNER_ACCESS.status(session)["unlocked"]:
                 # Legacy queue stores check a moderator role, but actions are
                 # attributed to the real owner and the profile stays personal.
@@ -420,6 +422,20 @@ class SPAHandler(SimpleHTTPRequestHandler):
                     raise ValueError("Choose the removed content and explain the correction.")
                 result = SAFETY_INTAKE.correct_removal(admin, payload["caseId"], payload["reason"])
                 return self.send_json(200, {"ok": True, "correction": result})
+            if clean == "/api/safety/copy-review/scan":
+                admin = self.require_admin(csrf=True)["user"]
+                payload = self.read_json(limit=1024)
+                if not isinstance(payload, dict) or set(payload) != {"caseId"}:
+                    raise ValueError("Choose one report to check for possible copies.")
+                result = SAFETY_INTAKE.scan_copies(admin, payload["caseId"])
+                return self.send_json(200, {"ok": True, **result})
+            if clean == "/api/safety/copy-review/decide":
+                admin = self.require_admin(csrf=True)["user"]
+                payload = self.read_json(limit=4096)
+                if not isinstance(payload, dict) or set(payload) != {"caseId", "candidate", "decision", "reason"}:
+                    raise ValueError("Choose a copy review decision and add a private reason.")
+                result = SAFETY_INTAKE.decide_copy(admin, payload)
+                return self.send_json(200, {"ok": True, "decision": result})
             if clean == "/api/safety/ack":
                 admin = self.require_admin(csrf=True)["user"]
                 acknowledged = SAFETY_INTAKE.acknowledge(admin, self.read_json(limit=1024))
@@ -1300,7 +1316,8 @@ class SPAHandler(SimpleHTTPRequestHandler):
             if clean == "/api/safety/inbox":
                 admin = self.require_admin()["user"]
                 return self.send_json(200, {"ok": True, "rows": SAFETY_INTAKE.inbox(admin),
-                    "alerts": SAFETY_ALERTS.status(), "corrections": SAFETY_INTAKE.corrections(admin)})
+                    "alerts": SAFETY_ALERTS.status(), "corrections": SAFETY_INTAKE.corrections(admin),
+                    "copyReviews": SAFETY_INTAKE.copy_reviews(admin)})
             if clean == "/api/safety/drill":
                 session = self.require_session(csrf=False)
                 actor = self.safety_drill_role(session)

@@ -1,5 +1,7 @@
 """Exercise public safety intake and staff takedowns on an isolated loopback app."""
+import base64
 from datetime import datetime, timedelta, timezone
+from io import BytesIO
 import json
 import os
 from pathlib import Path
@@ -12,6 +14,8 @@ from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 from uuid import uuid4
 
+from PIL import Image, ImageDraw
+
 from server_contract_test import Client, enforcement
 
 
@@ -20,6 +24,24 @@ FIXTURE_PASSWORD = "fictional safety moderator password"
 RESPONSE = "We handled your report. Thank you for bringing it to our attention."
 PUBLIC_FIELDS = {"kind", "status", "createdAt", "updatedAt", "reply"}
 PRIVATE_CORRECTION = "This private audit note contains the fictional case evidence."
+
+
+def fictional_court_jpeg(*, reencoded=False, unrelated=False):
+    width, height = 600, 420
+    with Image.new("RGB", (width, height), "#9f4d32") as court, BytesIO() as buffer:
+        marks = ImageDraw.Draw(court)
+        if unrelated:
+            marks.polygon([(87, 21), (505, 351), (166, 381)], fill="#353c69")
+            marks.ellipse((262, 100, 382, 220), fill="#f8d643")
+        else:
+            marks.rectangle((95, 86, 503, 354), outline="#fff2d0", width=9)
+            marks.line((120, 187, 480, 187), fill="#303a36", width=6)
+            marks.ellipse((183, 224, 251, 292), fill="#e9de49")
+            marks.polygon([(348, 139), (423, 178), (386, 241)], fill="#23394a")
+        if reencoded:
+            court.thumbnail((405, 310), Image.Resampling.LANCZOS)
+        court.save(buffer, "JPEG", quality=64 if reencoded else 92)
+        return buffer.getvalue()
 
 
 class SafetyIntakeHTTPTest(unittest.TestCase):
@@ -96,6 +118,71 @@ class SafetyIntakeHTTPTest(unittest.TestCase):
             "receiptId": receipt["receiptId"], "signature": receipt["signature"]})
         self.assertEqual(status, 201, result)
         return result["content"]
+
+    def published_photo(self, author, text, jpeg):
+        post = self.publish(author, text)
+        value = "data:image/jpeg;base64," + base64.b64encode(jpeg).decode("ascii")
+        with self.app["PLATFORM"].connect() as db:
+            db.execute("UPDATE platform_posts SET image_url=?,photo_key=NULL WHERE content_id=?", (value, post["id"]))
+        return "/feed?post=" + post["id"], post["id"]
+
+    def test_possible_copy_requires_staff_confirmation_and_exact_public_revision(self):
+        from platform_store import DEMO_PINS
+
+        author, member = Client(self.base), Client(self.base)
+        self.assertEqual(author.login("u_trusted", DEMO_PINS["u_trusted"])[0], 200)
+        self.assertEqual(member.login("u_fan", DEMO_PINS["u_fan"])[0], 200)
+        source, source_id = self.published_photo(author, "Fictional source court illustration.", fictional_court_jpeg())
+        first, first_id = self.published_photo(author, "Fictional cropped draw layout.", fictional_court_jpeg(reencoded=True))
+        second, second_id = self.published_photo(author, "Different publication of the fictional court drawing.",
+                                                   fictional_court_jpeg(reencoded=True))
+        spare, spare_id = self.published_photo(author, "Fictional alternative arrangement for case testing.",
+                                                fictional_court_jpeg(unrelated=True))
+        original, closed = self.submit_and_remove(source, kind="intimate-image", standing="depicted", goodFaith=True)
+        case_id = closed["id"]
+        original_status = self.public_post("status", {"reference":original["reference"]})[1]
+        self.assertNotIn(source_id, self.visible()[0])
+        self.assertTrue({first_id, second_id, spare_id}.issubset(self.visible()[0]))
+        self.assertEqual(self.guest.call("/api/safety/inbox")[0], 401)
+        self.assertEqual(member.call("/api/safety/inbox")[0], 403)
+        scan, decide = "/api/safety/copy-review/scan", "/api/safety/copy-review/decide"
+        self.assertEqual(self.guest.call(scan, {"caseId":case_id})[0], 401)
+        self.assertEqual(member.call(scan, {"caseId":case_id})[0], 403)
+        self.assertEqual(self.staff.call(scan, {"caseId":case_id}, csrf=False)[0], 403)
+        inbox = self.staff.call("/api/safety/inbox")[1]
+        self.assertIn({"caseId":case_id, "receivedAt":closed["created_at"], "dueAt":closed["due_at"],
+                       "removedAt":original_status["request"]["updatedAt"], "availability":"ready"}, inbox["copyReviews"])
+        status, result = self.staff.call(scan, {"caseId":case_id})
+        self.assertEqual(status, 200, result)
+        self.assertFalse(result["limited"])
+        matches = {item["link"]:item for item in result["candidates"]}
+        self.assertEqual(set(matches), {first, second})
+        for candidate in matches.values():
+            self.assertEqual(set(candidate), {"candidate", "type", "link"})
+            self.assertEqual(candidate["type"], "post")
+        self.assertTrue({first_id, second_id, spare_id}.issubset(self.visible()[0]), "Matching must not remove content.")
+        decision = {"caseId":case_id, "candidate":matches[first]["candidate"], "decision":"remove",
+                    "reason":"Staff confirmed this is the same fictional court illustration."}
+        self.assertEqual(member.call(decide, decision)[0], 403)
+        self.assertEqual(self.staff.call(decide, decision, csrf=False)[0], 403)
+        self.assertEqual(self.staff.call(decide, {**decision, "candidate":decision["candidate"] + "a"})[0], 400)
+        self.assertEqual(self.staff.call(decide, decision)[0], 200)
+        self.assertEqual(self.staff.call(decide, decision)[0], 200)
+        self.assertNotIn(first_id, self.visible()[0])
+        self.assertTrue({second_id, spare_id}.issubset(self.visible()[0]))
+        with self.app["PLATFORM"].connect() as db:
+            db.execute("UPDATE platform_posts SET revision=revision+1 WHERE content_id=?", (second_id,))
+        stale = {**decision, "candidate":matches[second]["candidate"]}
+        self.assertEqual(self.staff.call(decide, stale)[0], 400)
+        self.assertTrue({second_id, spare_id}.issubset(self.visible()[0]))
+        refreshed = self.staff.call(scan, {"caseId":case_id})[1]["candidates"]
+        self.assertEqual([item["link"] for item in refreshed], [second])
+        dismiss = {**stale, "candidate":refreshed[0]["candidate"], "decision":"dismiss",
+                   "reason":"Staff left the changed item available after reviewing it."}
+        self.assertEqual(self.staff.call(decide, dismiss)[0], 200)
+        self.assertEqual(self.staff.call(scan, {"caseId":case_id})[1]["candidates"], [])
+        self.assertEqual(self.public_post("status", {"reference":original["reference"]})[1], original_status)
+        self.assertEqual(set(original_status["request"]), PUBLIC_FIELDS)
 
     def test_guest_submit_retry_and_tracking_keep_private_intake_fields_out_of_the_response(self):
         report = self.report()
