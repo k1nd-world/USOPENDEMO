@@ -797,3 +797,67 @@ body.public-experience-active .product-topbar .account-popover #session-logout {
 }
 .erasure-backup-confirm input { width: 20px; height: 20px; margin: 2px 0 0; }
 [data-account-deletion-owner] button { min-height: 44px; }
+
+[data-owner-controls] .owner-controls-workflows > .owner-weekly-report {
+  padding-block: 0;
+}
+.owner-weekly > summary {
+  display: list-item;
+  min-height: 48px;
+  padding-block: 13px;
+  color: var(--ink);
+  font-weight: 750;
+  cursor: pointer;
+}
+.owner-weekly > summary::marker { color: var(--brand-accent-ink); }
+.owner-weekly-content {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+  padding: 0 0 16px;
+}
+.owner-weekly :is(h3, p, dl, dd) { margin: 0; overflow-wrap: anywhere; }
+.owner-weekly :is([hidden], [role="status"]:empty, .owner-weekly-results:empty) { display: none; }
+.owner-weekly-content > p,
+.owner-weekly-results > p,
+.owner-weekly-group > p { color: var(--muted); font-size: .875rem; line-height: 1.45; }
+.owner-weekly-content p[role="alert"] { color: var(--danger, #8a1321); }
+.owner-weekly-form,
+.owner-weekly-results { display: grid; gap: 10px; min-width: 0; }
+.owner-weekly-dates {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+  max-width: 420px;
+}
+.owner-weekly-dates label { display: grid; gap: 4px; min-width: 0; font-size: .875rem; font-weight: 650; }
+.owner-weekly-dates input {
+  width: 100%;
+  min-width: 0;
+  min-height: 46px;
+  padding: 8px;
+  border: 1px solid var(--line-strong);
+  border-radius: 8px;
+  background: #fff;
+  color: var(--ink);
+  font: 400 1rem/1.4 var(--font-sans);
+}
+.owner-weekly-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.owner-weekly-actions .btn { min-height: 44px; white-space: normal; }
+.owner-weekly-groups { display: grid; gap: 8px 16px; }
+.owner-weekly-group { min-width: 0; padding-block-start: 8px; border-block-start: 1px solid var(--line); }
+.owner-weekly-group h3 { font-size: 1rem; line-height: 1.4; }
+.owner-weekly-group dl > div {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: baseline;
+  gap: 8px;
+  padding-block: 6px;
+  font-size: .875rem;
+}
+.owner-weekly-group dd { font-weight: 700; text-align: end; font-variant-numeric: tabular-nums; }
+.owner-weekly-snapshot { padding: 10px 12px; border-radius: 8px; background: var(--soft); }
+.owner-weekly-snapshot .owner-weekly-group { padding-block-start: 0; border-block-start: 0; }
+@media (min-width: 760px) {
+  .owner-weekly-groups { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}

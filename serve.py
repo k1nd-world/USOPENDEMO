@@ -42,6 +42,7 @@ from moderator_access import staff_password_required
 from owner_access import OwnerAccess
 from account_recovery import AccountRecovery, RecoveryInvalid, RecoveryPasswordInvalid, RecoveryRateLimited
 from account_deletion import AccountDeletion, DeletionConflict, DeletionLimited, DeletionUnavailable
+from owner_weekly_report import OwnerWeeklyReport
 from pilot_participation import pilot_participation_config
 from photo_resize import HEIC_TYPES, MAX_HEIC_BYTES, PhotoResizeError, prepare_heic_photo
 from post_attachment import MAX_IMAGE_BYTES, POST_JSON_LIMIT, PhotoDescriptionError, validate_post_attachment
@@ -103,6 +104,7 @@ HOME_SCREEN_PUSH = HomeScreenPush(PLATFORM, NOTIFICATIONS)
 SAFETY_DRILL = SafetyDrill(PLATFORM, SAFETY_ALERTS)
 ACCOUNT_DELETION = AccountDeletion(PLATFORM, OWNER_ACCESS, PHONE_AUTH,
                                    notify_arena=AUDIENCE_ARENA.notify_safety_revision)
+OWNER_WEEKLY_REPORT = OwnerWeeklyReport(PLATFORM, OWNER_ACCESS)
 MEMBER_SAFETY.safety_intake = SAFETY_INTAKE
 TOURNAMENT = TournamentOperations(EVIDENCE, AUDIENCE_ARENA, STARTUP_GATE, ROOT)
 JSON_LIMIT = 512 * 1024
@@ -113,8 +115,9 @@ COOKIE_NAME = "k1nd_session"
 ARENA_COOKIE_NAME = "k1nd_arena_session"
 PASSKEY_COOKIE_NAME = "k1nd_passkey_request"
 PUSH_DEVICE_COOKIE = "k1nd_push_device"
-APP_MODULE_PREFIX = "/assets/december-2026-r45/js/"
+APP_MODULE_PREFIX = "/assets/december-2026-r46/js/"
 PREVIOUS_APP_MODULE_PREFIXES = (
+    "/assets/december-2026-r45/js/",
     "/assets/december-2026-r44/js/",
     "/assets/december-2026-r43/js/",
     "/assets/december-2026-r42/js/",
@@ -1534,8 +1537,11 @@ class SPAHandler(SimpleHTTPRequestHandler):
     def do_GET(self):
         parsed = urlparse(self.path)
         clean = parsed.path
-        query = parse_qs(parsed.query)
         try:
+            if clean == "/api/owner/weekly-report":
+                report = OWNER_WEEKLY_REPORT.view(self.require_session(csrf=False), parsed.query)
+                return self.send_json(200, {"ok": True, "report": report})
+            query = parse_qs(parsed.query)
             if clean == "/api/media/status":
                 active = hosted_media_status() if HOSTED_MEDIA_ENABLED else None
                 return self.send_json(200, {"ok": True, "mode": "hosted" if HOSTED_MEDIA_ENABLED else "local",

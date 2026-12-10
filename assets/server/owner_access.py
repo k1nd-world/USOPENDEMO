@@ -148,11 +148,12 @@ class OwnerAccess:
             db.execute("BEGIN IMMEDIATE")
             return self.status_in_transaction(db, session)
 
-    def status_in_transaction(self, db, session):
-        """Recheck a grant using the caller's existing write transaction."""
+    def status_in_transaction(self, db, session, *, invalidate=True):
+        """Recheck a grant in the caller's transaction; persist revocations when writable."""
         owner, _, version = self._config()
         now = datetime.now(timezone.utc)
-        self._invalidate_rotated(db, owner, version, now)
+        if invalidate:
+            self._invalidate_rotated(db, owner, version, now)
         return self._status(self._principal(db, session, owner, now), version, now)
 
     def unlock(self, session, credential, remote_address="local"):

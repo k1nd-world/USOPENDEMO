@@ -4,6 +4,7 @@ import { mountAvatarReview } from "../lib/profilePhoto.js";
 import { mountHostedMatchdayOwner } from "../lib/hostedMatchdayOwner.js";
 import { mountPublishingAccess } from "../lib/publishingAccess.js";
 import { mountAccountDeletionOwner } from "../lib/accountDeletionOwner.js";
+import { mountOwnerWeeklyReport } from "../lib/ownerWeeklyReport.js";
 import { memberIcon } from "../lib/memberIcons.js";
 import {
   isOwnerActor, getOwnerAccess, subscribeOwnerAccess,
@@ -22,7 +23,7 @@ export function renderOwnerControls(outlet, mountWorkflows) {
   const linkedAvatars = new URLSearchParams(window.location.search).getAll("avatar");
   const focusedAvatar = linkedAvatars.length === 1 && /^[a-f0-9]{32}$/.test(linkedAvatars[0]) ? linkedAvatars[0] : null;
   let alive = true, verified = false, busy = false, workflowCleanup = null, avatarCleanup = null,
-    matchdayCleanup = null, publishingCleanup = null, deletionCleanup = null, mounted = false;
+    matchdayCleanup = null, publishingCleanup = null, deletionCleanup = null, weeklyCleanup = null, mounted = false;
   outlet.innerHTML = `<div class="owner-controls-page" data-owner-controls>
     <header class="owner-controls-heading">
       <div><p>Private workspace · @${escapeHtml(actor.handle)}</p><h1>Owner controls</h1></div>
@@ -69,8 +70,8 @@ export function renderOwnerControls(outlet, mountWorkflows) {
   function allowed() { return current() && verified && !busy && getOwnerAccess(actor).unlocked; }
   function unmount() {
     if (mounted) {
-      mounted = false; workflowCleanup?.(); avatarCleanup?.(); matchdayCleanup?.(); publishingCleanup?.(); deletionCleanup?.();
-      workflowCleanup = avatarCleanup = matchdayCleanup = publishingCleanup = deletionCleanup = null;
+      mounted = false; workflowCleanup?.(); avatarCleanup?.(); matchdayCleanup?.(); publishingCleanup?.(); deletionCleanup?.(); weeklyCleanup?.();
+      workflowCleanup = avatarCleanup = matchdayCleanup = publishingCleanup = deletionCleanup = weeklyCleanup = null;
     }
     workflows.hidden = true;
     workflows.innerHTML = "";
@@ -100,7 +101,8 @@ export function renderOwnerControls(outlet, mountWorkflows) {
       : "Your personal profile stays signed in.";
     if (!open) { unmount(); return; }
     if (!mounted) {
-      workflows.innerHTML = `<section class="adm-section" data-safety-inbox></section>
+      workflows.innerHTML = `<section class="adm-section owner-weekly-report" aria-label="Reporting" data-owner-weekly-report></section>
+        <section class="adm-section" data-safety-inbox></section>
         <section class="adm-section" data-hosted-matchday-owner aria-labelledby="hosted-match-title"></section>
         <section class="adm-section" data-profile-invitations></section>
         <section class="adm-section" data-publishing-access></section>
@@ -120,6 +122,7 @@ export function renderOwnerControls(outlet, mountWorkflows) {
       });
       publishingCleanup = mountPublishingAccess(workflows.querySelector?.("[data-publishing-access]"), allowed);
       deletionCleanup = mountAccountDeletionOwner(workflows.querySelector?.("[data-account-deletion-owner]"), allowed);
+      weeklyCleanup = mountOwnerWeeklyReport(workflows.querySelector?.("[data-owner-weekly-report]"), allowed);
       matchdayCleanup = mountHostedMatchdayOwner(workflows.querySelector?.("[data-hosted-matchday-owner]"), allowed);
     }
   }
