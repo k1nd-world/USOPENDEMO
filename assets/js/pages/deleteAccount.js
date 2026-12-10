@@ -63,7 +63,7 @@ export function renderDeleteAccount(outlet) {
         <span class="eyebrow">Privacy</span>
         <h1>Delete your account</h1>
         <p>Request deletion of your K1ND.WORLD profile and the personal information linked to it. Our team reviews requests and usually responds within one calendar month.</p>
-        <p class="muted">We may need to keep limited information for safety or legal obligations. You can cancel a pending request before our team completes it.</p>
+        <p class="muted">We may keep limited information for safety or legal obligations. We take backups containing deleted information out of use and reapply verified deletions before a restore goes live.</p>
       </header>
       <section class="account-security-section" aria-label="Manage your deletion request" data-deletion-member>
         ${personal ? '<p role="status">Checking your account…</p>' : `<h2>Request account deletion</h2>
@@ -73,7 +73,7 @@ export function renderDeleteAccount(outlet) {
       </section>
       <section class="account-security-section" aria-labelledby="deletion-lookup-title">
         <h2 id="deletion-lookup-title">Check a request with a private reference</h2>
-        <p id="deletion-lookup-help">Paste the reference you saved when you made the request. You can check its status after signing out.</p>
+        <p id="deletion-lookup-help">Paste your private reference to check status after signing out. Completed requests stay available for 120 days and cancelled requests for 30 days.</p>
         <form class="account-security-form" method="post" data-deletion-lookup>
           <label><span>Private reference</span><input name="reference" autocomplete="off" autocapitalize="none" spellcheck="false" maxlength="80" aria-describedby="deletion-lookup-help" required></label>
           <p class="action-error" role="alert" tabindex="-1" data-deletion-lookup-error hidden></p>
@@ -173,7 +173,7 @@ export function renderDeleteAccount(outlet) {
 
   function showForm(account, restoreReference) {
     member.innerHTML = `<h2 tabindex="-1">${restoreReference ? "Get your private reference again" : "Confirm your deletion request"}</h2>
-      <p>${restoreReference ? "Confirm your identity to view the private reference for this pending request." : "Confirm your identity to send a deletion request for this signed-in profile."}</p>
+      <p>${restoreReference ? "Confirm your identity to view the private reference for this pending request." : "Confirm your identity to make a request. You can cancel it while it’s pending."}</p>
       <form class="account-security-form" method="post" data-deletion-confirm>
         <label><span>Current sign-in password</span><input name="password" type="password" autocomplete="current-password" required maxlength="128"></label>
         ${account.requiresCode ? '<label><span>Authenticator or backup code</span><input name="code" autocomplete="one-time-code" autocapitalize="none" spellcheck="false" required maxlength="40"></label>' : ""}

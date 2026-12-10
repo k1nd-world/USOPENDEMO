@@ -13,7 +13,9 @@ import uuid
 from zoneinfo import ZoneInfo
 
 from account_erasure import AccountErasureReviewRequired, erase_account
+from account_erasure_checkpoint import decode_checkpoint, encode_checkpoint
 from account_erasure_journal import append_record, configured_journal, subject_tag
+from deletion_receipt_retention import receipt_expired
 from platform_store import _hash_pin
 
 
@@ -82,6 +84,10 @@ class AccountDeletion:
             ON account_deletion_requests(user_id) WHERE state='pending'""")
         db.execute("""CREATE INDEX IF NOT EXISTS idx_account_deletion_owner_queue
             ON account_deletion_requests(state, requested_at)""")
+        db.execute("""CREATE TABLE IF NOT EXISTS account_erasure_checkpoints (
+            request_id TEXT PRIMARY KEY REFERENCES account_deletion_requests(id) ON DELETE CASCADE,
+            subject TEXT NOT NULL, prepared_at TEXT NOT NULL
+        )""")
 
     @staticmethod
     def _projection(row):
@@ -190,6 +196,8 @@ class AccountDeletion:
         with closing(self.platform.connect()) as db:
             row = db.execute("SELECT * FROM account_deletion_requests WHERE reference_hash=?",
                              (_reference_hash(payload["reference"]),)).fetchone()
+            if row and receipt_expired(row["state"], row["resolved_at"], self.clock()):
+                return None
             return self._projection(row)
 
     def _owner_gate(self, db, session):
@@ -200,49 +208,107 @@ class AccountDeletion:
         with self.platform.lock, closing(self.platform.connect()) as db, db:
             db.execute("BEGIN IMMEDIATE")
             self._owner_gate(db, session)
-            rows = db.execute("""SELECT r.*, json_extract(u.profile_json,'$.handle') AS handle
+            path = configured_journal(self.environ, self.platform.evidence.data_dir, self.secret)
+            rows = db.execute("""SELECT r.*, json_extract(u.profile_json,'$.handle') AS handle,
+                c.request_id IS NOT NULL AS has_checkpoint
                 FROM account_deletion_requests r LEFT JOIN platform_users u
                 ON r.user_id=u.user_id AND u.active=1
+                LEFT JOIN account_erasure_checkpoints c ON c.request_id=r.id
                 ORDER BY (r.state='pending') DESC,
                     CASE WHEN r.state='pending' THEN r.requested_at END ASC, r.resolved_at DESC, r.id LIMIT 100""").fetchall()
-            return {"canFulfil": configured_journal(self.environ, self.platform.evidence.data_dir, self.secret) is not None,
-                    "requests": [{"id": row["id"], "handle": row["handle"], **self._projection(row)} for row in rows]}
+            return {"canFulfil": True, "backupMode": "journal" if path else "checkpoint",
+                    "requests": [{"id": row["id"], "handle": row["handle"],
+                                  "hasCheckpoint": bool(row["has_checkpoint"]), **self._projection(row)} for row in rows]}
 
-    def fulfil(self, session, payload):
-        if (not isinstance(payload, dict) or set(payload) != {"id", "confirm"} or payload["confirm"] is not True
+    @staticmethod
+    def _confirmed_id(payload, keys):
+        if (not isinstance(payload, dict) or set(payload) not in keys or payload["confirm"] is not True
                 or not isinstance(payload["id"], str) or not REQUEST_ID.fullmatch(payload["id"])):
             raise ValueError("Choose and confirm a verified deletion request.")
+        return payload["id"]
+
+    @staticmethod
+    def _checkpoint_binding(db, request_id):
+        return db.execute("SELECT * FROM account_erasure_checkpoints WHERE request_id=?", (request_id,)).fetchone()
+
+    @staticmethod
+    def _checkpoint_record(request, binding):
+        return {"id": request["id"], "subject": binding["subject"], "requestedAt": request["requested_at"],
+                "dueAt": request["due_at"], "preparedAt": binding["prepared_at"], "resolvedAt": request["resolved_at"]}
+
+    def _review_member(self, db, request):
+        member = db.execute("SELECT * FROM platform_users WHERE user_id=? AND active=1", (request["user_id"],)).fetchone()
+        if self._ineligible(member):
+            raise DeletionConflict("The account needs privacy team review before deletion.")
+        return member
+
+    def checkpoint(self, session, payload):
+        request_id = self._confirmed_id(payload, ({"id", "confirm"},))
+        with self.platform.lock, closing(self.platform.connect()) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            self._owner_gate(db, session)
+            request = db.execute("SELECT * FROM account_deletion_requests WHERE id=?", (request_id,)).fetchone()
+            if not request:
+                raise DeletionConflict("This deletion request is no longer available.")
+            binding = self._checkpoint_binding(db, request_id)
+            if request["state"] == "pending":
+                member = self._review_member(db, request)
+                if not binding:
+                    binding = db.execute("""INSERT INTO account_erasure_checkpoints (request_id,subject,prepared_at)
+                        VALUES (?,?,?) RETURNING *""",
+                        (request_id, subject_tag(self.secret, member), self.clock().isoformat())).fetchone()
+            if not binding:
+                raise DeletionConflict("There is no backup file for this request.")
+            phase = "prepared" if request["state"] == "pending" else request["state"]
+            record = self._checkpoint_record(request, binding)
+            return {"checkpoint": encode_checkpoint(self.secret, record, phase),
+                    "filename": f"k1nd-erasure-{request_id}-{phase}.json"}
+
+    def fulfil(self, session, payload):
+        request_id = self._confirmed_id(payload, ({"id", "confirm"}, {"id", "confirm", "checkpoint", "archived"}))
+        manual = "checkpoint" in payload
+        if manual and payload["archived"] is not True:
+            raise ValueError("Confirm the backup file is saved in the independent company archive.")
+        supplied = decode_checkpoint(self.secret, payload["checkpoint"]) if manual else None
         with self.platform.lock, closing(self.platform.connect()) as db, db:
             db.execute("PRAGMA secure_delete=ON")
             db.execute("BEGIN IMMEDIATE")
             self._owner_gate(db, session)
-            request = db.execute("SELECT * FROM account_deletion_requests WHERE id=?", (payload["id"],)).fetchone()
+            request = db.execute("SELECT * FROM account_deletion_requests WHERE id=?", (request_id,)).fetchone()
+            binding = self._checkpoint_binding(db, request_id)
+            if manual:
+                if not request or request["state"] == "cancelled":
+                    raise DeletionConflict("This deletion request is no longer pending.")
+                if (not binding or supplied["phase"] != "prepared"
+                        or supplied["record"] != {**self._checkpoint_record(request, binding), "resolvedAt": None}):
+                    raise ValueError("Choose the original signed backup file for this request.")
             if request and request["state"] == "completed":
-                return {"id": request["id"], **self._projection(request)}
+                return {"id": request_id, "hasCheckpoint": bool(binding), **self._projection(request)}
             if not request or request["state"] != "pending":
                 raise DeletionConflict("This deletion request is no longer pending.")
             path = configured_journal(self.environ, self.platform.evidence.data_dir, self.secret)
-            if not path:
-                raise DeletionUnavailable("Deletion fulfilment needs an approved retention policy and a private restore journal.")
-            member = db.execute("SELECT * FROM platform_users WHERE user_id=? AND active=1",
-                                (request["user_id"],)).fetchone()
-            if self._ineligible(member):
-                raise DeletionConflict("The account needs privacy team review before deletion.")
+            if not (path or manual):
+                raise DeletionUnavailable("Save and confirm the independent backup file before completing deletion.")
+            member = self._review_member(db, request)
             now = self.clock()
-            record = {"id": request["id"], "subject": subject_tag(self.secret, member),
+            subject = subject_tag(self.secret, member)
+            if binding and not hmac.compare_digest(binding["subject"], subject):
+                raise DeletionConflict("This backup file belongs to a different account record. Contact the privacy team.")
+            record = {"id": request_id, "subject": subject,
                       "requestedAt": request["requested_at"], "dueAt": request["due_at"], "resolvedAt": now.isoformat()}
             try:
                 erased = erase_account(db, request["user_id"], now=record["resolvedAt"])
             except AccountErasureReviewRequired as error:
                 raise DeletionConflict(str(error)) from error
             updated = record_completion(db, self.secret, record)
-            try:
-                append_record(path, self.secret, record)
-            except OSError as error:
-                raise DeletionUnavailable("The restore journal could not be saved. The account is still open.") from error
-            # The independently recoverable record is durable at this point. A
-            # database commit failure requires reconciliation before reopening.
-            result = {"id": updated["id"], **self._projection(updated)}
+            if path:
+                try:
+                    append_record(path, self.secret, record)
+                except OSError as error:
+                    raise DeletionUnavailable("The restore journal could not be saved. The account is still open.") from error
+            # In checkpoint mode the independent prepared record prevents an
+            # ambiguous recovery until an operator has archived the outcome.
+            result = {"id": request_id, "hasCheckpoint": bool(binding), **self._projection(updated)}
             db.commit()
             # Keep the shared lock until the new revision is visible so
             # another room change cannot reuse it while live clients wait.

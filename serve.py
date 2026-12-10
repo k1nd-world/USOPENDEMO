@@ -113,8 +113,9 @@ COOKIE_NAME = "k1nd_session"
 ARENA_COOKIE_NAME = "k1nd_arena_session"
 PASSKEY_COOKIE_NAME = "k1nd_passkey_request"
 PUSH_DEVICE_COOKIE = "k1nd_push_device"
-APP_MODULE_PREFIX = "/assets/december-2026-r42/js/"
+APP_MODULE_PREFIX = "/assets/december-2026-r43/js/"
 PREVIOUS_APP_MODULE_PREFIXES = (
+    "/assets/december-2026-r42/js/",
     "/assets/december-2026-r41/js/",
     "/assets/december-2026-r40/js/",
     "/assets/december-2026-r39/js/",
@@ -485,8 +486,11 @@ class SPAHandler(SimpleHTTPRequestHandler):
                     raise Forbidden("Open the account deletion page on this site.")
                 request = ACCOUNT_DELETION.public_status(self.read_json(limit=512))
                 return self.send_json(200, {"ok": True, "request": request})
+            if clean == "/api/owner/account-deletions/checkpoint":
+                checkpoint = ACCOUNT_DELETION.checkpoint(self.require_session(), self.read_json(limit=512))
+                return self.send_json(200, {"ok": True, **checkpoint})
             if clean == "/api/owner/account-deletions/fulfil":
-                request = ACCOUNT_DELETION.fulfil(self.require_session(), self.read_json(limit=512))
+                request = ACCOUNT_DELETION.fulfil(self.require_session(), self.read_json(limit=4096))
                 return self.send_json(200, {"ok": True, "request": request})
             if clean in {"/api/safety/submit", "/api/safety/status"}:
                 self.close_connection = True

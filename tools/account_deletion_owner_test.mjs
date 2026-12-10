@@ -33,6 +33,8 @@ class Node {
     this.textContent = "";
   }
   setAttribute() {}
+  removeAttribute(name) { delete this[name]; }
+  fire(name) { return this.events.get(name)?.({target:this}); }
   addEventListener(name, handler) { this.events.set(name, handler); }
   focus() { document.activeElement = this; }
   click(target = this) { return this.events.get("click")?.({target}); }
@@ -85,7 +87,7 @@ test("disabled gate shows safe pending and resolved rows without contact or rece
     pending({id:"del_fixture_cancelled",state:"cancelled",handle:"cancelledhandle",resolvedAt:"2026-12-11T12:00:00Z"}),
   ]});
   await mount();
-  assert.match(panel.innerHTML,/approved retention policy and a verified backup reconciliation record/);
+  assert.match(find("gate").textContent,/retention policy and private backup journal/);
   assert.equal(find("gate").hidden,false);
   assert.match(find("rows").innerHTML,/Open requests[\s\S]+@fixturemember[\s\S]+Response due/);
   assert.match(find("rows").innerHTML,/Resolved requests[\s\S]+Completed[\s\S]+Cancelled/);
@@ -180,4 +182,64 @@ test("losing the Owner grant before confirmation or response clears the private 
   await settle();
   assert.equal(oldList.innerHTML,"");
   assert.equal(panel.innerHTML,"");
+});
+
+test("manual backup requires the exact saved file and explicit archival before deletion", async () => {
+  const nodes = new Map();
+  const part = key => {
+    if (!nodes.has(key)) nodes.set(key, new Node());
+    return nodes.get(key);
+  };
+  const body = {isConnected:true, querySelector:part, closest:() => ({querySelector:part})};
+  document.querySelectorAll = () => [{isConnected:true}, body];
+  const backup = '{"signed":"prepared-fictional"}\n';
+  response = async (path, options) => {
+    if (path === ENDPOINT) return {ok:true,backupMode:"checkpoint",canFulfil:true,requests:[pending()]};
+    const input = JSON.parse(options.body);
+    if (path.endsWith("/checkpoint")) {
+      assert.deepEqual(input, {id:OPEN,confirm:true});
+      return {ok:true,checkpoint:backup,filename:`k1nd-erasure-${OPEN}-prepared.json`};
+    }
+    if (input.checkpoint !== backup) throw Object.assign(new Error("Backup file could not be verified."), {status:400});
+    assert.deepEqual(input, {id:OPEN,confirm:true,checkpoint:backup,archived:true});
+    return {ok:true,request:pending({state:"completed",hasCheckpoint:true})};
+  };
+  const prepare = part("[data-erasure-prepare]"), archived = part("[data-erasure-archived]");
+  const file = part("[data-erasure-checkpoint-file]"), download = part("[data-erasure-download]");
+  const submit = part(".modal-actions .btn-danger");
+  await mount();
+  await find("rows").click(fulfilButton());
+  assert.equal(document.activeElement,prepare);
+  assert.equal(submit.disabled,true);
+  await modal.buttons[1].onClick();
+  assert.equal(requests.length,1);
+  await prepare.click();
+  assert.match(download.href,/^blob:/);
+  assert.equal(download.download,`k1nd-erasure-${OPEN}-prepared.json`);
+  assert.equal(part("[data-erasure-reopen]").hidden,true);
+  download.click();
+  assert.equal(part("[data-erasure-reopen]").hidden,false);
+  file.files = [new File([backup.slice(0,-1)], "tampered.json")];
+  await file.fire("change");
+  assert.equal(submit.disabled,true);
+  archived.checked = true;
+  archived.fire("change");
+  await modal.buttons[1].onClick();
+  assert.match(part("[data-erasure-manual-error]").textContent,/could not be verified/);
+  assert.ok(modal);
+  file.files = [new File([backup], "k1nd-backup.json")];
+  await file.fire("change");
+  assert.equal(archived.checked,false);
+  await modal.buttons[1].onClick();
+  assert.equal(requests.filter(call => call.path.endsWith("/fulfil")).length,1);
+  archived.checked = true;
+  archived.fire("change");
+  await modal.buttons[1].onClick();
+  assert.equal(modal,null);
+  assert.equal(file.value,"");
+  assert.equal(download.href,undefined);
+  assert.equal(document.activeElement,find("status"));
+  assert.match(find("status").textContent,/Download the backup outcome/);
+  assert.match(find("rows").innerHTML,/data-erasure-outcome/);
+  assert.doesNotMatch(find("rows").innerHTML,/@fixturemember|prepared-fictional/);
 });

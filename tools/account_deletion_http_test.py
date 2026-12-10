@@ -1,7 +1,8 @@
 """Exercise account deletion through disposable web sessions and a separate restore."""
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
+import json
 import os
 from pathlib import Path
 import runpy
@@ -141,7 +142,7 @@ class AccountDeletionHTTPTest(unittest.TestCase):
         status, queue = self.owner.call(QUEUE)
         self.assertEqual(status, 200)
         payload = {"id": queue["requests"][0]["id"], "confirm": True}
-        self.assertFalse(queue["canFulfil"])
+        self.assertEqual(queue["backupMode"], "checkpoint")
         self.assertEqual(self.owner.call(QUEUE + "/fulfil", payload)[0], 503)
         self.assertEqual(member.call(QUEUE + "/fulfil", payload)[0], 403)
         self.assertEqual(self.owner.call(QUEUE + "/fulfil", {**payload, "confirm": False})[0], 400)
@@ -153,10 +154,10 @@ class AccountDeletionHTTPTest(unittest.TestCase):
             target.execute("ALTER TABLE dm_conversations DROP COLUMN erasure_archive")
         self.env["K1ND_ACCOUNT_ERASURE_POLICY"] = "approved-v1"
         self.journal.chmod(0o644)
-        self.assertFalse(self.owner.call(QUEUE)[1]["canFulfil"])
+        self.assertEqual(self.owner.call(QUEUE)[1]["backupMode"], "checkpoint")
         self.assertEqual(self.owner.call(QUEUE + "/fulfil", payload)[0], 503)
         self.journal.chmod(0o600)
-        self.assertTrue(self.owner.call(QUEUE)[1]["canFulfil"])
+        self.assertEqual(self.owner.call(QUEUE)[1]["backupMode"], "journal")
         status, result = self.owner.call(QUEUE + "/fulfil", payload)
         self.assertEqual(status, 200, result)
         self.assertEqual(result["request"]["state"], "completed")
@@ -253,6 +254,53 @@ class AccountDeletionHTTPTest(unittest.TestCase):
 
         recorded = datetime(2026, 10, 31, 12, tzinfo=timezone.utc)
         self.assertEqual(_response_due(recorded), datetime(2026, 11, 30, 23, 59, 59, tzinfo=timezone.utc))
+
+    def test_manual_checkpoint_authenticity_and_terminal_outcomes(self):
+        member = self.create("fixturemanual")
+        other = self.create("fixturecancel")
+        reference = member.call(ACCOUNT + "/request", CONFIRM)[1]["reference"]
+        other.call(ACCOUNT + "/request", CONFIRM)
+        self.unlock()
+        requests = {entry["handle"]: entry for entry in self.owner.call(QUEUE)[1]["requests"]}
+        target = {"id": requests["fixturemanual"]["id"], "confirm": True}
+        cancel = {"id": requests["fixturecancel"]["id"], "confirm": True}
+        self.assertFalse(requests["fixturemanual"]["hasCheckpoint"])
+        self.assertEqual(member.call(QUEUE + "/checkpoint", target)[0], 403)
+        self.assertEqual(self.owner.call(QUEUE + "/checkpoint", target, csrf=False)[0], 403)
+        status, prepared = self.owner.call(QUEUE + "/checkpoint", target)
+        self.assertEqual(status, 200)
+        self.assertEqual(self.owner.call(QUEUE + "/checkpoint", target), (status, prepared))
+        self.assertNotIn(reference, prepared["checkpoint"])
+        self.assertNotIn("fixturemanual", prepared["checkpoint"])
+        self.assertTrue(prepared["filename"].endswith("-prepared.json"))
+        other_prepared = self.owner.call(QUEUE + "/checkpoint", cancel)[1]["checkpoint"]
+        self.assertTrue(all(item["hasCheckpoint"] for item in self.owner.call(QUEUE)[1]["requests"]))
+        manual = {**target, "checkpoint": prepared["checkpoint"], "archived": True}
+        self.assertEqual(self.owner.call(QUEUE + "/fulfil", target)[0], 503)
+        self.assertEqual(self.owner.call(QUEUE + "/fulfil", {**manual, "archived": False})[0], 400)
+        self.assertEqual(self.owner.call(QUEUE + "/fulfil", {**manual, "checkpoint": other_prepared})[0], 400)
+        document = json.loads(prepared["checkpoint"])
+        document["record"]["subject"] = "f" * 64
+        self.assertEqual(self.owner.call(QUEUE + "/fulfil", {**manual, "checkpoint": json.dumps(document)})[0], 400)
+        self.assertTrue(member.call("/api/auth/session")[1]["authenticated"])
+
+        self.assertEqual(other.call(ACCOUNT + "/cancel", {})[1]["request"]["state"], "cancelled")
+        self.assertEqual(self.owner.call(QUEUE + "/fulfil", {**cancel, "checkpoint": other_prepared, "archived": True})[0], 409)
+        self.assertEqual(json.loads(self.owner.call(QUEUE + "/checkpoint", cancel)[1]["checkpoint"])["phase"], "cancelled")
+        status, result = self.owner.call(QUEUE + "/fulfil", manual)
+        self.assertEqual(status, 200, result)
+        self.assertEqual(result["request"]["state"], "completed")
+        self.assertEqual(self.owner.call(QUEUE + "/fulfil", manual), (200, result))
+        outcome = self.owner.call(QUEUE + "/checkpoint", target)[1]
+        self.assertTrue(outcome["filename"].endswith("-completed.json"))
+        self.assertEqual(json.loads(outcome["checkpoint"])["phase"], "completed")
+        self.assertEqual(self.owner.call(QUEUE + "/fulfil", {**manual, "checkpoint": outcome["checkpoint"]})[0], 400)
+        self.assertEqual(self.public_status(reference)[1]["request"]["state"], "completed")
+        self.assertFalse(member.call("/api/auth/session")[1]["authenticated"])
+        self.assertTrue(other.call("/api/auth/session")[1]["authenticated"])
+        resolved = datetime.fromisoformat(result["request"]["resolvedAt"])
+        self.app["ACCOUNT_DELETION"].clock = lambda: resolved + timedelta(days=120)
+        self.assertIsNone(self.public_status(reference)[1]["request"])
 
     def test_in_flight_moderation_cannot_restore_erased_personal_data(self):
         member = self.create("fixtureconcurrent")

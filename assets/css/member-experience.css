@@ -762,3 +762,38 @@ body.public-experience-active .product-topbar .account-popover #session-logout {
   .owner-controls-nav a { flex-direction: column; gap: 4px; min-height: 52px; padding-inline: 4px; }
   [data-owner-controls] .owner-controls-access { margin-bottom: 12px; }
 }
+
+.erasure-backup,
+.erasure-backup section {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 10px;
+  min-width: 0;
+}
+.erasure-backup :is(p, h4) { margin: 0; }
+.erasure-backup section { padding-top: 12px; border-top: 1px solid var(--line); }
+.erasure-backup [hidden], .erasure-backup [role="status"]:empty { display: none; }
+.erasure-backup-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.erasure-backup :is(button, a.btn) {
+  justify-self: start;
+  max-width: 100%;
+  min-height: 44px;
+  text-align: start;
+  white-space: normal;
+}
+.erasure-backup input[type="file"] {
+  max-width: 100%;
+  min-width: 0;
+  min-height: 44px;
+  font-size: 1rem;
+}
+.erasure-backup-confirm {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: start;
+  gap: 10px;
+  min-height: 44px;
+  font-weight: 600;
+}
+.erasure-backup-confirm input { width: 20px; height: 20px; margin: 2px 0 0; }
+[data-account-deletion-owner] button { min-height: 44px; }
