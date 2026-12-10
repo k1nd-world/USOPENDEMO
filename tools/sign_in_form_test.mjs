@@ -58,7 +58,7 @@ test("personal handle/password is the initial form, including the existing perso
   assert.equal(form.elements.pin.pattern, ""); assert.equal(form.elements.pin.required, true);
   assert.equal(form.querySelector("[data-preview-account-field]").hidden, true);
   assert.equal(form.elements.userId.disabled, true);
-  assert.match(mode().textContent, /supplied preview account/); assert.equal(mode().attrs.get("aria-expanded"), "false");
+  assert.match(mode().textContent, /Use a preview account/); assert.equal(mode().attrs.get("aria-expanded"), "false");
   assert.match(outlet.innerHTML, /Have an invitation code\?.*href="\/profile"/);
   assert.match(outlet.innerHTML, /name="handle"[^>]*autocomplete="username"[^>]*maxlength="24" required/);
   render("?account=personal");

@@ -35,6 +35,13 @@ export function renderAbout(outlet) {
         <p>K1ND.WORLD stores and checks messages to deliver them and apply safety rules. Both people can agree to switch off tone checks in that chat. Either can switch them back on. Safety checks and reporting stay available.</p>
         <p>Use <strong>Report this message</strong> to send that message and any details you choose to add to the safety team. The rest of the conversation stays out of the report.</p>
       </section>
+      <section aria-labelledby="younger-members-title">
+        <div class="sec-head"><h2 id="younger-members-title">Safety for younger members</h2></div>
+        <p>Your public profile and posts can be seen by people without an account. Keep your home address, school and phone number out of them.</p>
+        <p>If someone threatens you, asks for intimate photos or pressures you to move a conversation somewhere private, you can stop replying, block them and report what happened. You can ask an adult you trust to help.</p>
+        <p>Anyone can report a concern about a child without signing in.</p>
+        <a class="btn btn-ghost" data-link href="/safety?reason=child-safety">Report a concern about a child</a>
+      </section>
       <section>
         <div class="sec-head"><h2>Reporting and complaints</h2></div>
         <p>Use the report control near a post or reply, or open Safety and support. You can report illegal content, content that might harm a child, or an intimate image shared without consent. You can also complain about a safety decision, a restriction on your account, your privacy, or how we handled a report.</p>

@@ -1124,18 +1124,6 @@ body.public-experience-active {
 .member-profile-page .profile-owner-card { border: 1px solid var(--brand-accent-ink); background: var(--brand-accent-tint); }
 .member-profile-page .profile-owner-card .eyebrow { display: block; margin-bottom: 5px; }
 .member-profile-page .profile-section-help { color: var(--muted); font-size: .9rem; line-height: 1.5; }
-.signup-page { max-width: 680px; margin-inline: auto; }
-.signup-page .page-head h1 { margin: 0; font-size: clamp(2.4rem, 5.8vw, 3.5rem); line-height: 1.05; letter-spacing: -.045em; font-weight: 750; }
-.signup-page .signup-card {
-  padding: clamp(16px, 4vw, 32px);
-  border-top: 3px solid var(--brand-accent);
-  border-radius: 16px;
-  background: #fff;
-}
-.signup-page .signup-card h2 { margin: 0; }
-.signup-intro { max-width: 56ch; margin: 0 0 4px; }
-.signup-entry-links { display: flex; flex-wrap: wrap; gap: 0 18px; margin-bottom: 12px; }
-.signup-entry-links a { display: inline-flex; align-items: center; min-height: 44px; }
 .member-profile-page [data-profile-error] { scroll-margin-top: 85px; }
 .signup-photo { display: grid; gap: 10px; min-width: 0; padding: 14px; border: 1px solid var(--line); border-radius: 10px; background: #f8f8f4; }
 .signup-photo .field, .signup-photo p { margin: 0; }

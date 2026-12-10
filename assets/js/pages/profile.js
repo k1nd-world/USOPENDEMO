@@ -141,12 +141,15 @@ export function renderProfile(outlet) {
   if (!isServerAuthenticated()) {
     const search = window.location.search;
     const resume = returnToPublicActivity(search);
-    outlet.innerHTML = `<div class="profile-wrap member-profile-page signup-page"><div class="page-head"><div>
-      <span class="eyebrow">Your account</span><h1>Create a profile</h1></div></div>
-      <p class="signup-intro">Have your invitation code and a profile photo ready.</p>
-      <div class="signup-entry-links"><a class="text-link" data-link href="${escapeHtml(signupSignInHref(search))}">Sign in with your handle</a>
-        <a class="text-link" data-link href="${escapeHtml(resume?.href || "/feed")}">${resume ? "Back to " + resume.label : "Browse the feed"}</a></div>
-      ${createProfileSection()}</div>`;
+    outlet.innerHTML = `<div class="profile-wrap member-profile-page signup-page member-entry">
+      <header class="member-entry-head">
+        <div class="member-entry-title"><h1 id="signup-page-title">Create a profile</h1>
+          <a class="text-link" data-link href="${escapeHtml(signupSignInHref(search))}">Sign in</a></div>
+        <p data-profile-access>Use your invitation to post, reply, like and follow.</p>
+      </header>
+      ${createProfileSection()}
+      <div class="member-entry-return"><a class="text-link" data-link href="${escapeHtml(resume?.href || "/feed")}">${resume ? "Back to " + resume.label : "Browse the feed"}</a></div>
+    </div>`;
     attachProfileEdit(outlet);
     return;
   }
@@ -280,23 +283,23 @@ export function renderProfile(outlet) {
 }
 
 function createProfileSection(includeAccess = true) {
-  return `<section class="info-card stack signup-card" aria-labelledby="signup-invitation-title">
-    <h2 id="signup-invitation-title">Start with your invitation</h2>
+  return `<section class="signup-card ${includeAccess ? "member-entry-body" : "info-card stack"}" aria-labelledby="${includeAccess ? "signup-page-title" : "signup-invitation-title"}">
+    ${includeAccess ? "" : '<h2 id="signup-invitation-title">Start with your invitation</h2>'}
     <form class="profile-edit-form" data-create-personal>
-      <label class="field"><span>Invitation code</span>
-        <input name="invitation" autocomplete="off" autocapitalize="none" spellcheck="false" maxlength="64" pattern="\\s*(?:[A-Za-z0-9_]|-){32}\\s*" required aria-describedby="signup-invitation-help signup-invitation-error">
+      <label class="field"><span id="signup-invitation-label">Invitation code</span>
+        <input name="invitation" autocomplete="off" autocapitalize="none" spellcheck="false" maxlength="64" pattern="\\s*(?:[A-Za-z0-9_]|-){32}\\s*" required aria-describedby="signup-invitation-help signup-invitation-error" aria-labelledby="signup-invitation-label">
+        <small id="signup-invitation-help">Ask your host for a single-use profile code. Matchday passes are separate.</small>
       </label>
-      <p class="profile-section-help" id="signup-invitation-help">Ask your K1ND.WORLD host for a single-use profile code. Matchday room passes are issued separately.</p>
       <p class="form-error" id="signup-invitation-error" data-signup-invitation-error role="alert" hidden></p>
-      <p ${includeAccess ? 'class="profile-access-note" data-profile-access' : ""}>${escapeHtml(PERSONAL_INVITATION_ACCESS)}</p>
+      ${includeAccess ? "" : `<p>${escapeHtml(PERSONAL_INVITATION_ACCESS)}</p>`}
       <div class="form-grid two-col">
-        <label class="field"><span>Public handle</span><input name="handle" autocomplete="username" autocapitalize="none" spellcheck="false" pattern="[A-Za-z][A-Za-z0-9]{2,23}" maxlength="24" required><small>3–24 letters and numbers, starting with a letter.</small></label>
-        <label class="field"><span>Display name</span><input name="displayName" minlength="2" maxlength="40" required><small>Shown on your public profile.</small></label>
+        <label class="field"><span id="signup-handle-label">Public handle</span><input name="handle" autocomplete="username" aria-labelledby="signup-handle-label" aria-describedby="signup-handle-help" autocapitalize="none" spellcheck="false" pattern="[A-Za-z][A-Za-z0-9]{2,23}" maxlength="24" required><small id="signup-handle-help">3–24 letters and numbers, starting with a letter.</small></label>
+        <label class="field"><span>Display name</span><input name="displayName" autocomplete="nickname" minlength="2" maxlength="40" required></label>
       </div>
+      <label class="field"><span id="signup-password-label">Password</span><input name="password" type="password" autocomplete="new-password" aria-labelledby="signup-password-label" aria-describedby="signup-password-help" minlength="12" maxlength="128" required><small id="signup-password-help">At least 12 characters.</small></label>
       ${signupPhotoFields()}
-      <label class="field"><span>Your new password</span><input name="password" type="password" autocomplete="new-password" minlength="12" maxlength="128" required><small>At least 12 characters.</small></label>
       <p class="form-error" role="alert" data-profile-error tabindex="-1" hidden></p>
-      <div><button class="btn btn-teal" type="submit">Create my profile</button></div>
+      <button class="btn btn-teal member-entry-submit" type="submit">Create my profile</button>
       <details class="profile-invitation-secondary"><summary>Add a bio (optional)</summary>
         <label class="field"><span>Public bio</span><textarea name="bio" maxlength="180" rows="3"></textarea><small>Leave out contact details.</small></label>
       </details>
@@ -326,7 +329,11 @@ function showSignupComplete(result, resume, url, navigationVersion) {
     buttons,
     onClose() {
       window.removeEventListener("k1nd:navigate", close);
-      if (stillHere()) navigate(destination, true);
+      if (!stillHere()) return;
+      // The fading dialog can still own focus when the next screen opens.
+      const active = document.activeElement;
+      if (active?.closest?.(".modal-dialog")?.querySelector(".signup-complete-copy")) active.blur();
+      navigate(destination, true);
     },
   });
   window.addEventListener("k1nd:navigate", close, {once:true});

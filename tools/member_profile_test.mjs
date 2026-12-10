@@ -217,10 +217,10 @@ test("preview permissions are explained once and staff workspace access remains 
 
 test("guest invitation and validation/sign-in route stay intact", () => {
   authenticated = false; const html = render();
-  assert.match(html, /invitation lets you create a profile, start posts, reply in the feed, like posts and follow people/);
+  assert.match(html, /Use your invitation to post, reply, like and follow/);
   assert.match(html, /href="\/sign-in\?account=personal"/);
   assert.match(html, /name="invitation"[^>]*maxlength="64"[^>]*\{32\}[^>]* required aria-describedby="signup-invitation-help signup-invitation-error"/);
-  assert.match(html, /K1ND.WORLD host for a single-use profile code\. Matchday room passes are issued separately\./);
+  assert.match(html, /Ask your host for a single-use profile code\. Matchday passes are separate\./);
   assert.ok(html.indexOf("data-signup-invitation-error") < html.indexOf('name="handle"'));
   assert.ok(html.indexOf("Create my profile") < html.indexOf("Add a bio (optional)"));
   assert.match(html, /name="handle"[^>]*pattern="\[A-Za-z\]\[A-Za-z0-9\]\{2,23\}"/);
@@ -252,7 +252,10 @@ test("signup offers the exact public reply as a secondary option after completio
   const [completion] = dialogs;
   assert.deepEqual(completion.buttons.map(button => button.label), ["Go to feed", "Continue to the conversation"]);
   completion.buttons[1].onClick();
+  document.activeElement = {closest:selector => selector === ".modal-dialog" ? {querySelector:() => ({})} : null,
+    blur:() => { document.activeElement = null; }};
   completion.close();
+  assert.equal(document.activeElement, null, "the fading completion dialog releases focus before navigation");
   assert.deepEqual(navigations, [["/feed?post=p1&reply=c1&from=fictionalprofile&tab=replies", true]]);
 });
 

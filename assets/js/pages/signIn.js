@@ -35,42 +35,44 @@ export function renderSignIn(outlet) {
     const user = useCurrentUser();
     const next = new URLSearchParams(window.location.search).get("next");
     const continueLabel = { conversation:"Return to conversation", "public-profile":"Return to profile", appeals:"View appeals", submissions:"View submissions", notifications:"View notifications", messages:"Open messages", "safety-drill":"Open the safety drill", "account-security":"Open account security", "delete-account":"Manage account deletion", "blocked-accounts":"View blocked accounts" }[next] || "Continue to feed";
-    outlet.innerHTML = `<section class="auth-shell product-auth entry-sign-in entry-sign-in-complete"><div class="auth-card card card-pad stack">
-      <span class="eyebrow">Your account</span><h1>Signed in as ${escapeHtml(user.displayName)}</h1>
-      <p class="muted">Pick up where you left off.</p>
-      <div class="entry-auth-actions"><a class="btn btn-teal" data-link href="${escapeHtml(signInDestination())}">${continueLabel}</a>
+    outlet.innerHTML = `<section class="auth-shell product-auth entry-sign-in member-entry">
+      <div class="member-entry-head"><h1>Signed in as ${escapeHtml(user.displayName)}</h1></div>
+      <div class="member-entry-body entry-auth-actions"><a class="btn btn-teal" data-link href="${escapeHtml(signInDestination())}">${continueLabel}</a>
       <a class="btn btn-ghost" data-link href="/profile">${user.personalProfile ? "My profile" : "Create my profile"}</a></div>
-    </div></section>`;
+    </section>`;
     return;
   }
   const search = window.location.search;
   const resume = returnToPublicActivity(search);
-  outlet.innerHTML = `<section class="auth-shell product-auth entry-sign-in">
-    <div class="auth-intro"><span class="eyebrow">Your account</span><h1>Sign in</h1>
-      <p data-auth-intro-copy>Use your public handle and password.</p>
-      ${resume ? `<p class="entry-return-note">You’ll return to ${resume.label} after signing in.</p>` : ""}
-      ${new URLSearchParams(search).get("next") === "delete-account" ? '<p class="entry-return-note">After signing in, you’ll return to manage account deletion.</p>' : ""}
-    </div>
-    <form class="auth-card card card-pad stack" data-auth-form>
+  outlet.innerHTML = `<section class="auth-shell product-auth entry-sign-in member-entry">
+    <header class="member-entry-head"><h1 data-auth-heading>Sign in</h1>
+      ${resume ? `<p>You’ll return to ${resume.label} after signing in.</p>` : ""}
+      ${new URLSearchParams(search).get("next") === "delete-account" ? '<p>After signing in, you’ll return to manage account deletion.</p>' : ""}
+    </header>
+    <form class="auth-card member-entry-body" data-auth-form>
       <div id="preview-account-field" data-preview-account-field hidden>
-        <p class="product-auth-note" data-preview-auth-help>Use the preview account and four-digit PIN supplied to you.</p>
-        <label>Preview account<select name="userId" disabled>
+        <label><span>Preview account</span><select name="userId" disabled aria-describedby="preview-auth-help">
           ${PREVIEW_ACCOUNTS.map((a) => `<option value="${a.id}">${escapeHtml(a.name)}${a.id === "u_admin" ? " · Moderator" : ""}</option>`).join("")}
         </select></label>
+        <p class="product-auth-note" id="preview-auth-help" data-preview-auth-help>Enter the four-digit PIN supplied for this account.</p>
       </div>
-      <div data-handle-field><label>Public handle<input name="handle" autocomplete="username" autocapitalize="none" spellcheck="false" maxlength="24" required></label></div>
-      <label><span data-secret-label>Password</span><input name="pin" type="password" inputmode="text" maxlength="128" autocomplete="current-password" required placeholder="Your password"></label>
+      <div data-handle-field><label><span>Public handle</span><input name="handle" autocomplete="username" autocapitalize="none" spellcheck="false" maxlength="24" required></label></div>
+      <label><span data-secret-label>Password</span><input name="pin" type="password" inputmode="text" maxlength="128" autocomplete="current-password" required></label>
       <label class="field" data-phone-code hidden><span>Authenticator or backup code</span><input name="phoneCode" autocomplete="one-time-code" inputmode="numeric" maxlength="40" disabled></label>
-      <a class="text-link entry-auth-recovery" data-link href="${escapeHtml(recoveryHref(window.location.search))}" data-auth-recovery>Forgot your password?</a>
-      <button class="btn btn-teal" type="submit">Sign in</button>
-      <button class="btn btn-ghost" type="button" data-passkey-sign-in hidden>Use a passkey</button>
-      <p class="form-error" data-auth-error role="alert" hidden></p>
-      <button class="btn btn-quiet" type="button" data-auth-mode-toggle aria-expanded="false" aria-controls="preview-account-field">Use a supplied preview account</button>
+      <p class="form-error" data-auth-error role="alert" tabindex="-1" hidden></p>
+      <button class="btn btn-teal member-entry-submit" type="submit">Sign in</button>
+      <div class="member-entry-utilities" data-auth-utilities>
+        <button class="btn btn-ghost" type="button" data-passkey-sign-in hidden>Use a passkey</button>
+        <a class="text-link" data-link href="${escapeHtml(recoveryHref(search))}" data-auth-recovery>Forgot password?</a>
+      </div>
+      <div class="member-entry-footer">
+        <p class="product-auth-note">Have an invitation code? <a data-link class="text-link" href="${escapeHtml(signupHref(search))}">Create a profile</a></p>
+        <button class="btn btn-quiet" type="button" data-auth-mode-toggle aria-expanded="false" aria-controls="preview-account-field">Use a preview account</button>
+      </div>
     </form>
-    <p class="product-auth-note entry-auth-invitation">Have an invitation code? <a data-link class="text-link" href="${escapeHtml(signupHref(search))}">Create a profile</a>.</p>
   </section>`;
   const form = outlet.querySelector("[data-auth-form]");
-  const introCopy = outlet.querySelector("[data-auth-intro-copy]");
+  const heading = outlet.querySelector("[data-auth-heading]");
   const modeToggle = form.querySelector("[data-auth-mode-toggle]");
   const error = form.querySelector("[data-auth-error]");
   const recovery = form.querySelector("[data-auth-recovery]");
@@ -84,6 +86,12 @@ export function renderSignIn(outlet) {
     phoneCode.value = "";
     if (show) phoneCode.focus();
   };
+  function showError(message) {
+    error.textContent = message;
+    error.hidden = false;
+    const active = document.activeElement;
+    if (!active || active === document.body || active === document.documentElement) error.focus();
+  }
   let previewMode = false;
   let signingIn = false;
   const passkey = form.querySelector("[data-passkey-sign-in]");
@@ -94,11 +102,10 @@ export function renderSignIn(outlet) {
     const pinMode = previewMode && !moderator;
     form.querySelector("[data-secret-label]").textContent = moderator ? "Moderator password" : pinMode ? "PIN" : "Password";
     form.querySelector("[data-preview-auth-help]").textContent = moderator
-      ? "Moderators use a separate password supplied by the site owner. A preview PIN does not give moderator access."
-      : "Use the preview account and four-digit PIN supplied to you.";
+      ? "Use the separate password supplied by the site owner."
+      : "Enter the four-digit PIN supplied for this account.";
     const pin = form.elements.pin;
     pin.value = "";
-    pin.placeholder = moderator ? "Moderator password" : pinMode ? "4-digit PIN" : "Your password";
     pin.maxLength = moderator ? 1024 : pinMode ? 4 : 128;
     pin.minLength = moderator ? 16 : 0;
     pin.inputMode = pinMode ? "numeric" : "text";
@@ -108,9 +115,10 @@ export function renderSignIn(outlet) {
   const chooseMode = (preview, focus = false) => {
     previewMode = preview;
     showPhone(false);
-    if (introCopy) introCopy.textContent = preview ? "Use the account details supplied to you." : "Use your public handle and password.";
+    if (heading) heading.textContent = preview ? "Preview sign in" : "Sign in";
     form.querySelector("[data-preview-account-field]").hidden = !preview;
     form.querySelector("[data-handle-field]").hidden = preview;
+    form.querySelector("[data-auth-utilities]").hidden = preview;
     recovery.hidden = preview;
     if (passkey) passkey.hidden = preview || !canUsePasskeys;
     form.elements.userId.disabled = !preview;
@@ -118,7 +126,7 @@ export function renderSignIn(outlet) {
     form.elements.handle.disabled = preview;
     form.elements.handle.required = !preview;
     updateSecret();
-    modeToggle.textContent = preview ? "Use my personal profile instead" : "Use a supplied preview account";
+    modeToggle.textContent = preview ? "Back to personal sign-in" : "Use a preview account";
     modeToggle.setAttribute("aria-expanded", String(preview));
     error.textContent = ""; error.hidden = true;
     if (focus) (preview ? form.elements.userId : form.elements.handle).focus();
@@ -149,8 +157,7 @@ export function renderSignIn(outlet) {
       if (form.isConnected) { toast("Signed in"); navigate(destination); }
     } catch (problem) {
       if (form.isConnected) {
-        error.textContent = passkeyError(problem, "Couldn't sign in with your passkey.");
-        error.hidden = false;
+        showError(passkeyError(problem, "Couldn't sign in with your passkey."));
       }
     } finally {
       window.removeEventListener("pagehide", cancel);
@@ -179,7 +186,7 @@ export function renderSignIn(outlet) {
       navigate(destination);
     } catch (problem) {
       if (["phone_code_required","phone_code_invalid"].includes(problem.code)) showPhone(true);
-      error.textContent = problem.message || "Sign-in failed"; error.hidden = false;
+      showError(problem.message || "Sign-in failed");
     } finally {
       signingIn = false;
       submit.disabled = false; modeToggle.disabled = false; if (passkey) passkey.disabled = false; submit.textContent = "Sign in";

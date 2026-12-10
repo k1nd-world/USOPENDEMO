@@ -2,6 +2,7 @@
   "id": "/",
   "name": "K1ND.WORLD",
   "short_name": "K1ND.WORLD",
+  "description": "Social. With standards. Follow the match and talk sport.",
   "start_url": "/feed",
   "scope": "/",
   "display": "standalone",
