@@ -402,6 +402,12 @@ mergeStoredReports();
 let currentUserId = "u_observer";
 let serverAuthenticated = false;
 let serverSocial = null;
+// Unlike the Feed cache, this only exists for a confirmed projection in this tab.
+let confirmedFeedViewer;
+
+export function hasConfirmedFeed(viewerId = null) {
+  return confirmedFeedViewer === viewerId;
+}
 
 function isOlderSocialSnapshot(snapshot) {
   return serverSocial && serverSocial.viewerId === snapshot.viewerId
@@ -549,6 +555,11 @@ export function applyServerRemovals({postIds = [], commentIds = [], erasedPostId
 }
 
 export function hydrateServerPlatform(payload = {}, notify = true) {
+  if (Array.isArray(payload.posts) && Array.isArray(payload.profiles)) {
+    const identity = payload.session;
+    if (identity?.authenticated === false && identity.user === null) confirmedFeedViewer = null;
+    else if (identity?.authenticated === true && typeof identity.user?.id === "string") confirmedFeedViewer = identity.user.id;
+  }
   if (payload.participation) setPersonalParticipation(payload.participation);
   if (Array.isArray(payload.profiles)) {
     state.profiles = payload.profiles.map((profile) => {

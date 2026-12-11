@@ -4,7 +4,7 @@ import {
   useCurrentUser, getState, getProfile, canComment, canPublish, isServerAuthenticated,
   addComment, hasLiked, getLikeCount, commitSocialSnapshot,
   isFollowing, profilePath, toggleRepost, getConversationEnvelope,
-  appendServerFeedPosts, hydrateServerPlatform, isProfileBlocked, isProfileHidden, isProfileMuted,
+  appendServerFeedPosts, hydrateServerPlatform, hasConfirmedFeed, isProfileBlocked, isProfileHidden, isProfileMuted,
 } from "../store.js?v=4.24.1.brand1";
 import { timeAgo, escapeHtml } from "../lib/util.js";
 import { heartIcon, commentIcon, flagIcon, authorBadges, toast } from "../lib/ui.js";
@@ -26,6 +26,9 @@ import { openPostActions, postActionsButton, postActionStatusHtml } from "../lib
 import { serverRequest, updateSocialPreference } from "../serverPlatform.js?v=4.24.1.brand1";
 import { feedUpdatesHtml, mountFeedUpdates } from "../lib/feedUpdates.js";
 import { canBlockProfile, confirmBlockProfile } from "../lib/memberBlocks.js";
+
+const HQ_MATCHDAY_POST = "p_95283b4d6fb848c0ae5c4b3fea8989c1";
+const HQ_AUTHOR = "member_k1ndworldhq";
 
 // In-progress comment text, preserved across store-driven re-renders.
 let commentDrafts = {};
@@ -92,6 +95,20 @@ function visibleInFollowing(post, viewer) {
   return viewer && (post.authorId === viewer.id || isFollowing(viewer.id, post.authorId));
 }
 
+function pinnedMatchdayHtml(posts, viewer) {
+  if (!hasConfirmedFeed(viewer?.id || null)) return "";
+  const post = posts.find(item => item.id === HQ_MATCHDAY_POST);
+  if (!(post?.authorId === HQ_AUTHOR && post.publicationId && post.moderationStatus === "clean")
+      || post.sampleDisplayAt || isSafetyHiddenPost(post.id) || isProfileHidden(post.authorId)) return "";
+  const author = getProfile(post.authorId);
+  if (!author?.personalProfile || author.handle !== "k1ndworldhq" || !author.displayName) return "";
+  return `<a class="feed-pinned-conversation" id="feed-pinned-conversation" data-feed-pin data-link href="${conversationHref(post.id)}">
+    <img src="/assets/images/k1nd-icon-192.png" width="36" height="36" alt="">
+    <span class="feed-pin-copy"><span>Pinned · ${escapeHtml(author.displayName)}</span><strong>Help shape our first Matchday</strong></span>
+    <span class="feed-pin-arrow" aria-hidden="true">→</span>
+  </a>`;
+}
+
 function addNewCards(root, payload, viewer, mode, request) {
   if ((payload.session?.user?.id || null) !== (viewer?.id || null)
       || !(payload.feedCursor === null || typeof payload.feedCursor === "string")
@@ -110,6 +127,9 @@ function addNewCards(root, payload, viewer, mode, request) {
   const newIds = new Set(visible.map(post => post.id));
   if (!newIds.size) return { count:0, focusTarget:anchor || root.querySelector('[data-action="feed-mode"][aria-pressed="true"]') };
   const state = getState();
+  if (mode === "all" && newIds.has(HQ_MATCHDAY_POST) && !root.querySelector("[data-feed-pin]")) {
+    feed.insertAdjacentHTML("beforebegin", pinnedMatchdayHtml(visible, viewer));
+  }
   const template = document.createElement("template");
   const ordered = state.posts.filter(post => newIds.has(post.id) || cards.has(`post-${post.id}`)).sort(comparePostDates).reverse();
   const sampleSection = feed.querySelector(".feed-samples");
@@ -363,6 +383,7 @@ export function renderFeed(outlet) {
         ${welcomeAfterLead ? "" : welcome}
         ${displayMode === "following" && !viewer ? '<div class="activity-empty feed-empty"><b>See posts from people you follow</b><a class="btn btn-primary btn-sm" data-link href="/sign-in">Sign in to view Following</a></div>' : ""}
         ${discovery ? peopleDiscoveryHtml(discoveryView, discovery, !posts.length, displayMode === "people") : ""}
+        ${publicMode && displayMode === "all" ? pinnedMatchdayHtml(communityPosts, viewer) : ""}
         <div class="feed">
           ${timelineCards[0] || ""}
           ${welcomeAfterLead ? welcome : ""}

@@ -4,9 +4,11 @@ import { beforeEach, mock, test } from "node:test";
 import { canCommentInPersonalPilot, setPersonalParticipation } from "../assets/js/lib/personalParticipation.js";
 import { setSafetyVisibility } from "../assets/js/lib/safetyVisibility.js";
 
-let state, following, muted, outlet, frames, signedIn = true, focusCalls, scrollCalls, socialFailure, lookupResponse, lookups;
+let state, following, muted, blocked, outlet, frames, signedIn = true, feedConfirmed, focusCalls, scrollCalls, socialFailure, lookupResponse, lookups;
 const navigationListeners = new Set();
 const user = { id:"fictional-viewer" };
+const HQ_AUTHOR = "member_k1ndworldhq";
+const HQ_POST = "p_95283b4d6fb848c0ae5c4b3fea8989c1";
 const people = {
   a:{ id:"a", displayName:"A", handle:"a" },
   b:{ id:"b", displayName:"B", handle:"b" },
@@ -37,7 +39,9 @@ stub("../store.js?v=4.24.1.brand1", {
   getConversationEnvelope:() => ({ conversationHistory:[] }),
   appendServerFeedPosts:() => [],
   hydrateServerPlatform:payload => { Object.assign(state, payload); remount(); },
-  currentMuteRevision:() => 0, isProfileMuted:id => muted.has(id), isProfileBlocked:() => false, isProfileHidden:id => muted.has(id),
+  hasConfirmedFeed:id => feedConfirmed && id === (signedIn ? user.id : null),
+  currentMuteRevision:() => 0, isProfileMuted:id => muted.has(id), isProfileBlocked:id => blocked.has(id),
+  isProfileHidden:id => muted.has(id) || blocked.has(id),
 });
 stub("../serverPlatform.js?v=4.24.1.brand1", {
   getServerSession:() => ({authenticated:signedIn, user}),
@@ -134,9 +138,12 @@ async function finishLookup() { await new Promise(resolve => setImmediate(resolv
 function snapshot(overrides = {}) { return {...state, session:{user:signedIn ? user : null}, ...overrides}; }
 
 beforeEach(() => {
+  delete people[HQ_AUTHOR];
   state = { profiles:Object.values(people), posts:[{ id:"p1", authorId:"a", content:"First", createdAt:"2026-12-06T12:00:00Z" }, { id:"p2", authorId:"b", content:"Second", createdAt:"2026-12-06T11:00:00Z" }], likes:[], reposts:[], comments:[] };
   following = new Set(["a", "b"]); frames = []; focusCalls = []; scrollCalls = []; signedIn = true;
   muted = new Set();
+  blocked = new Set();
+  feedConfirmed = true;
   user.personalProfile = false;
   setPersonalParticipation();
   setSafetyVisibility(user.id);
@@ -232,6 +239,81 @@ test("Community leads with real posts and groups visibly labelled sample convers
   remount();
   assert.match(outlet.root.html, /id="post-p1"/);
   assert.doesNotMatch(outlet.root.html, /data-community-samples/);
+});
+
+function addMatchdayFixture(overrides = {}) {
+  people[HQ_AUTHOR] = {id:HQ_AUTHOR, handle:"k1ndworldhq", displayName:"K1ND.WORLD HQ", personalProfile:true};
+  state.profiles.push(people[HQ_AUTHOR]);
+  const post = {id:HQ_POST, authorId:HQ_AUTHOR, publicationId:"fictional-published-id", moderationStatus:"clean",
+    content:"Fictional first Matchday discussion", createdAt:"2026-12-05T12:00:00Z", ...overrides};
+  state.posts.push(post);
+  return post;
+}
+
+test("the Community pin links to the exact HQ post without replacing or moving its full card", () => {
+  addMatchdayFixture();
+  signedIn = false;
+  remount();
+  const html = outlet.root.html;
+  assert.match(html, new RegExp(`data-feed-pin data-link href="/feed\\?post=${HQ_POST}"`));
+  assert.match(html, /Pinned · K1ND.WORLD HQ[\s\S]*Help shape our first Matchday/);
+  assert.ok(html.indexOf("data-feed-pin") < html.indexOf('id="post-p1"'));
+  assert.ok(html.indexOf('id="post-p2"') < html.indexOf(`id="post-${HQ_POST}"`));
+  assert.equal(html.match(new RegExp(`id="post-${HQ_POST}"`, "g")).length, 1);
+  assert.equal(html.match(/Fictional first Matchday discussion/g).length, 1);
+
+  signedIn = true;
+  following.add(HQ_AUTHOR);
+  remount();
+  assert.match(outlet.root.html, /data-feed-pin/);
+  activate(outlet.root.filters[1]);
+  assert.doesNotMatch(outlet.root.html, /data-feed-pin/);
+  assert.match(outlet.root.html, new RegExp(`id="post-${HQ_POST}"`));
+  activate(outlet.root.filters[2]);
+  assert.doesNotMatch(outlet.root.html, /data-feed-pin/);
+  window.location.search = "?post=" + HQ_POST;
+  remount();
+  assert.doesNotMatch(outlet.root.html, /data-feed-pin/);
+  assert.match(outlet.root.html, new RegExp(`id="post-${HQ_POST}"`));
+});
+
+test("the pin needs a current server projection and withdraws with the HQ post", () => {
+  const post = addMatchdayFixture();
+  remount();
+  assert.match(outlet.root.html, /data-feed-pin/);
+  for (const heldState of ["removed", "account_erased", "review"]) {
+    post.moderationStatus = heldState;
+    remount();
+    assert.doesNotMatch(outlet.root.html, /data-feed-pin/);
+  }
+  post.moderationStatus = "clean";
+  feedConfirmed = false;
+  remount();
+  assert.doesNotMatch(outlet.root.html, /data-feed-pin/);
+  feedConfirmed = true;
+  post.sampleDisplayAt = "2026-12-07T12:00:00Z";
+  remount();
+  assert.doesNotMatch(outlet.root.html, /data-feed-pin/);
+  delete post.sampleDisplayAt;
+  post.authorId = "a";
+  remount();
+  assert.doesNotMatch(outlet.root.html, /data-feed-pin/);
+  post.authorId = HQ_AUTHOR;
+  blocked.add(HQ_AUTHOR);
+  remount();
+  assert.doesNotMatch(outlet.root.html, /data-feed-pin/);
+  blocked.clear();
+  muted.add(HQ_AUTHOR);
+  remount();
+  assert.doesNotMatch(outlet.root.html, /data-feed-pin/);
+  muted.clear();
+  setSafetyVisibility(user.id, [{reporterId:user.id, targetType:"post", targetId:HQ_POST}]);
+  remount();
+  assert.doesNotMatch(outlet.root.html, /data-feed-pin/);
+  setSafetyVisibility(null);
+  signedIn = false;
+  remount();
+  assert.match(outlet.root.html, /data-feed-pin/);
 });
 
 test("a guest sees the live photo and caption before onboarding, with the exact photo control", () => {
